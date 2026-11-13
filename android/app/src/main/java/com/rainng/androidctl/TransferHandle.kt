@@ -130,8 +130,13 @@ internal class TransferHandle(
     }
 
     private fun publish(beforePublish: () -> Unit) {
-        requireNotNull(output).flush()
+        val writer = requireNotNull(output)
+        writer.flush()
         requireNotNull(parcel).fileDescriptor.sync()
+        // Transfer close ownership first so cleanup cannot close the same fd after an error.
+        output = null
+        parcel = null
+        writer.close()
         ParcelFileDescriptor.adoptFd(NativeFiles.openRegular(directory, temporary.toByteArray())).use { check ->
             val current = Os.fstat(check.fileDescriptor)
             val initial = requireNotNull(original)
