@@ -212,7 +212,11 @@ internal class Sessions(
     private fun validate(owner: SessionOwner) {
         if (owner.pairing in revoked) throw Rejected("revoked", "This pairing has been revoked")
         if (owner.name.isBlank() || owner.name.length > MAX_NAME || owner.name.any { it.isISOControl() }) {
-            throw Rejected("sessionName", "Session name must contain 1 to 64 printable characters")
+            throw Rejected(
+                "arguments",
+                "Session name must contain 1 to 64 printable characters; for example, --session task",
+                argument = "sessionName",
+            )
         }
     }
 

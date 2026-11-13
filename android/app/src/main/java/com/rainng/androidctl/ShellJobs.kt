@@ -26,7 +26,11 @@ internal class ShellJobs(
         if (script.toByteArray().size > SCRIPT_BYTES ||
             '\u0000' in script
         ) {
-            throw Rejected("script", "Script must be at most 64 KiB and contain no NUL")
+            throw Rejected(
+                "arguments",
+                "Script must be at most 64 KiB and contain no NUL; use a shorter script, for example, androidctl shell -- 'echo hello'",
+                argument = "script",
+            )
         }
         checkRunMs(runMs)
         val slotLock = slots.checkedIdentity()

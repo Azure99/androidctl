@@ -17,7 +17,7 @@ internal class FileJobs(
         val duration = args.getLong("runMs")
         checkRunMs(duration)
         val direction = args.getString("direction")
-        if (direction !in setOf("push", "pull")) throw Rejected("direction", "Choose push or pull")
+        if (direction !in setOf("push", "pull")) throw Rejected("arguments", "Choose push or pull", argument = "direction")
         val file = TransferHandle(direction == "push", args.getString("path"), args.optBoolean("replace"))
         val size = if (direction == "push") args.getLong("size") else 0
         if (size < 0) throw Rejected("size", "Invalid source size")

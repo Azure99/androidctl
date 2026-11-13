@@ -308,7 +308,8 @@ def test_output_path_rejects_ads_before_request(tmp_path, args):
     assert result.returncode == 2, result.stderr
     value = json.loads(result.stdout)
     assert value["command"] == ("job output" if args[0] == "job" else args[0])
-    assert value["error"]["code"] == "filePath"
+    assert value["error"]["code"] == "arguments"
+    assert value["error"]["argument"] == "filePath"
     assert original.read_bytes() == b"preserve"
     assert not (tmp_path / "host").exists()
 

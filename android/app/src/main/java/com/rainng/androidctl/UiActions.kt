@@ -552,8 +552,10 @@ internal class UiActions(
         run: UiRun,
         action: UiAction,
     ): UiTarget {
-        val fields = run.args.optJSONObject("selector") ?: throw Rejected("selector", "Provide a ref or at least one selector flag")
-        if (fields.length() == 0) throw Rejected("selector", "At least one selector flag is required")
+        val fields =
+            run.args.optJSONObject("selector")
+                ?: throw Rejected("arguments", "Provide a ref or at least one selector flag", argument = "selector")
+        if (fields.length() == 0) throw Rejected("arguments", "At least one selector flag is required", argument = "selector")
         val selector = UiSelector(fields)
         var reason = "No matching ready target"
         while (run.budget.remaining() > 0) {

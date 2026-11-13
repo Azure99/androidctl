@@ -37,7 +37,12 @@ def endpoint(
     try:
         parsed = urlsplit(value)
     except ValueError as error:
-        raise Fault("endpoint", "Invalid endpoint address") from error
+        raise Fault(
+            "arguments",
+            "Invalid endpoint address; for a device address, "
+            "use HOST:PORT, for example, 192.0.2.1:18843",
+            argument="endpoint",
+        ) from error
     if (
         parsed.scheme != "wss"
         or not parsed.hostname
@@ -47,11 +52,21 @@ def endpoint(
         or parsed.fragment
         or parsed.path != path
     ):
-        raise Fault("endpoint", f"Expected wss://HOST:PORT{path}")
+        raise Fault(
+            "arguments",
+            f"Expected wss://HOST:PORT{path}; "
+            "for a device address, use HOST:PORT, for example, 192.0.2.1:18843",
+            argument="endpoint",
+        )
     try:
         _ = parsed.port
     except ValueError as error:
-        raise Fault("endpoint", "Invalid endpoint port") from error
+        raise Fault(
+            "arguments",
+            "Invalid endpoint port; for a device address, "
+            "use HOST:PORT, for example, 192.0.2.1:18843",
+            argument="endpoint",
+        ) from error
     return parsed
 
 
@@ -66,7 +81,12 @@ def trust_context(certificate: str) -> ssl.SSLContext:
 def device_endpoint(address: str) -> str:
     value = f"wss://{address}/androidctl"
     if not endpoint(value).port:
-        raise Fault("endpoint", "Expected HOST:PORT (use [IPv6]:PORT for IPv6)")
+        raise Fault(
+            "arguments",
+            "Expected HOST:PORT (use [IPv6]:PORT for IPv6); "
+            "for example, 192.0.2.1:18843 or [::1]:18843",
+            argument="endpoint",
+        )
     return value
 
 
@@ -74,7 +94,10 @@ def pairing_endpoint(address: str, code: str, alias: str) -> str:
     value = device_endpoint(address)
     if len(code) != 6 or not code.isascii() or not code.isdecimal():
         raise Fault(
-            "pairingCode", "CODE must be exactly six digits, including leading zeros"
+            "arguments",
+            "CODE must be exactly six digits, including leading zeros; "
+            "copy the device's current code, for example, 012345",
+            argument="pairingCode",
         )
     require_alias(alias)
     return value
@@ -83,7 +106,10 @@ def pairing_endpoint(address: str, code: str, alias: str) -> str:
 def require_alias(alias: str) -> None:
     if not alias.strip() or len(alias) > 100 or any(ord(c) < 32 for c in alias):
         raise Fault(
-            "deviceName", "Device name must contain 1 to 100 printable characters"
+            "arguments",
+            "Device name must contain 1 to 100 printable characters; "
+            "for example, --name phone",
+            argument="deviceName",
         )
 
 

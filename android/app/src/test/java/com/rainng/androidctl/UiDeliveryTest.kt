@@ -150,6 +150,42 @@ class UiDeliveryTest {
             "partial" to false,
             "nodes" to JSONArray(),
             "windows" to JSONArray(),
+    private class Request {
+        var now = 0L
+        val owner = SessionOwner("pair", "task", "host")
+        val sessions: Sessions = Sessions({ now }) { delivery.clear() }
+        val lease = sessions.openForTest(owner)
+        val delivery = UiDelivery(sessions, "worker")
+        val budget = UiBudget(5000) { now }
+
+        fun read(
+            capture: String,
+            kind: String = "tree",
+        ): JSONObject =
+            delivery
+                .read(
+                    owner,
+                    json("capture" to capture, "kind" to kind, "offset" to 0),
+                ).getJSONObject("data")
+    }
+
+    @Test fun unavailableArtifactDescriptorsKeepArgumentAndSubject() {
+        for (error in listOf(
+            Rejected("arguments", "Invalid region", argument = "region"),
+            Rejected("stale", "Take a new screenshot", subject = "image"),
+        )) {
+            val request = Request()
+            val capture = request.delivery.createCapture(request.lease, sampledTree(), true, request.budget)
+            request.delivery.imageFailed(request.lease, capture, problem(error), request.budget)
+            val descriptor = request.delivery.describe(request.lease, capture).getJSONObject("image")
+            assertEquals("unavailable", descriptor.getString("state"))
+            assertEquals(error.code, descriptor.getString("code"))
+            assertEquals(error.argument.orEmpty(), descriptor.text("argument"))
+            assertEquals(error.subject.orEmpty(), descriptor.text("subject"))
+            assertEquals(structure(problem(error)), structure(request.read(capture, "image").getJSONObject("problem")))
+        }
+    }
+
         )
 
     private fun readFailure(

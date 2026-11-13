@@ -31,7 +31,7 @@ internal class GatewayClient(
         if (closed) return
         val bytes = body.put("blockId", requireNotNull(reservationId)).toString()
         if (bytes.toByteArray().size > Limits.MESSAGE_BYTES) {
-            throw Rejected("messageLimit", "Reply exceeds network budget", uncertain = true)
+            throw Rejected("jsonLimit", "Reply exceeds network budget", uncertain = true)
         }
         replySentAt = SystemClock.elapsedRealtime()
         socket.send(bytes)

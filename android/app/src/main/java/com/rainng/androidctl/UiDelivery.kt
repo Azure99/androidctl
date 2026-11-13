@@ -191,6 +191,8 @@ internal class UiDelivery(
             val sequence = tree.getLong("sequence")
             val raw = tree.toString().toByteArray()
             if (raw.size > Limits.TREE_BYTES) return PreparedTree(sequence, null)
+                        artifact.issue.opt("argument")?.let { put("argument", it) }
+                        artifact.issue.opt("subject")?.let { put("subject", it) }
             val compressor = Deflater(1)
             val compressed = ByteArray(raw.size)
             val bytes =

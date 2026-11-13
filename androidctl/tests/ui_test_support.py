@@ -2,7 +2,66 @@ import base64
 import hashlib
 import io
 import json
+import re
 from pathlib import Path
+
+from androidctl import ui_client
+from androidctl.output import Output
+
+
+def parse_result_line(text):
+    """Read receipt fields without splitting semicolons inside JSON or quotes."""
+    line = text.splitlines()[0]
+    command, _, remainder = line.partition(": ")
+    status, _, remainder = remainder.partition("; ")
+    parsed = {"command": command, "result": status, "notes": []}
+    parts = []
+    start = 0
+    quoted = False
+    escaped = False
+    for index, char in enumerate(remainder):
+        if escaped:
+            escaped = False
+        elif char == "\\":
+            escaped = True
+        elif char == '"':
+            quoted = not quoted
+        elif char == ";" and not quoted and remainder[index : index + 2] == "; ":
+            parts.append(remainder[start:index])
+            start = index + 2
+        elif (
+            char == " "
+            and not quoted
+            and remainder.startswith(
+                ("device=", "deviceSource=", "session="), index + 1
+            )
+        ):
+            parts.append(remainder[start:index])
+            start = index + 1
+    parts.append(remainder[start:])
+    for part in parts:
+        key, separator, value = part.partition("=")
+        if separator and re.fullmatch(r"[A-Za-z][\w-]*", key):
+            if key in parsed:
+                raise ValueError(f"Duplicate result field: {key}")
+            if key in {"device", "session"}:
+                identity, _, source = value.rpartition("(")
+                parsed[key] = json.loads(identity) if key == "session" else identity
+                if key + "Source" in parsed:
+                    raise ValueError(f"Duplicate result field: {key}Source")
+                parsed[key + "Source"] = source.removesuffix(")")
+            else:
+                try:
+                    parsed[key] = json.loads(value)
+                except json.JSONDecodeError:
+                    parsed[key] = value
+        elif re.fullmatch(r"[A-Za-z][\w-]*", part):
+            if part in parsed:
+                raise ValueError(f"Duplicate result field: {part}")
+            parsed[part] = True
+        elif part:
+            parsed["notes"].append(part)
+    return parsed
 
 
 def load_wire_contract():

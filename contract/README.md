@@ -2,6 +2,17 @@
 
 `wire-contract.json` contains published raw node facts, their reviewed projection,
 and complete responses from the Kotlin producers described below.
+`reason-codes.json` registers each reason code with a next-action category.
+Categories are `done`, `adjust`, `observe`, `alternative`,
+`retry`, `prepare`, `user`, `verify`, `report` and `internal`; `internal` also covers
+management-only and diagnostic uses. The registration test compares literal and
+explicitly handled dynamic source producers with the table in both directions. It checks registration, rather than
+runtime coverage or whether two next steps mean the same thing. Review must
+decide that semantic question: reuse an existing code when the next command is
+the same, using `subject` or `argument` to distinguish the affected object.
+When user intervention is needed, the command after that intervention must also
+be the same.
+
 Raw checked values and window types use the names published by `NodeFacts`.
 The projector publishes `nameConsumed` and `selectionTarget` after resolving
 name sources; the source reference remains internal to projection.
@@ -16,10 +27,9 @@ The Kotlin JVM test compares the current projector and producer with the reviewe
 fixture, preserving JSON types, numeric values and array order while ignoring
 object key order. Python applies the same rules to projected facts, including
 the distinction between booleans and numbers, and replays responses through `Result`,
-`UiClient.blob`, and the XML renderer. The image payload and metadata are synthetic
 inputs for raw transfer testing; they do not establish PNG or screenshot correctness.
 
-The `captures`, `compoundResults`, `actionResults`, `waitResults`, and `fileFailures`
+The `captures`, `compoundResults`, `actionResults`, `nodeTargets`, `waitResults`, and `fileFailures`
 sections match samples by unique `name`, with exactly the same names required on
 both sides. Their outer array order does not determine coverage; arrays within
 each sample retain their semantic order. `entityForms` instead matches unique

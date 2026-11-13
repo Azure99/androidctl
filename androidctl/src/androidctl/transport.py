@@ -38,7 +38,7 @@ CERTIFICATE_EXPIRED = 10
 def encode_message(body: dict[str, Any]) -> str:
     value = json.dumps(body, ensure_ascii=False)
     if len(value.encode("utf-8")) > MAX_MESSAGE:
-        raise Fault("messageLimit", "Request exceeds the message limit")
+        raise Fault("jsonLimit", "Request exceeds the message limit")
     return value
 
 
@@ -92,8 +92,10 @@ def connection_fault(
     )
     if isinstance(error, ssl.SSLCertVerificationError):
         if error.verify_code == CERTIFICATE_NOT_YET_VALID:
+            code = "certificateClock"
             message += "; certificate not yet valid; check host and device clocks"
         elif error.verify_code == CERTIFICATE_EXPIRED:
+            code = "certificateExpired"
             message += (
                 "; certificate expired; check clocks, renew on the device, "
                 "then import its trusted export with device trust"
@@ -128,7 +130,7 @@ class Peer:
         self.welcome: dict[str, Any] = {}
         self.source = source
         self.lock = asyncio.Lock()
-        self.requests: dict[object, str] = {}
+        self.requests: dict[object, tuple[str, float]] = {}
         self.ack_task: asyncio.Task[None] | None = None
         self.last_used = time.monotonic()
 
@@ -138,7 +140,28 @@ class Peer:
 
     @property
     def owner(self) -> str | None:
-        return next(iter(self.requests.values()), None)
+        current = next(iter(self.requests.values()), None)
+        return current[0] if current is not None else None
+
+    def busy_message(self, session: str) -> str:
+        current = next(iter(self.requests.values()), None)
+        if current is None:
+            return (
+                "Connection did not become available within this RPC budget; "
+                "wait for earlier requests to finish, then retry this unsent command"
+            )
+        owner, deadline = current
+        holder = (
+            f"an earlier request from this session ({owner})"
+            if owner == session
+            else f"session {owner}"
+        )
+        remaining = max(0.0, deadline - time.monotonic())
+        return (
+            f"Connection is occupied by {holder}; "
+            f"its remaining request budget is {remaining:.3f}s; "
+            "retry this unsent command after it finishes"
+        )
 
     @property
     def opened(self) -> bool:
@@ -374,10 +397,8 @@ class Peer:
 
         async def acquire() -> None:
             if self.busy and self.owner != session and not wait_for_owner:
-                raise Fault(
-                    "connectionBusy", f"Connection is occupied by session {self.owner}"
-                )
-            self.requests[ticket] = session
+                raise Fault("connectionBusy", self.busy_message(session))
+            self.requests[ticket] = (session, deadline)
             try:
                 await self.lock.acquire()
             except BaseException:
@@ -387,9 +408,7 @@ class Peer:
         try:
             await asyncio.wait_for(acquire(), remaining)
         except TimeoutError as error:
-            raise Fault(
-                "connectionBusy", "Connection is occupied within this RPC budget"
-            ) from error
+            raise Fault("connectionBusy", self.busy_message(session)) from error
         transferred_lock = False
         try:
             if not self.opened:
@@ -402,6 +421,7 @@ class Peer:
                 before_send()
             if exchange_seconds is not None:
                 deadline = min(deadline, time.monotonic() + exchange_seconds)
+            self.requests[ticket] = (session, deadline)
             body = self.request_body(method, args, session=session)
             message = self.prepare_message(body, deadline)
             request_id = body["id"]

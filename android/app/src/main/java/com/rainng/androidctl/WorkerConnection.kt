@@ -272,7 +272,15 @@ internal fun requireShellShizuku() {
 internal fun decodeWorkerReply(body: String): JSONObject {
     val response = JSONObject(body)
     val error = response.optJSONObject("error")
-    if (error != null) throw Rejected(error.getString("code"), error.getString("message"), response.optBoolean("uncertain"))
+    if (error != null) {
+        throw Rejected(
+            error.getString("code"),
+            error.getString("message"),
+            response.optBoolean("uncertain"),
+            argument = error.opt("argument") as? String,
+            subject = error.opt("subject") as? String,
+        )
+    }
     return response.getJSONObject("result")
 }
 

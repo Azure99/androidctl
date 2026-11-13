@@ -127,7 +127,10 @@ def selector(
     role: str | None, name: str | None, text: str | None, identifier: str | None
 ) -> dict[str, str]:
     if role is not None and role not in ROLES:
-        raise Fault("arguments", "Use --role " + "|".join(ROLES))
+        raise Fault(
+            "arguments",
+            "Use --role " + "|".join(ROLES) + "; for example, --role button",
+        )
     return {
         key: value
         for key, value in (
@@ -144,9 +147,16 @@ def target(
     ref: str | None, fields: dict[str, str], selected: dict[str, Any]
 ) -> dict[str, Any]:
     if ref is not None and fields:
-        raise Fault("arguments", "Use a ref or selector flags, not both")
+        raise Fault(
+            "arguments",
+            f"Use a ref or selector flags, not both; for example, {ref} or --name Save",
+        )
     if ref is None and not fields:
-        raise Fault("arguments", "Provide a ref or at least one selector flag")
+        raise Fault(
+            "arguments",
+            "Provide a ref or at least one selector flag; "
+            "for example, e15 or --name Save",
+        )
     return (
         {"ref": ref, "scope": selected}
         if ref is not None

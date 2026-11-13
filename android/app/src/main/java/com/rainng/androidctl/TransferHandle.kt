@@ -39,7 +39,11 @@ internal class TransferHandle(
 
     init {
         if (!target.isAbsolute || target.name in setOf("", ".", "..") || '\u0000' in path) {
-            throw Rejected("path", "An absolute path to one ordinary file is required")
+            throw Rejected(
+                "arguments",
+                "An absolute path to one ordinary file is required; for example, /sdcard/Download/result.txt",
+                argument = "path",
+            )
         }
     }
 

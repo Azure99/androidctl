@@ -602,11 +602,12 @@ class FileJobs:
         *,
         remote: Remote,
     ) -> Result:
-        if (
-            args.get("direction") not in ("push", "pull")
-            or not 1 <= args.get("runMs", MAX_RUN_MS) <= MAX_RUN_MS
-        ):
-            raise Fault("file", "Invalid direction or run budget")
+        if args.get("direction") not in ("push", "pull"):
+            raise Fault("arguments", "Choose push or pull", argument="direction")
+        if not 1 <= args.get("runMs", MAX_RUN_MS) <= MAX_RUN_MS:
+            raise Fault(
+                "arguments", f"runMs must be 1 to {MAX_RUN_MS}", argument="runMs"
+            )
         job = FileJob(self, device, pairing, session, args, remote)
         self.items[job.id] = job
         job.task = asyncio.create_task(job.run())

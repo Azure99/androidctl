@@ -74,7 +74,8 @@ class UiConditionTest {
             json("screenChange" to false),
         )) {
             val error = assertThrows(Rejected::class.java) { UiCondition(args) }
-            assertEquals("condition", error.code)
+            assertEquals("arguments", error.code)
+            assertEquals("condition", error.argument)
             val run = UiRun("wait", Lease(1, SessionOwner("pair", "task", "host"), 0, Sessions.DEFAULT_IDLE_MS), args, UiBudget(5000) { 0 })
             assertEquals(Outcome.NOT_SENT, run.failure(error).getString("result"))
         }

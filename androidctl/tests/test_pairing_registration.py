@@ -30,6 +30,7 @@ from androidctl.transport import Peer
 from certificate_test_support import certificate, tls_context
 from connection_test_support import local_server
 from pairing_test_support import Gateway
+from ui_test_support import parse_result_line
 
 
 @pytest.mark.parametrize("as_json", [False, True])
@@ -66,7 +67,9 @@ async def test_pair_reports_device_uuid_through_cli(tmp_path, monkeypatch, as_js
                 assert result["data"]["deviceId"] == identifier
                 assert result["data"]["activated"] is True
             else:
-                assert "pair: done" in response.stdout
+                receipt = parse_result_line(response.stdout)
+                assert receipt["command"] == "pair"
+                assert receipt["result"] == "done"
                 assert f"deviceId={identifier}" in response.stdout
             assert state.resolve_selection("phone")[0].device_id == identifier
             assert len(gateway.registers) == 1

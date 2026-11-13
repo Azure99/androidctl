@@ -46,6 +46,8 @@ Python uses Ruff for linting and formatting with line length 88, and the mypy ch
 
 Kotlin uses ktlint, detekt, and Android lint. Keep Android wire results aligned with Python protocol models and observable behavior tests.
 
+Register each new reason code in `contract/reason-codes.json`; if the next action matches an existing code, reuse that code and distinguish the subject or argument instead.
+
 ## Testing Guidelines
 
 Python tests use pytest and `test_*.py` names. Android tests use JVM classes named `*Test.kt`. Verify affected cross-language contracts when changing result shapes, observations, or RPC tokens. Use real process/device calls where practical; keep test coverage proportional to the affected behavior.
@@ -53,17 +55,13 @@ Python tests use pytest and `test_*.py` names. Android tests use JVM classes nam
 Run the narrow module test first, then `task quality` before submitting broad changes.
 
 To regenerate the shared contract after an intentional change, run this from the
-repository root in PowerShell:
+repository root on Windows, Linux or macOS:
 
-```powershell
-$env:ANDROIDCTL_CONTRACT_OUTPUT = Join-Path (Get-Location) 'android/app/build/wire-contract.candidate.json'
-try {
-    & .\android\gradlew.bat -p .\android :app:testDebugUnitTest --tests 'com.rainng.androidctl.WireContractTest.deviceProjectionAndTransferMatchTheSharedContract' --rerun-tasks
-} finally {
-    Remove-Item Env:ANDROIDCTL_CONTRACT_OUTPUT
-}
+```sh
+conda run -p ./.conda task android:contract:export
 ```
 
+The candidate is written to `android/app/build/wire-contract.candidate.json`.
 Export ends with an intentional test failure saying the candidate was exported and
 the reviewed contract was not validated. Check that message and the generated file,
 review the differences, then replace `contract/wire-contract.json`. With the output
@@ -71,6 +69,13 @@ environment variable unset, validate both producers and consumers:
 
 ```powershell
 & .\android\gradlew.bat -p .\android :app:testDebugUnitTest --tests 'com.rainng.androidctl.WireContractTest' --rerun-tasks
+conda run -p ./.conda python -m pytest androidctl/tests/test_wire_contract.py
+```
+
+On POSIX shells, validate with:
+
+```sh
+./android/gradlew -p ./android :app:testDebugUnitTest --tests 'com.rainng.androidctl.WireContractTest' --rerun-tasks
 conda run -p ./.conda python -m pytest androidctl/tests/test_wire_contract.py
 ```
 

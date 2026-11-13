@@ -35,7 +35,7 @@ class OutputStoreTest {
             assertArrayEquals(expected, bytes)
             assertEquals("", store.read("job", json("stream" to name, "offset" to expected.size)).getString("bytes"))
         }
-        assertEquals("stream", assertThrows(Rejected::class.java) { store.read("job", json("stream" to "other", "offset" to 0)) }.code)
+        assertEquals("arguments", assertThrows(Rejected::class.java) { store.read("job", json("stream" to "other", "offset" to 0)) }.code)
         for (offset in listOf(-1, stderr.size + 1)) {
             assertEquals(
                 "offset",

@@ -18,6 +18,18 @@ tasks:
         vars:
           GRADLE_ARGS: testDebugUnitTest
 
+  contract:export:
+    desc: Export a contract candidate with an intentional test failure; the reviewed contract is not validated
+    vars:
+      GRADLE_ARGS: ':app:testDebugUnitTest --tests com.rainng.androidctl.WireContractTest.deviceProjectionAndTransferMatchTheSharedContract --rerun-tasks'
+    env:
+      ANDROIDCTL_CONTRACT_OUTPUT: '{{.TASKFILE_DIR}}/app/build/wire-contract.candidate.json'
+    cmds:
+      - cmd: '.\\gradlew {{.GRADLE_ARGS}}'
+        platforms: [windows]
+      - cmd: ./gradlew {{.GRADLE_ARGS}}
+        platforms: [darwin, linux]
+
   lint:
     desc: Run Android lint and static analysis
     cmds:

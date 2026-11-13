@@ -36,6 +36,7 @@ from pairing_test_support import (
     paired,
     save_active,
 )
+from ui_test_support import parse_result_line
 
 
 def test_device_list_selection_uses_the_listed_records(tmp_path, monkeypatch):
@@ -173,14 +174,14 @@ def test_device_selection_keeps_its_publication_fact(
                     if failure != "before":
                         assert value["reason"] == "new"
                 else:
-                    assert f"device select: {outcome}; " in response.stdout
+                    receipt = parse_result_line(response.stdout)
+                    assert receipt["command"] == "device select"
+                    assert receipt["result"] == outcome
                     if failure != "before":
-                        assert response.stdout.startswith("device select: done; new")
+                        assert "new" in response.stdout
                     if failure is not None:
-                        assert (
-                            "code=localConfiguration; stage=local.configuration"
-                            in response.stdout
-                        )
+                        assert receipt["code"] == "localConfiguration"
+                        assert receipt["stage"] == "local.configuration"
                 if failure == "before":
                     assert state.selection.read_bytes() == before
                     assert "controlled selection write failure" in response.stdout
@@ -495,7 +496,8 @@ async def test_malformed_device_address_is_rejected_without_changing_pairing(
     try:
         with pytest.raises(Fault) as caught:
             await coordinator.address({"device": "phone", "endpoint": address})
-        assert caught.value.problem.code == "endpoint"
+        assert caught.value.problem.code == "arguments"
+        assert caught.value.problem.argument == "endpoint"
         assert active_material(state, "phone") == saved
     finally:
         await coordinator.close()

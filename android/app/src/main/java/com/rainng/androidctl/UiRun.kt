@@ -94,7 +94,7 @@ internal class UiRun(
     private fun missingFactOutcome(error: Exception? = null): String =
         when {
             dispatchStarted -> Outcome.UNKNOWN
-            command == "wait" && (error as? Rejected)?.code != "condition" -> Outcome.FAILED
+            command == "wait" && (error !is Rejected || error.code != "arguments" || error.argument != "condition") -> Outcome.FAILED
             else -> Outcome.NOT_SENT
         }
 

@@ -1,18 +1,23 @@
+import io
 import json
 import os
 import re
+import subprocess
 import sys
 from pathlib import Path
 
 import pytest
+from typer.main import get_command
 from typer.testing import CliRunner
 
 from androidctl import app as cli
 from androidctl import local_call
+from androidctl.cli_options import CliOptions
 from androidctl.protocol import (
     completed,
 )
 from androidctl.ui_commands import LOCATE_ACTIONS, ROLES
+from ui_test_support import parse_result_line
 
 
 def run_main(monkeypatch, args):
@@ -47,14 +52,59 @@ def test_duration_arguments_keep_leaf_command_without_connection(
     run_main(monkeypatch, ["--json", *args])
     value = json.loads(capsys.readouterr().out)
     assert value["command"] == (
-        " ".join(args[:2]) if args[0] in ("session", "job") else args[0]
+        " ".join(args[:2]) if args[0] in ("session", "display", "job") else args[0]
     )
     assert value["result"] == "not sent"
     assert value["error"]["code"] == "arguments"
+    assert "for example" in value["reason"]
+    option = next(
+        arg
+        for arg in args
+        if arg in {"--timeout", "--settle", "--duration", "--run", "--wait", "--idle"}
+    )
+    assert option in value["reason"]
 
 
 @pytest.mark.parametrize(
     ("value", "seconds"), [(None, 600), ("1s", 1), ("1000ms", 1), ("24h", 86400)]
+    ("args", "option", "example"),
+    [
+        (["snapshot", "--timeout", "30"], "--timeout", "1s"),
+        (["swipe", "1", "2", "3", "4", "--duration", "30"], "--duration", "1s"),
+        (
+)
+def test_duration_errors_in_a_real_process_offer_a_legal_replacement(
+    args, option, example
+):
+    response = subprocess.run(
+        [sys.executable, "-m", "androidctl", "--json", *args],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        timeout=10,
+        env={**os.environ, "ANDROIDCTL_DAEMON_PORT": "1"},
+    )
+    assert response.returncode == 2, response.stderr
+    result = json.loads(response.stdout)
+    assert result["command"] == ("session open" if args[0] == "session" else args[0])
+    assert result["result"] == "not sent"
+    assert result["error"]["code"] == "arguments"
+    assert option in result["reason"]
+    assert example in result["reason"]
+
+    command = get_command(cli.app).commands[args[0]]
+    values = args[1:]
+    if args[0] == "session":
+        command = command.commands[args[1]]
+        values = args[2:]
+    values = [*values]
+    values[values.index(option) + 1] = example
+    with command.make_context(
+        result["command"],
+        values,
+        obj=CliOptions(device=None, session="task", as_json=False),
+    ):
+        pass
 )
 def test_idle_duration_converts_once(monkeypatch, value, seconds):
     calls = []
@@ -253,7 +303,13 @@ def test_bad_script_file_is_not_sent_before_connection(
     value = json.loads(capsys.readouterr().out)
     assert value["result"] == "not sent"
     assert value["command"] == "shell"
-    assert value["error"]["code"] == "scriptFile"
+    if kind in {"missing", "directory"}:
+        assert value["error"]["code"] == "scriptFile"
+        assert "argument" not in value["error"]
+    else:
+        assert value["error"]["code"] == "arguments"
+        assert value["error"]["argument"] == "scriptFile"
+        assert "androidctl shell -- 'echo hello'" in value["reason"]
 
 
 @pytest.mark.parametrize("from_file", [False, True])
@@ -270,7 +326,8 @@ def test_crlf_in_either_script_source_is_not_sent_before_connection(
     value = json.loads(capsys.readouterr().out)
     assert value["result"] == "not sent"
     assert value["command"] == "shell"
-    assert value["error"]["code"] == "script"
+    assert value["error"]["code"] == "arguments"
+    assert value["error"]["argument"] == "script"
     assert "CRLF" in value["reason"]
     assert "LF" in value["reason"]
 
@@ -439,11 +496,6 @@ def test_help_keeps_complete_selector_choices(command, values):
         )
 
 
-def test_bare_session_shows_all_operations_without_connection():
-    result = CliRunner().invoke(cli.app, ["session"])
-    assert result.exit_code == 2
-    for command in ("open", "close", "takeover"):
-        assert re.search(rf"\b{command}\b", result.output), result.output
 
 
 @pytest.mark.parametrize("command", ["open", "close", "takeover"])
@@ -557,7 +609,9 @@ def test_bad_device_address_rejects_before_connection(
     value = json.loads(capsys.readouterr().out)
     assert value["result"] == "not sent"
     assert value["command"] == ("pair" if command == "pair" else "device address")
-    assert value["error"]["code"] == "endpoint"
+    assert value["error"]["code"] == "arguments"
+    assert value["error"]["argument"] == "endpoint"
+    assert "192.0.2.1:18843" in value["reason"]
 
 
 def test_pair_syntax_is_checked_before_daemon_and_preserves_leading_zeros(

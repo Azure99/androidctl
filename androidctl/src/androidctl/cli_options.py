@@ -98,38 +98,45 @@ def parse_duration(value: str | int) -> int:
     match = re.fullmatch(r"([0-9]+)(ms|s|m|h)", value)
     if match is None:
         raise typer.BadParameter(
-            "Use an integer with ms, s, m or h; only 0 may omit the unit"
+            "Use an integer with ms, s, m or h; add a unit, for example 1s. "
+            "Only 0 may omit the unit"
         )
     return int(match[1]) * {"ms": 1, "s": 1000, "m": 60000, "h": 3600000}[match[2]]
 
 
 def timeout_duration(value: int) -> int:
     if not 1 <= value <= 60000:
-        raise typer.BadParameter("Duration must be between 1ms and 60s")
+        raise typer.BadParameter(
+            "Duration must be between 1ms and 60s; for example, 5s"
+        )
     return value
 
 
 def wait_duration(value: int | None) -> int | None:
     if value is not None and not 0 <= value <= 60000:
-        raise typer.BadParameter("Duration must be between 0 and 60s")
+        raise typer.BadParameter("Duration must be between 0 and 60s; for example, 1s")
     return value
 
 
 def swipe_duration(value: int) -> int:
     if not 50 <= value <= 5000:
-        raise typer.BadParameter("Duration must be between 50ms and 5s")
+        raise typer.BadParameter(
+            "Duration must be between 50ms and 5s; for example, 400ms"
+        )
     return value
 
 
 def run_duration(value: int | None) -> int | None:
     if value is not None and not 1 <= value <= MAX_RUN_MS:
-        raise typer.BadParameter("Duration must be between 1ms and 10m")
+        raise typer.BadParameter(
+            "Duration must be between 1ms and 10m; for example, 10s"
+        )
     return value
 
 
 def idle_duration(value: int) -> int:
     if value % 1000 or not 1000 <= value <= 86400000:
         raise typer.BadParameter(
-            "Idle duration must be whole seconds between 1s and 24h"
+            "Idle duration must be whole seconds between 1s and 24h; for example, 30m"
         )
     return value // 1000

@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
+import shlex
 import sys
 import time
 from collections.abc import Awaitable, Callable, Iterable
@@ -167,7 +168,6 @@ def emit_status(facts: dict[str, Any], output: Output) -> None:
 
 
 def emit_diagnostics(result: Result, output: Output) -> None:
-    output.error(result)
     emit_fields({"cleanupError": result.data.get("cleanupError")}, output)
     output.unknown(result)
 
@@ -176,10 +176,7 @@ def render_summary(result: Result, output: Output) -> None:
     parts = [f"{result.command}: {result.result}"]
     if result.reason:
         parts.append(display_name(result.reason, quoted=False))
-    if result.error is not None:
-        parts.append(f"code={result.error.code}")
-        if result.error.stage:
-            parts.append(f"stage={result.error.stage}")
+    parts.extend(output.error_fields(result))
     output.echo("; ".join(parts) + output.context(result))
     emit_fields({"cleanupError": result.data.get("cleanupError")}, output)
     output.unknown(result)
@@ -405,7 +402,9 @@ def use(
             if context.session_source == "args":
                 if not context.session:
                     raise Fault(
-                        "arguments", "Workspace session must be a nonempty string"
+                        "arguments",
+                        "Workspace session must be a nonempty string; "
+                        "for example, androidctl --session task use",
                     )
                 saved["session"] = context.session
             if context.device_source == "args":
@@ -461,7 +460,11 @@ def apk(
     except OSError as error:
         raise Fault("arguments", f"{out}: {error}") from error
     if is_directory:
-        raise Fault("arguments", f"Output must be a file, not a directory: {out}")
+        raise Fault(
+            "arguments",
+            f"Output must be a file, not a directory: {out}; "
+            "for example, --out ./agent.apk",
+        )
     resource = files("androidctl.resources").joinpath(
         f"androidctl-agent-{VERSION}-release.apk"
     )
@@ -645,7 +648,12 @@ def device_trust(
     file = file.absolute()
     try:
         if not paths.exists(file) or paths.is_dir(file):
-            raise Fault("arguments", f"Certificate must be an existing file: {file}")
+            raise Fault(
+                "arguments",
+                f"Certificate must be an existing file: {file}; "
+                "export the device certificate first, then use, for example, "
+                "androidctl device trust phone ./certificate.pem",
+            )
         pem = file.read_text(encoding="ascii")
     except (OSError, ValueError) as error:
         raise Fault("certificate", f"{file}: {error}") from error
@@ -769,8 +777,7 @@ def main() -> None:
         result = error.result
         as_json = error.as_json
     except typer.TyperException as error:
-        message = error.format_message()
-        option = getattr(error, "option_name", None)
+        message = " ".join(error.format_message().split()).removesuffix(".")
         context = getattr(error, "ctx", None)
         if (
             context is not None
@@ -785,6 +792,14 @@ def main() -> None:
         ):
             message += f". Place global option '{option}' before the command."
         result = rejected(command_name(context), Fault("arguments", message))
+        help_command = "androidctl" + (" " + command if command != "arguments" else "")
+        result = rejected(
+            command,
+            Fault(
+                "arguments",
+                message + f"; inspect accepted syntax with: {help_command} --help",
+            ),
+        )
         as_json = error_json(sys.argv[1:])
     else:
         sys.exit(code if isinstance(code, int) else 0)

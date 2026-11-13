@@ -79,89 +79,6 @@ Text shows device or session context only when that field came from an implicit
 source; it omits the workspace root.
 The requested session is separate from the lease holder returned by `status`.
 
-Pairing uses a six-digit code valid for 600 seconds, five wrong attempts across
-connections, or one registration. Leading zeros matter. The user opens each new
-pairing window. Close, Back or Escape cancels that window and its unfinished
-registrations, preserving existing pairings.
-First contact uses TOFU and cannot resist an active intermediary;
-later connections pin the complete certificate. Public/private addresses follow
-the same trust rules. There is no automatic NAT traversal. The daemon's IPC is
-loopback-only.
-
-`pair` returns the device UUID as `data.deviceId` alongside registration
-and confirmation facts. Use that UUID with `--device` for later commands.
-It persists a new candidate before registration. An existing candidate is first
-checked using its saved credential. If it works, the original pairingId is retained,
-even with a different code or alias. Only a device authentication rejection allows
-registration of that same candidate using the current code, followed by confirmation.
-Network, certificate and welcome identity errors do not trigger registration. This
-check shares the command's budget, including when the candidate was never registered.
-A wrong code preserves the candidate and any old active pairing. A lost registration
-reply is UNKNOWN; the next explicit `pair` checks the saved credential without
-repeating a successful registration. If registration succeeds but opening the
-confirmation connection fails, the result is failed with the registration fact retained.
-If saving the candidate fails, registration is not sent (exit 2), including when the
-file was saved but final synchronization or cleanup failed. Preserve that
-record: the next explicit `pair` checks it first. Provably unsent or explicitly
-rejected registration also retains the candidate for that check.
-Failed replacement keeps the old active credential, connection and original job facts.
-When `pair` activates a credential or `device address`/`device trust` updates
-configuration, failure to close an old connection appears as a string
-`data.cleanupError` with exit 3. The completed facts and updated configuration
-remain available. A file synchronization error remains in `error` if closing the
-old connection also fails.
-
-`devices` lists complete UUIDs, active pairingIds, local records, selection, pending
-confirmation and broken-record identifiers. A pending-only record has no pairingId.
-Broken records provide their deviceId, path and error; they have no alias or endpoint.
-The list and its selection use the same saved records. Selection source is reported
-in `data.context.deviceSource`. `data.selectionDevice` retains the requested or
-resolved identifier even when unusable; a list item's `selected` flag and
-`context.deviceId` require a confirmed active pairing. Selection errors remain
-in `data.selectionError`, while the listing itself returns done with exit 0.
-A UI or job command keeps
-its selected device across its requests, including output-retrieval hints.
-Device management requires a positional complete UUID or unique alias:
-`device select DEVICE`, `device forget DEVICE`, `device address DEVICE HOST:PORT`
-and `device trust DEVICE PATH`. The global `--device` option and `ANDROIDCTL_DEVICE`
-do not supply this target. For a broken record, `device forget` also accepts its
-exact path reported by `devices`.
-`device select DEVICE` returns done when the new user-wide default is saved. If
-final file synchronization or cleanup fails, it retains the new selection and reports the
-error with exit 3. A failure before replacement is not sent and keeps the previous
-selection.
-A new registration may create a new pairingId, which cannot take over the old
-pairing's jobs. UUIDs can be used directly with `--device`; no prefix
-matching is performed. `pair` and `device address` require `HOST:PORT`, with a port
-from 1 to 65535; enclose IPv6 hosts in brackets. `device address DEVICE HOST:PORT`
-changes the route, not trust. `device forget DEVICE`
-works offline, refuses active local work, and removes that local record and retained
-local job facts; it does not revoke device credentials or stop remote work.
-If unlinking the pairing file fails with an OS error, the result is not sent with
-exit 2 and a `localConfiguration` Problem at `local.configuration`; local preparation
-may already have closed the connection. A failure before removing the pairing
-does not report `forgotten`.
-If the pairing was removed but its global selection could not be read or cleared,
-the result is failed with exit 1. It retains `forgotten`, `selectionCleared` and
-`discardedJobFacts`, with a `data.selectionError` Problem containing `code`,
-`message` and any `stage`. A malformed selection file is preserved. Text displays
-`Selection: <message>`; JSON retains the complete Problem.
-Management text uses lowercase `true`/`false` for boolean fields and does not add
-absent fields.
-
-Device revocation rejects new requests. Queries or cancellations already admitted
-by the worker may still complete. Revocation confirmation does not confirm that
-all old work ended; inspect the original jobs and cleanup facts.
-Revocations made while Gateway is off take effect in the worker when Gateway is
-next enabled and the worker reconnects.
-
-Certificate renewal keeps the device key and pairings but invalidates old host
-pins. With Gateway enabled, use **Renew certificate**, export through a trusted
-channel, then `androidctl device trust UUID certificate.pem` on each host.
-Export/renewal remain available when expiration prevents listening. Renewal
-restarts the listener; if cleanup blocks it, the App reports no renewal. Finish
-cleanup, use **Refresh status**, then explicitly renew again.
-
 One device has
 one owner; different devices can run concurrently. Opening clears old refs/images.
 Use `session open`, `session close` or `session takeover`; inspect state with `status`.
@@ -173,25 +90,6 @@ session of the same pairing only when no foreground resources remain. Unfinished
 UI cleanup also blocks takeover. It is not permission to interrupt another task.
 Device-side **Release current session** clears refs but does not kill active work;
 the released caller must explicitly reopen before new work.
-
-`connectionBusy` reports another session occupying the connection. Same-session
-calls can wait within their original budget. Queries and file work may queue;
-queuing does not waive the worker's session permission. `status` separates the
-active owner (`session.name` and `session.pairingName`) from the caller state
-(`session.callerState`, with values `active`, `released` or `none`). Image qualification
-describes the last capture; fresh input guards are checked only at input time.
-
-Successful `status` reports worker, actual session holder, resources and Gateway
-state without duplicate checks. A failed observation includes local pairing,
-actual authentication (new or reused) and worker checks; later checks stay not
-checked after an earlier failure. A valid device `UNKNOWN` remains `UNKNOWN`.
-These checks do not test action readiness or prove a credential was revoked when
-the device is unreachable.
-Connection `stage=local.*` names IPC and `device.*` names device transport, including
-connect/TLS/WebSocket/authentication phases; remote errors retain their own stage.
-Device `protocolMismatch` reports this CLI's release and requires a matching App.
-Use `androidctl apk --out NEW_PATH` or obtain that release's APK; source installs
-may have no bundled APK. Rejection does not always include the peer's version.
 
 **Gateway off** stops new requests; stopping/failed may still have live work.
 After that work ends, **Refresh status** can confirm completion. **Stop idle executor**
@@ -218,58 +116,11 @@ attachment, Shizuku replaces the old worker, interrupting unfinished work; finis
 that work before upgrading. Before reinstalling the same App version, use
 **Stop idle executor** first.
 
-`daemonVersion` rejects a running daemon with another version before connection,
-including `daemon stop`. Wait for the idle exit above, or, if a CLI matching that
-daemon version is still installed, use it to stop the daemon after active work
-finishes.
-
 With no daemon present, `daemon stop` returns done, reason `already stopped`,
 exit 0 without starting one. An accepted stop of a running daemon still requires
 confirmed shutdown of the same instance. Busy, configuration/version errors and
 cleanup failures keep their own results.
 
-### Device Setup And ADB Route
-
-Install the matching APK from `androidctl apk --out NEW_PATH`. Start Shizuku
-through ADB or wireless debugging as shell UID 2000, authorize AndroidCtl, and
-enable **Gateway**. Check **Listening** and **Executor attached**, then choose
-**Show new pairing code**. Pair using its address and current code; displayed
-addresses are candidates, not connectivity tests. IPv6 uses `[ADDRESS]:PORT`,
-with the host's outgoing interface zone for link-local addresses.
-
-For an explicit ADB route, identify the device and choose an unused host port:
-
-```sh
-adb devices -l
-adb forward --list
-adb -s SERIAL forward --no-rebind tcp:18879 tcp:18843
-androidctl pair 127.0.0.1:18879 000042 --name phone
-```
-
-Replace the serial, ports and code with the prepared values. For an existing
-pairing, use `androidctl device address UUID 127.0.0.1:18879` instead of
-pairing again. Restore the same serial/route after disconnect; AndroidCtl neither
-maintains mappings nor falls back to LAN. Remove only your mapping when finished:
-`adb -s SERIAL forward --remove tcp:18879`. After reboot, the user starts Shizuku,
-opens AndroidCtl and enables Gateway again.
-
-### Device Diagnostics
-
-With an existing ADB route, read the running Gateway's management state:
-
-```sh
-adb -s SERIAL shell dumpsys activity service com.rainng.androidctl/com.rainng.androidctl.GatewayService
-```
-
-This dump does not request fresh worker status or prove an operation completed;
-worker state is cached, while the pairing list is read when dumping. Missing
-management facts are null, including gateway traffic when no network instance
-exists. Do not start a service just to obtain it. The shared lock paths are
-`/data/local/tmp/androidctl/worker.lock` and
-`/data/local/tmp/androidctl/helpers.lock`. File existence does not prove a held
-lock, and deleting a file does not stop its owner. UiAutomation may contend with
-other tools using the same platform resource; coordinate known owners before
-continuing, rather than deleting locks or assuming automatic takeover.
 
 ## Results And Budgets
 
@@ -323,17 +174,15 @@ raw shell output retain their own lines.
 
 ### JSON Field Guide
 
-Fields depend on the command and outcome; absence does not mean false.
-Top-level `command` is the fixed public command path, such as `fill`, `key` or
-`job get`, including on failure and pre-dispatch rejection. Targets, keys and flags
-do not become part of that field. Argument errors preserve an identified command
-path; without one they use `arguments`. Nested action and job facts keep their
-original meanings.
+Fields vary by operation; missing does not mean false. Observation-body strings
+use JSON quoting. Normal text abbreviates known successful dispatch/progress; JSON
+keeps complete available facts. Problems retain code/message/stage and optional
+argument/subject. `arguments` identifies syntax or parameter errors independent
+of current device state. `stale` and `changed` use subject to identify the affected ref,
+image, selection or container.
 
-| Location | Interpretation |
+| Field group | Read it for |
 | --- | --- |
-| `command`, `result`, optional `reason`, `error`, `exit` | Top-level outcome; `error` supplies code/message and optional stage. An explicit `exit` overrides the usual result exit code. |
-| `data.snapshotPath`, `imagePath` | Absolute paths to the saved observation and PNG. [Delivery](#images-and-delivery) also reports `snapshotError`, `imageError`, `historyError` and `deliveryError` when applicable. |
 | `data.focus`, `fill`, `submit` | Fill reports separate focus/fill results and submit when requested. Failures before step results are recorded can omit them; text then shows `step results=unknown`. Fill and submit steps can contain `data.verification`, `actualValue`, `verificationError` and `verificationTarget`. Submit fields describe its pre-submit exact-value gate and do not overwrite fill facts. [Targets](#observations-and-targets) |
 | `data.requested`, `resolved` | Original target/action and the resolved target. `resolved.method` is original for a published ref, selector for selector discovery, or signature for same-request recovery; resolution does not prove admission or dispatch. |
 | `data.selected` | The single action's selected target/action. Selection alone does not prove dispatch. Global actions use target=null; key REF names its focus-admission target. Each fill step keeps its known selected and sent facts in its data. |
@@ -348,6 +197,8 @@ original meanings.
 | `data.queryError`, `outputError` | Failure to query or export a job, separate from its execution result; supplies code/message and optional stage/diagnosticTruncated. [Jobs](#jobs-and-files) |
 | `data.outputBytes` | Present in `shell`, `job get` and `job cancel` JSON when this call retrieved retained output; maps stream names to base64-encoded original bytes. [Jobs](#jobs-and-files) |
 | `data.path`, `sha256`, `version`, `files` | Local resource paths, hashes and package version. [Package files](#local-package-files) |
+| command/result/reason/error/exit | Fixed command path, primary outcome and explicit exit. |
+| requested/resolved/selected/dispatchStarted/platform | Resolution, actual selected route and dispatch/receipt facts. |
 
 `resolved.target` and each non-null `selected.target` contain
 `{ref, role, name, windowId, bounds}`. Names keep the first 256 UTF-16 units,
@@ -363,11 +214,11 @@ execution limits and `--wait` for shell/transfer or `job get` waiting.
 | Ordinary UI | `5s`; explicit `--timeout` accepts `1ms`–`60s`. |
 | Standalone screenshot | `15s`; explicit timeout takes precedence. |
 | Action settling | `--settle` accepts `0`–`60s`, default cap `1500ms`; check/uncheck verification keeps the request budget. [Fill rules](#observations-and-targets) |
-| Ordinary shell execution / initial wait | 10000 ms each. |
-| `shell --background` execution / initial wait | 600000 ms / 0 ms. |
-| Transfer execution / initial wait | 600000 ms / 10000 ms. |
-| Shell or transfer execution | `--run` accepts `1ms`–`10m`. |
-| Shell/transfer and `job get` CLI wait | `--wait` accepts `0`–`60s`; expiry does not cancel execution. `job get` defaults to `0`. |
+| Shell execution / initial wait | 10s / 10s. |
+| Background shell execution / initial wait | 10m / 0. |
+| Transfer execution / initial wait | 10m / 10s. |
+| Shell/transfer --run | 1ms–10m. |
+| Shell/transfer/job get --wait | 0–60s; job get defaults to 0. Expiry does not cancel. |
 
 Connection, queueing, dispatch, callback, verification, observation and attachment
 delivery consume one remaining request budget, without restarting it at each step.
@@ -803,20 +654,6 @@ Attempted touch failure tries one CANCEL and remains UNKNOWN, because cancellati
 does not erase earlier effects. Equal endpoints and `--duration` provide long press.
 Swipe duration accepts `50ms`–`5s` and defaults to `400ms`.
 
-## Jobs And Files
-
-Shell receives one complete non-interactive script, from either SCRIPT after `--`
-or `--script-file PATH`, never both. The file reader checks valid UTF-8, no NUL and
-at most 64 KiB before any RPC. Any CRLF in either source rejects locally as not
-sent/2 with an LF conversion hint. BOM and standalone CR are sent unchanged;
-no input conversion occurs. Prefer UTF-8 without BOM and LF line endings.
-The local CLI-to-daemon message is limited to 256 KiB. The complete encoded JSON
-request sent to the device also has a 96-KiB budget. It may reject a file within
-64 KiB as not sent/2 after daemon connection, device selection or device connection,
-but before business dispatch. The device keeps its existing script limits for argv input.
-If the encoded request is too large, shorten the script or push it to a task-owned
-device path and run it there after the transfer succeeds.
-
 Both modes supervise descendants, including `&`, `nohup` and `setsid`; work
 delegated to apps or system services is outside that supervision. Background
 execution releases only this shell's session foreground resource after permission
@@ -865,14 +702,6 @@ stream names to base64-encoded retained original bytes retrieved by this call.
 `job output` writes the `--out` file and returns its successful path in `reason`,
 without `outputBytes`. It requires a new file with an existing parent directory;
 invalid paths reject before querying.
-
-Push/pull transfer one ordinary file in 32-KiB chunks, so route round-trip latency
-can limit throughput. Publication refuses overwrite unless `--replace` is explicit.
-The source must end at its declared size. Extra bytes fail with `sourceChanged`
-before publication, including files that report zero size while exposing content.
-Unsupported publication primitives report failed/publishUnsupported; choose a
-supported destination or explicitly allow replacement. See
-[publication boundaries](#support-and-storage) before relying on no-overwrite.
 
 On the device, transfer permission precedes opening files; the host may already
 hold a source or temporary destination. A begun transfer may finish after
@@ -933,8 +762,3 @@ private. Active interference with temporary objects by the same user, privileged
 processes, directory-authorized principals, shared-storage Apps or an app-specific
 directory's owner is outside the guarantee.
 
-Credentials are private to the current OS user, under `%LOCALAPPDATA%/AndroidCtl`
-on Windows or `~/.local/state/androidctl` on macOS/Linux. Sessions, refs, images and job
-facts are in memory; there is no durable operation history. Preserve pairing and
-recovery materials when outcomes are uncertain, and preserve verified deliverables
-outside automatic history reclamation when needed.

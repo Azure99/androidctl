@@ -8,18 +8,27 @@ from pathlib import Path
 import pytest
 import typer
 
-from androidctl import job_commands, protocol, ui_client, ui_view
+from androidctl import (
+    job_commands,
+    protocol,
+    ui_client,
+    ui_view,
+)
 from androidctl.cli_options import CliOptions
 from androidctl.coordinator import QUERY_METHODS
 from androidctl.output import Output
-from androidctl.protocol import CHUNK_BYTES, Result
+from androidctl.protocol import CHUNK_BYTES, Problem, Result
 from androidctl.ui_client import UiClient
 from androidctl.ui_commands import LOCATE_ACTIONS, ROLES
-from ui_test_support import load_wire_contract
+from ui_test_support import (
+    load_wire_contract,
+)
 
 ROOT = Path(__file__).resolve().parents[2]
 NATIVE = ROOT / "android/app/src/main/c"
 WIRE_CONTRACT = load_wire_contract()
+
+
 
 
 def index_samples(section, samples, key="name"):
@@ -162,6 +171,8 @@ WAIT_EXPECTED = {
     ),
 }
 
+)
+
 FILE_FAILURE_EXPECTED = {
     "before-open": (
         "not sent",
@@ -197,16 +208,31 @@ FILE_FAILURE_EXPECTED = {
 @pytest.mark.parametrize(
     ("samples", "names"),
     [
-        (CAPTURES, {"projected-tree", "raw-image", "large-tree", "minimal-tree"}),
-        (COMPOUND_RESULTS, COMPOUND_EXPECTED.keys()),
-        (ACTION_RESULTS, ACTION_EXPECTED.keys()),
-        (WAIT_RESULTS, WAIT_EXPECTED.keys()),
+        (
+            CAPTURES,
+            {
+            },
+        ),
+        (
+            ACTION_RESULTS,
+            ACTION_EXPECTED.keys()
+            | {
+            },
+        ),
         (FILE_FAILURES, FILE_FAILURE_EXPECTED.keys()),
     ],
-    ids=["captures", "compoundResults", "actionResults", "waitResults", "fileFailures"],
+    ids=[
+        "captures",
+        "compoundResults",
+        "actionResults",
+        "waitResults",
+        "fileFailures",
+    ],
 )
 def test_named_sample_coverage_is_exact(samples, names):
     assert samples.keys() == names
+
+
 
 
 @pytest.mark.parametrize("key", ["name", "input"])

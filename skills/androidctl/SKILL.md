@@ -253,22 +253,6 @@ An attempted touch failure remains UNKNOWN even if cancellation succeeds. On
 API 30–33, ask the user when semantics cannot complete the task; do not bypass
 this with shell touch input.
 
-## Run Jobs And Transfer Files
-
-```sh
-androidctl --device DEVICE -s task shell --script-file task.sh
-androidctl --device DEVICE -s task job get JOB_ID
-androidctl --device DEVICE -s task job output JOB_ID --stream stdout --out output.bin
-androidctl --device DEVICE -s task push local.txt /sdcard/Download/remote.txt
-androidctl --device DEVICE -s task pull /sdcard/Download/remote.txt local-copy.txt
-```
-
-Supply one complete script after `--` or through `--script-file`. Prefer UTF-8
-without BOM and LF line endings, and quote it against host-shell expansion.
-Read [script limits and job rules](reference.md#jobs-and-files) before large scripts
-or background work. `--wait 0` ends only this call's wait; `--background` leaves
-the job supervised. Delegated App/system-service work needs its own business check.
-
 Read both execution and cleanup facts; a known script result can accompany
 cleanup failures. The reference explains [shell exits and cleanup](reference.md#jobs-and-files).
 
@@ -286,17 +270,6 @@ the reported side; local completion does not prove device completion. Query or
 cancel the original ID and preserve cleanup failures. For shell UNKNOWN without
 a job ID, use the reference's
 [correlation procedure](reference.md#shell-without-an-initial-job-id).
-
-## Recover And Finish
-
-For attachment/save/read failures, preserve the action result and obtain only the
-missing observation. For stale targets, collect fresh facts and select the current
-target. `status` reports worker/session/resources and failed connection checks;
-it does not prove action readiness. Use the reference's [connection
-recovery](reference.md#connection-and-sessions), [ADB route setup](reference.md#device-setup-and-adb-route)
-or [device diagnostics](reference.md#device-diagnostics) for those specific failures.
-Certificate changes require a trusted export. Forgetting a pairing does not stop
-remote work. Force executor exit can leave descendants and temporary files.
 
 Verify the business result and restore settings changed temporarily to carry out the task.
 Remove only your remote temporary objects, confirm original jobs/helpers ended,

@@ -75,11 +75,18 @@ def require_new_file(path: Path, exists_message: str, parent_error: Fault) -> No
 
 def file_path(value: str) -> Path:
     if not value or "\0" in value:
-        raise Fault("filePath", "Supply a path to one file")
+        raise Fault(
+            "arguments",
+            "Supply a path to one file; for example, ./result.txt",
+            argument="filePath",
+        )
     path = Path(os.path.abspath(value))
     if not path.name or (sys.platform == "win32" and ":" in path.name):
         raise Fault(
-            "filePath", "Directories and alternate data streams are unsupported"
+            "arguments",
+            "Directories and alternate data streams are unsupported; "
+            "use an ordinary file path, for example, ./result.txt",
+            argument="filePath",
         )
     return path
 

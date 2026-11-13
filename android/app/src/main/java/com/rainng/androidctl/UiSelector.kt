@@ -7,7 +7,11 @@ internal class UiSelector(
 ) {
     private val fields =
         selector.keys().asSequence().associate { field ->
-            if (field !in listOf("role", "name", "id", "text")) throw Rejected("selector", "Unknown selector field: $field")
+            if (field !in
+                listOf("role", "name", "id", "text")
+            ) {
+                throw Rejected("arguments", "Unknown selector field: $field", argument = "selector")
+            }
             field to forms(selector.getString(field))
         }
 

@@ -242,7 +242,7 @@ async def test_local_message_limit_rejects_before_dispatch_and_releases_slot(tmp
                     {"command": "shell.start", "args": {"script": "\x01" * 50000}},
                     deadline=time.monotonic() + 3,
                 )
-            assert caught.value.problem.code == "messageLimit"
+            assert caught.value.problem.code == "jsonLimit"
             assert not isinstance(caught.value, TransportFailure)
             assert not received
             assert (await peer.request("devices", deadline=time.monotonic() + 3))[

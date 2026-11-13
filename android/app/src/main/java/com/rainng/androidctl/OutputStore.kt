@@ -63,7 +63,7 @@ internal class OutputStore(
             when (args.getString("stream")) {
                 "stdout" -> entry.stdout
                 "stderr" -> entry.stderr
-                else -> throw Rejected("stream", "Choose stdout or stderr")
+                else -> throw Rejected("arguments", "Choose stdout or stderr", argument = "stream")
             }
         val bytes = stream.bytes
         val offset = args.getInt("offset")

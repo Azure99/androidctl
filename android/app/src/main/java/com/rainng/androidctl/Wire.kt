@@ -31,6 +31,8 @@ internal class Rejected(
     val code: String,
     override val message: String,
     val uncertain: Boolean = false,
+    val argument: String? = null,
+    val subject: String? = null,
 ) : RuntimeException(message)
 
 internal object Outcome {
@@ -72,7 +74,11 @@ internal fun message(error: Throwable): String = rootCause(error).let { it.messa
 
 internal fun problem(error: Throwable): JSONObject {
     val cause = rootCause(error)
-    return json("code" to ((cause as? Rejected)?.code ?: "workerFailure"), "message" to message(error))
+    val rejected = cause as? Rejected
+    return json("code" to (rejected?.code ?: "workerFailure"), "message" to message(error)).apply {
+        rejected?.argument?.let { put("argument", it) }
+        rejected?.subject?.let { put("subject", it) }
+    }
 }
 
 internal fun uncertain(error: Throwable): Boolean = (rootCause(error) as? Rejected)?.uncertain ?: true

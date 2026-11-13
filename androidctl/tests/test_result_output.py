@@ -12,19 +12,35 @@ from typer.main import get_command
 from typer.testing import CliRunner
 
 from androidctl import app as cli
-from androidctl import job_commands, ui_client
+from androidctl import job_commands, local_call, ui_client, ui_output
 from androidctl.cli_options import CliOptions
 from androidctl.coordinator import Coordinator
 from androidctl.output import Output, display_name
 from androidctl.private_files import private_directory, write_json
 from androidctl.protocol import (
+    Fault,
     Result,
     completed,
 )
 from androidctl.state import HostState
 from certificate_test_support import certificate
 from pairing_test_support import Gateway, new_device_identity, paired, save_active
-from ui_test_support import BrokenStream
+from ui_test_support import BrokenStream, parse_result_line
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "fill: done; fill=done; fill=done",
+        "snapshot: done; fresh; fresh",
+        "snapshot: done; fresh=true; fresh",
+        "snapshot: done; fresh; fresh=true",
+        "snapshot: done; deviceSource=active; device=phone(active)",
+    ],
+)
+def test_result_line_parser_rejects_duplicate_fields(line):
+    with pytest.raises(ValueError, match="Duplicate result field"):
+        parse_result_line(line)
 
 
 def test_display_names_keep_unicode_without_terminal_or_bidi_controls():
@@ -408,7 +424,10 @@ async def test_forget_renderer_keeps_failed_facts(tmp_path, monkeypatch):
     )
     assert stopped.exit_code == 1
     output = stopped.stdout
-    assert output.startswith("device forget: failed; Local pairing removed;")
+    receipt = parse_result_line(output)
+    assert receipt["command"] == "device forget"
+    assert receipt["result"] == "failed"
+    assert "Local pairing removed" in receipt["notes"]
     assert "workspace=" not in output
     assert "session=" not in output
     assert f"forgotten={saved['deviceId']}\n" in output
@@ -556,9 +575,11 @@ def test_status_renders_failure_checks_or_successful_state(capsys, done):
         )
     output = capsys.readouterr().out
     assert ("workerStatus:" in output) is not done
-    assert output.splitlines()[0] == (
-        "status: " + ("done" if done else "failed") + "; device=device-1(config)"
-    )
+    receipt = parse_result_line(output)
+    assert receipt["command"] == "status"
+    assert receipt["result"] == ("done" if done else "failed")
+    assert receipt["device"] == "device-1"
+    assert receipt["deviceSource"] == "config"
     assert ("device=phone connected worker=ready\n" in output) is done
     if done:
         assert 'session="held-task" pairing="another-host" idle=12s\n' in output
@@ -568,6 +589,58 @@ def test_status_renders_failure_checks_or_successful_state(capsys, done):
         assert "ui=0 shell=0 file=0\n" in output
         assert "helper pids=42\njobs=j1\nandroidApi=36\n" in output
         assert 'coordinates={"apiSupported": true, "image": "not checked"}\n' in output
+
+
+@pytest.mark.parametrize("boundary", ["fields", "forget", "status", "summary", "job"])
+def test_non_ui_problem_fields_are_on_the_first_line_once(capsys, boundary):
+    result = Result(
+        command="job get" if boundary == "job" else "status",
+        result="failed",
+        reason="Controlled failure",
+        error=Fault(
+            "arguments",
+            "Controlled failure",
+            "device.read",
+            argument="path",
+            subject="ref",
+        ).problem,
+        data={"cleanupError": "Cleanup detail"},
+    )
+    before = result.wire()
+    output = Output()
+    if boundary == "job":
+        with pytest.raises(typer.Exit) as stopped:
+            job_commands.show(
+                result,
+                {"stdout": b"visible\n", "stderr": b"warning\n"},
+                False,
+                output,
+                device=None,
+                session=None,
+            )
+        assert stopped.value.exit_code == 1
+    else:
+        render = {
+            "fields": cli.render_fields,
+            "forget": cli.render_forget,
+            "status": cli.render_status,
+            "summary": cli.render_summary,
+        }[boundary]
+        render(result, output)
+    text = capsys.readouterr().out
+    for field in (
+        "code=arguments",
+        "argument=path",
+        "subject=ref",
+        "stage=device.read",
+    ):
+        assert field in text.splitlines()[0]
+        assert text.count(field) == 1
+    assert "Cleanup detail" in text
+    if boundary == "job":
+        assert "stdout:\nvisible\n" in text
+        assert "stderr:\nwarning\n" in text
+    assert result.wire() == before
 
 
 @pytest.mark.parametrize(
@@ -582,6 +655,13 @@ def test_status_renders_failure_checks_or_successful_state(capsys, done):
             "device-1",
             "default",
             '; device=device-1(sole) session="default"(default)',
+        ),
+        (
+            "sole",
+            "env",
+            "device-1",
+            'work " session=inside; task',
+            '; device=device-1(sole) session="work \\" session=inside; task"(env)',
         ),
         ("config", "args", None, "task", "; deviceSource=config"),
     ],
@@ -599,10 +679,29 @@ def test_ui_text_shows_only_implicit_context(
         context["deviceId"] = device_id
     result = completed("click", {"context": context})
     original = result.wire()
-    ui_client.result_line(result, "click", Output())
-    assert capsys.readouterr().out == f"click: done{suffix}\n"
+    ui_output.result_line(result, "click", Output())
+    text = capsys.readouterr().out
+    assert text == f"click: done{suffix}\n"
+    receipt = parse_result_line(text)
+    if device_source == "args":
+        assert "device" not in receipt
+        assert "deviceSource" not in receipt
+    else:
+        assert receipt["deviceSource"] == device_source
+        if device_id is not None:
+            assert receipt["device"] == device_id
+    if session_source == "args":
+        assert "session" not in receipt
+    else:
+        assert receipt["session"] == session
+        assert receipt["sessionSource"] == session_source
     assert result.wire() == original
-    ui_client.print_delivery(result, observed=False, command="click", as_json=True)
+    ui_client.print_delivery(
+        ui_client.UiExecution(result, body=None, observed=False),
+        output=Output(),
+        command="click",
+        as_json=True,
+    )
     assert json.loads(capsys.readouterr().out) == original
 
 
@@ -817,5 +916,4 @@ def test_visible_result_exit(state, override, expected):
 def test_sampling_stop_is_visible_in_action_results(capsys):
     reason = "Estimated next sample exceeds the observation deadline"
     result = completed("click", {"samplingStopped": reason})
-    ui_client.result_line(result, "click", Output())
     assert capsys.readouterr().out.count(reason) == 1

@@ -1,6 +1,7 @@
 import asyncio
 import base64
 import json
+import re
 import socket
 import time
 from types import SimpleNamespace
@@ -13,7 +14,7 @@ from androidctl import coordinator as coordinator_module
 from androidctl import local_call, transport
 from androidctl import local_server as local_server_module
 from androidctl.cli_options import CliOptions
-from androidctl.coordinator import Coordinator
+from androidctl.coordinator import Coordinator, Device, DeviceExchange
 from androidctl.identity import local_identity
 from androidctl.private_files import private_directory
 from androidctl.protocol import VERSION, Fault, TransportFailure, completed
@@ -21,7 +22,47 @@ from androidctl.state import HostState
 from androidctl.transport import Peer
 from androidctl.ui_client import UiClient
 from connection_test_support import connections, local_server
-from pairing_test_support import Gateway, save_active
+from pairing_test_support import Gateway, new_device_identity, save_active
+
+
+@pytest.mark.parametrize("fault_type", [Fault, TransportFailure])
+@pytest.mark.parametrize("connect_ms", [None, 0, 17])
+async def test_device_request_failure_keeps_type_problem_and_connection_timing(
+    tmp_path, monkeypatch, fault_type, connect_ms
+):
+    private_directory(tmp_path / "state")
+    state = HostState(tmp_path / "state")
+    save_active(
+        state, {**new_device_identity(), "credential": "fixture", "alias": "phone"}
+    )
+    record, _ = state.resolve_selection("phone")
+    device = Device(record)
+    fault = fault_type(
+        "timeout",
+        "Reply unavailable",
+        "device.request",
+        argument="target",
+        subject="ref",
+    )
+    exchanges = []
+
+    async def exchange(command, parameters, **kwargs):
+        exchanges.append((command, parameters))
+        return DeviceExchange(fault, connect_ms, False)
+
+    monkeypatch.setattr(device, "exchange", exchange)
+    result = await device.request(
+        "click", {"ref": "e1"}, session="task", deadline=time.monotonic() + 5
+    )
+    assert result.result == (
+        "UNKNOWN" if fault_type is TransportFailure else "not sent"
+    )
+    assert result.command == "click"
+    assert result.error.wire() == fault.problem.wire()
+    assert result.data == (
+        {} if connect_ms is None else {"deviceConnectMs": connect_ms}
+    )
+    assert exchanges == [("click", {"ref": "e1"})]
 
 
 async def test_connect_tries_other_addresses_and_shares_dns_welcome_budget(
@@ -152,6 +193,8 @@ async def test_different_sessions_arriving_together_do_not_queue(tmp_path):
             with pytest.raises(Fault) as error:
                 await asyncio.wait_for(second, 3)
             assert error.value.problem.code == "connectionBusy"
+            assert "session one" in str(error.value)
+            assert "remaining request budget" in str(error.value)
             assert received == ["first"]
             assert not leave.is_set()
             assert not first.done()
@@ -160,6 +203,55 @@ async def test_different_sessions_arriving_together_do_not_queue(tmp_path):
         finally:
             leave.set()
             await asyncio.gather(first, second, return_exceptions=True)
+            await peer.close()
+
+
+async def test_same_session_busy_reports_the_original_exchange_budget(tmp_path):
+    entered, leave = asyncio.Event(), asyncio.Event()
+    received = []
+
+    async def dispatch(method, args, deadline):
+        received.append(method)
+        entered.set()
+        await leave.wait()
+        return completed(method).wire()
+
+    async with local_server(tmp_path / "state", dispatch) as (material, _):
+        peer = await Peer.open(material, source="local")
+        first = asyncio.create_task(
+            peer.request(
+                "wait",
+                session="one",
+                deadline=time.monotonic() + 30,
+                exchange_seconds=2,
+            )
+        )
+        try:
+            await asyncio.wait_for(entered.wait(), 1)
+            with pytest.raises(Fault) as failure:
+                await peer.request(
+                    "snapshot", session="one", deadline=time.monotonic() + 0.05
+                )
+            assert failure.value.problem.code == "connectionBusy"
+            assert "an earlier request from this session (one)" in str(failure.value)
+            remaining = re.search(
+                r"remaining request budget is ([0-9.]+)s", str(failure.value)
+            )
+            assert remaining is not None
+            assert 0 < float(remaining[1]) <= 2
+            assert received == ["wait"]
+            assert not first.done()
+            leave.set()
+            assert (await first)["result"] == "done"
+            assert (
+                await peer.request(
+                    "snapshot", session="one", deadline=time.monotonic() + 2
+                )
+            )["result"] == "done"
+            assert received == ["wait", "snapshot"]
+        finally:
+            leave.set()
+            await asyncio.gather(first, return_exceptions=True)
             await peer.close()
 
 

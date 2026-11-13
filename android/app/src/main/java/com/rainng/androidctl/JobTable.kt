@@ -51,5 +51,5 @@ internal class JobTable<T : Job>(
 private const val RECENT_JOBS = 64
 
 internal fun checkRunMs(runMs: Long) {
-    if (runMs !in 1..Limits.MAX_RUN_MS) throw Rejected("runMs", "runMs must be 1 to ${Limits.MAX_RUN_MS}")
+    if (runMs !in 1..Limits.MAX_RUN_MS) throw Rejected("arguments", "runMs must be 1 to ${Limits.MAX_RUN_MS}", argument = "runMs")
 }

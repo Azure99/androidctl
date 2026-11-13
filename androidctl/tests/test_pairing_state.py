@@ -152,8 +152,28 @@ def test_state_rejects_invalid_alias_without_saving_candidate(tmp_path, alias):
             material["endpoint"],
             alias,
         )
-    assert caught.value.problem.code == "deviceName"
+    assert caught.value.problem.code == "arguments"
+    assert caught.value.problem.argument == "deviceName"
     assert state.devices()["devices"] == []
+
+
+def test_pairing_certificate_change_requires_trust_and_preserves_saved_record(tmp_path):
+    private_directory(tmp_path / "state")
+    state = HostState(tmp_path / "state")
+    material = new_device_identity()
+    original, _ = state.prepare_pairing(
+        DeviceIdentity(material["deviceId"], material["certificate"]),
+        material["endpoint"],
+        "phone",
+    )
+    changed = certificate(ec.generate_private_key(ec.SECP256R1()), material["name"])[1]
+    with pytest.raises(Fault) as caught:
+        state.prepare_pairing(
+            DeviceIdentity(material["deviceId"], changed), material["endpoint"], "phone"
+        )
+    assert caught.value.problem.code == "tlsIdentity"
+    assert caught.value.problem.stage == "tls"
+    assert state.record(material["deviceId"]) == original
 
 
 @pytest.mark.parametrize(

@@ -124,6 +124,7 @@ async def test_local_dispatch_internal_failure_retains_uncertain_execution(
             with pytest.raises(TransportFailure, match="internal failure") as caught:
                 await peer.request("change", deadline=time.monotonic() + 10)
             assert effects == ["change"]
+            assert caught.value.problem.code == "internal"
             assert caught.value.problem.stage is None
         finally:
             await peer.close()
@@ -377,7 +378,7 @@ async def test_local_error_retains_problem_and_dispatch_classification(
             await client.close()
 
 
-async def test_ref_binding_keeps_a_reported_selection_problem_before_device_rpc(
+async def test_ref_request_keeps_a_reported_selection_problem_before_device_rpc(
     tmp_path, monkeypatch
 ):
     async def dispatch(method, args):

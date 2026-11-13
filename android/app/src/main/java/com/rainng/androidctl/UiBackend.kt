@@ -59,9 +59,6 @@ internal class UiBackend(
         args: JSONObject,
         deadline: Long,
     ): JSONObject {
-        if (command == "snapshot" && args.optBoolean("cached") && args.optBoolean("screenshot")) {
-            throw Rejected("cachedScreenshot", "Cached observations cannot request a new screenshot")
-        }
         val budget = UiBudget(deadline)
         val run = UiRun(command, sessions.acquire(owner), args, budget)
         closeError?.let { throw Rejected("uiCleanup", "UI cleanup failed: $it; restart the worker") }
@@ -82,6 +79,9 @@ internal class UiBackend(
         return run.response(expired = !completed)
     }
 
+        if (command == "snapshot" && args.optBoolean("cached") && args.optBoolean("screenshot")) {
+            throw Rejected("arguments", "Cached observations cannot request a new screenshot", argument = "cachedScreenshot")
+        }
     private fun perform(run: UiRun) {
         if (run.command == "apps") {
             run.remember(system.apps())

@@ -24,11 +24,15 @@ internal class UiCondition(
         expected = if (field in listOf("text", "app")) args.getString(field) else ""
         if (field in listOf("text", "app")) {
             if (expected.isEmpty() || field == "text" && folded(expected).isEmpty()) {
-                throw Rejected("condition", "Wait condition must not be empty")
+                throw Rejected("arguments", "Wait condition must not be empty; for example, --contains Ready", argument = "condition")
             }
         }
         if (field in listOf("gone", "idle", "screenChange") && !args.getBoolean(field)) {
-            throw Rejected("condition", "${if (field == "screenChange") "--screen-change" else "--$field"} must be enabled")
+            throw Rejected(
+                "arguments",
+                "${if (kind == "screenChange") "--screen-change" else "--$kind"} must be enabled",
+                argument = "condition",
+            )
         }
         if (args.has("selector") && field != "gone") throw Rejected("condition", "Selector fields require --gone")
         selector =
@@ -39,7 +43,7 @@ internal class UiCondition(
                 try {
                     UiSelector(fields)
                 } catch (error: Rejected) {
-                    throw Rejected("condition", message(error))
+                    throw Rejected("arguments", message(error), argument = "condition")
                 }
             } else {
                 null

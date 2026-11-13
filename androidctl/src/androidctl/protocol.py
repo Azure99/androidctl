@@ -36,6 +36,8 @@ class WireModel(BaseModel):
 class Problem(WireModel):
     code: str
     message: str
+    argument: str | None = None
+    subject: str | None = None
     stage: str | None = None
     diagnostic_truncated: bool | None = None
 
@@ -61,9 +63,19 @@ class Result(WireModel):
 
 
 class Fault(Exception):
-    def __init__(self, code: str, message: str, stage: str | None = None):
+    def __init__(
+        self,
+        code: str,
+        message: str,
+        stage: str | None = None,
+        *,
+        argument: str | None = None,
+        subject: str | None = None,
+    ):
         super().__init__(message)
-        self.problem = Problem(code=code, message=message, stage=stage)
+        self.problem = Problem(
+            code=code, message=message, stage=stage, argument=argument, subject=subject
+        )
 
     @classmethod
     def from_problem(cls, problem: Problem) -> Fault:

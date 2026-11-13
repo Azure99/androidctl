@@ -67,7 +67,7 @@ internal class Pairings(
             name.length > PAIRING_NAME_UNITS ||
             name.any { it.isISOControl() }
         ) {
-            throw Rejected("pairingName", "Invalid host name")
+            throw Rejected("arguments", "Invalid host name", argument = "pairingName")
         }
         val id = token()
         val updated =

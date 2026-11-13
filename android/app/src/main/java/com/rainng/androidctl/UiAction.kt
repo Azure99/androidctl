@@ -88,6 +88,10 @@ internal enum class UiAction(
 
         fun parse(value: String): UiAction =
             entries.firstOrNull { it.wire == value }
-                ?: throw Rejected("action", "Unsupported action: $value; use ${entries.joinToString("|") { it.wire }}")
+                ?: throw Rejected(
+                    "arguments",
+                    "Unsupported action: $value; use ${entries.joinToString("|") { it.wire }}",
+                    argument = "action",
+                )
     }
 }

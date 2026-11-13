@@ -11,6 +11,27 @@ from androidctl.protocol import Problem, Result, completed
 from file_test_support import Device, start
 
 
+@pytest.mark.parametrize(
+    ("args", "argument"),
+    [
+        ({"direction": "other"}, "direction"),
+        ({"direction": "push", "runMs": 0}, "runMs"),
+    ],
+)
+def test_invalid_transfer_arguments_name_the_rejected_parameter(args, argument):
+    with pytest.raises(Fault) as caught:
+        FileJobs().start(
+            "device",
+            "pairing",
+            "task",
+            args,
+            lambda: None,
+            remote=Device(body=b"").call,
+        )
+    assert caught.value.problem.code == "arguments"
+    assert caught.value.problem.argument == argument
+
+
 @pytest.mark.parametrize("direction", ["push", "pull"])
 async def test_cancel_before_begin_call_keeps_zero_dispatch_fact(
     tmp_path, monkeypatch, direction

@@ -287,7 +287,7 @@ class HostState:
             record = self.record(device_id)
             if record.certificate != identity.certificate:
                 raise Fault(
-                    "identityChanged", "Use device trust with a trusted certificate"
+                    "tlsIdentity", "Use device trust with a trusted certificate", "tls"
                 )
             if record.candidate is not None:
                 record.candidate.endpoint = address

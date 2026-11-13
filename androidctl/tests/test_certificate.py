@@ -195,6 +195,9 @@ async def test_real_tls_certificate_time_errors_are_actionable_before_credential
                 }
             )
         assert failure.value.problem.stage == "device.tls"
+        assert failure.value.problem.code == (
+            "certificateClock" if future else "certificateExpired"
+        )
         assert "check" in str(failure.value)
         assert "clock" in str(failure.value)
         assert not requests

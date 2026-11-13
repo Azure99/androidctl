@@ -9,7 +9,7 @@ import org.junit.Test
 
 class UiSelectorTest {
     @Test fun selectorsRejectUnknownFieldsBeforeReadingNodesAndKeepLongStrings() {
-        assertEquals("selector", assertThrows(Rejected::class.java) { UiSelector(json("unknown" to "value")) }.code)
+        assertEquals("arguments", assertThrows(Rejected::class.java) { UiSelector(json("unknown" to "value")) }.code)
         val name = "x".repeat(60000) + "&"
         val target = node("long", name)
         UiSemantics.project(listOf(target))

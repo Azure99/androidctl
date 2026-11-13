@@ -116,10 +116,13 @@ class WireContractTest {
             structure(produced.getJSONObject("projected")),
         )
         compareCaptures(fixture.getJSONArray("captures"), produced.getJSONArray("captures"))
-        for (section in listOf("compoundResults", "actionResults", "waitResults")) {
+        for (section in listOf(
+            "compoundResults",
+            "actionResults",
+        )) {
             compareNamedSamples(section, fixture.getJSONArray(section), produced.getJSONArray(section))
         }
-        for (section in listOf("output", "shellCleanupFailure")) {
+        for (section in listOf("nodeEncoding", "output", "shellCleanupFailure")) {
             assertEquals(section, structure(fixture.getJSONObject(section)), structure(produced.getJSONObject(section)))
         }
         compareNamedSamples("fileFailures", fixture.getJSONArray("fileFailures"), produced.getJSONArray("fileFailures"))
@@ -141,6 +144,9 @@ class WireContractTest {
             "Query methods differ from the reviewed contract",
             structure(fixture.getJSONArray("queryMethods")),
             structure(produced.getJSONArray("queryMethods")),
+        )
+    }
+
         )
     }
 
@@ -202,7 +208,7 @@ class WireContractTest {
             )
             val currentBytes = decode(produced)
             val savedBytes = decode(saved)
-            if (produced.getString("kind") == "tree") {
+            if (produced.getString("kind") != "image") {
                 assertEquals(
                     structure(JSONObject(savedBytes.toString(Charsets.UTF_8))),
                     structure(JSONObject(currentBytes.toString(Charsets.UTF_8))),

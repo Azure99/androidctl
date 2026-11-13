@@ -168,7 +168,7 @@ class LocalServer:
                 except Exception as error:
                     response = {
                         "id": request["id"],
-                        "error": {"code": "internalError", "message": str(error)},
+                        "error": {"code": "internal", "message": str(error)},
                         "uncertain": True,
                     }
                 try:

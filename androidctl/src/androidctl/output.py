@@ -40,10 +40,9 @@ class Output:
         self, result: Result, *, before_reason: str = "", after_reason: str = ""
     ) -> None:
         reason = f"; {result.reason}" if result.reason else ""
-        self.echo(
-            f"{result.command}: {result.result}{before_reason}{reason}{after_reason}"
-            + self.context(result)
-        )
+        title = f"{result.command}: {result.result}{before_reason}"
+        title += reason + after_reason
+        self.echo("; ".join([title, *self.error_fields(result)]) + self.context(result))
 
     def context(self, result: Result) -> str:
         facts = result.data.get("context")
@@ -63,12 +62,15 @@ class Output:
             )
         return "; " + " ".join(parts) if parts else ""
 
-    def error(self, result: Result) -> None:
-        if result.error is not None:
-            self.echo(
-                f"code={result.error.code}"
-                + (f"; stage={result.error.stage}" if result.error.stage else "")
-            )
+    def error_fields(self, result: Result) -> list[str]:
+        if result.error is None:
+            return []
+        parts = [f"code={result.error.code}"]
+        for field in ("argument", "subject", "stage"):
+            value = getattr(result.error, field)
+            if value:
+                parts.append(f"{field}={display_name(value, quoted=False)}")
+        return parts
 
     def unknown(
         self, result: Result, message: str = "Do not repeat this action automatically."

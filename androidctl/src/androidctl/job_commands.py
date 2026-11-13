@@ -76,13 +76,28 @@ def script_from_file(path: Path) -> str:
     except OSError as error:
         raise Fault("scriptFile", f"Cannot read script file {path}: {error}") from error
     if len(body) > SCRIPT_BYTES:
-        raise Fault("scriptFile", "Script file exceeds 64 KiB")
+        raise Fault(
+            "arguments",
+            "Script file exceeds 64 KiB; supply a shorter script, "
+            "for example, androidctl shell -- 'echo hello'",
+            argument="scriptFile",
+        )
     try:
         script = body.decode("utf-8")
     except UnicodeDecodeError as error:
-        raise Fault("scriptFile", "Script file must be valid UTF-8") from error
+        raise Fault(
+            "arguments",
+            "Script file must be valid UTF-8; save it as UTF-8 or use "
+            "androidctl shell -- 'echo hello'",
+            argument="scriptFile",
+        ) from error
     if "\0" in script:
-        raise Fault("scriptFile", "Script file must not contain NUL")
+        raise Fault(
+            "arguments",
+            "Script file must not contain NUL; remove NUL bytes or use "
+            "androidctl shell -- 'echo hello'",
+            argument="scriptFile",
+        )
     return script
 
 
@@ -538,9 +553,18 @@ def register(app: typer.Typer) -> None:
         if script is None and script_file is not None:
             script = script_from_file(script_file)
         elif script is None or script_file is not None:
-            raise Fault("arguments", "Provide exactly one of SCRIPT or --script-file")
+            raise Fault(
+                "arguments",
+                "Provide exactly one of SCRIPT or --script-file; "
+                "for example, androidctl shell -- 'echo hello'",
+            )
         if "\r\n" in script:
-            raise Fault("script", "Script contains CRLF; convert line endings to LF")
+            raise Fault(
+                "arguments",
+                "Script contains CRLF; convert line endings to LF or use "
+                "androidctl shell -- 'echo hello'",
+                argument="script",
+            )
         run(
             ctx,
             "shell.start",
@@ -608,7 +632,11 @@ def register(app: typer.Typer) -> None:
         ] = "stdout",
     ) -> None:
         if stream not in ("stdout", "stderr"):
-            raise Fault("stream", "Choose stdout or stderr")
+            raise Fault(
+                "arguments",
+                "Choose stdout or stderr; for example, --stream stdout",
+                argument="stream",
+            )
         export_output(ctx, identifier, out, stream)
 
     @app.command(

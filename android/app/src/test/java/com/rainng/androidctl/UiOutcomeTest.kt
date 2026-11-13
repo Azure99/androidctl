@@ -125,17 +125,19 @@ class UiOutcomeTest {
     @Test fun errorTextAndProblemPreserveOneWrapperAndEmptyMessages() {
         val samples =
             listOf(
-                Rejected("condition", "Invalid condition") to ("condition" to "Invalid condition"),
+                Rejected("arguments", "Invalid condition", argument = "condition") to ("arguments" to "Invalid condition"),
                 IllegalStateException() to ("workerFailure" to "IllegalStateException"),
                 IllegalStateException("") to ("workerFailure" to ""),
-                InvocationTargetException(Rejected("condition", "Invalid condition")) to ("condition" to "Invalid condition"),
-                InvocationTargetException(InvocationTargetException(Rejected("condition", "Invalid condition"))) to
+                InvocationTargetException(Rejected("arguments", "Invalid condition", argument = "condition")) to
+                    ("arguments" to "Invalid condition"),
+                InvocationTargetException(InvocationTargetException(Rejected("arguments", "Invalid condition", argument = "condition"))) to
                     ("workerFailure" to "InvocationTargetException"),
             )
         for ((error, expected) in samples) {
             assertEquals(expected.second, message(error))
             assertEquals(expected.first, problem(error).getString("code"))
             assertEquals(expected.second, problem(error).getString("message"))
+            assertEquals(if (expected.first == "arguments") "condition" else "", problem(error).text("argument"))
         }
     }
 
