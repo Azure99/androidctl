@@ -925,14 +925,6 @@ are sufficient evidence examples, not a required preflight for every shell call.
 Multiple candidates, an already-ended job or uncertain association leaves UNKNOWN;
 do not resend the script. Querying an identified job does not rewrite the lost reply.
 
-## Support And Storage
-
-Targets are Python 3.12+ on Windows/macOS/Linux, Android API 30+ on arm64-v8a/x86_64,
-shell-UID Shizuku, Android user 0 and default display. Root Shizuku, 32-bit userspace,
-other users/work profiles and secondary displays are unsupported. Local/network
-filesystems must provide the required publication operations. Windows host state
-storage must support replacing open records.
-
 Publication checks ordinary concurrent destination conflicts and reports the
 object's hash at publication time, not after later edits. Android shared-storage
 concurrent creation of the same destination is excluded from no-overwrite.

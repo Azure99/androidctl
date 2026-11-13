@@ -69,7 +69,7 @@ interface NativeTools {
 }
 
 val nativeTools = objects.newInstance<NativeTools>()
-val minimumAndroidApi = 30
+val minimumAndroidApi = 34
 val nativeTargets = mapOf("arm64-v8a" to "aarch64-linux-android", "x86_64" to "x86_64-linux-android")
 val ndkRevision = providers.gradleProperty("androidctlNdkVersion").get()
 val javaTarget = JavaVersion.VERSION_11

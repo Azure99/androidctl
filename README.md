@@ -26,7 +26,11 @@ commands.
 ## Requirements
 
 - Python 3.12 or newer on Windows, macOS or Linux.
-- Android 11 or newer on arm64-v8a or x86_64, main user and default display only.
+- Android 14 or newer on arm64-v8a or x86_64, main user. An optional trusted
+  [work display](skills/androidctl/displays.md) requires platform permission support
+  and an on, unlocked main screen.
+  Device-level `wake` can wake the screen during a virtual session; it does not
+  unlock it.
 - [Shizuku](https://shizuku.rikka.app/) started through ADB or wireless debugging.
   Root mode is not supported.
 - A network route from the computer to the phone.

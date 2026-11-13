@@ -5,7 +5,6 @@ import android.content.ActivityNotFoundException
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
-import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
@@ -141,7 +140,7 @@ class MainActivity : ComponentActivity() {
         requestNotifications: () -> Unit,
     ) {
         if (enabled) {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) requestNotifications()
+            requestNotifications()
             startForegroundService(Intent(this, GatewayService::class.java))
         } else {
             stopService(Intent(this, GatewayService::class.java))
