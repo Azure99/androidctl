@@ -14,6 +14,10 @@ import java.lang.reflect.Field
 import java.lang.reflect.Method
 import java.util.concurrent.ConcurrentHashMap
 
+ * - android.os.ServiceManager: static getService(String): IBinder [SDK36]; IWindowManager.Stub
+ *   and android.app.trust.ITrustManager.Stub: static asInterface(IBinder) returns their interface.
+ *   Services for input/clipboard/notifications/capture; WorkerService monitors activity.
+ *   android.app.ActivityManager: static getCurrentUser(): int. DeviceFacts/UiBackend. [AOSP14, SDK36]
 // Resolve metadata on demand; callers still acquire thread-bound clients and live services.
 @SuppressLint("PrivateApi", "SoonBlockedPrivateApi", "BlockedPrivateApi")
 internal object HiddenApi {

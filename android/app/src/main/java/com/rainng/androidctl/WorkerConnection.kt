@@ -1,9 +1,7 @@
 package com.rainng.androidctl
 
 import android.content.ComponentName
-import android.content.Context
 import android.content.ServiceConnection
-import android.content.pm.PackageManager
 import android.os.IBinder
 import android.os.RemoteException
 import android.os.SystemClock
@@ -15,10 +13,11 @@ import java.util.concurrent.TimeUnit
 
 // The App binds a Shizuku UserService that executes device operations as shell UID.
 internal class WorkerConnection(
-    private val context: Context,
+    private val binding: WorkerBinding,
     private val allowedPairings: () -> List<String>,
     private val attached: () -> Unit,
     private val changed: () -> Unit,
+    private val now: () -> Long = SystemClock::elapsedRealtime,
 ) {
     @Volatile private var connection: Attached? = null
 
@@ -28,36 +27,31 @@ internal class WorkerConnection(
 
     @Volatile private var lastFailure: String? = null
 
+    private var recoveryNoticePending = false
+
     fun isAttachedWorkerAlive(): Boolean = connection?.target?.asBinder()?.pingBinder() == true
 
-    fun readAttachedStatus(): WorkerStatus? {
+    fun readAttachedWorker(): AttachedWorker? {
         val current = connection
-        return if (current?.target?.asBinder()?.pingBinder() == true) current.status else null
+        return current?.let { AttachedWorker(it.workerId, if (it.target.asBinder().pingBinder()) it.status else null) }
     }
 
     fun readFailure(): String? {
         val pending = attempt
-        return if (connection == null &&
-            pending?.attaching == true &&
-            SystemClock.elapsedRealtime() - pending.started > BIND_TIMEOUT_MS
-        ) {
-            "Worker binding timed out; use Refresh status on the device"
+        return if (connection == null && pending?.attaching == true) {
+            if (now() - pending.started > BIND_TIMEOUT_MS) {
+                "Worker binding timed out; ask the user to use Refresh status on the device"
+            } else {
+                CONNECTING_NOTICE
+            }
         } else {
             lastFailure
         }
     }
 
-    private val args =
-        Shizuku
-            .UserServiceArgs(ComponentName(context, WorkerService::class.java))
-            .tag("androidctl-executor")
-            .processNameSuffix("executor")
-            .daemon(true)
-            .debuggable(BuildConfig.DEBUG)
-            .version(BuildConfig.VERSION_CODE)
-
     private inner class Attempt(
         val started: Long,
+        var automatic: Boolean,
     ) : ServiceConnection {
         @Volatile var attaching = true
 
@@ -80,7 +74,8 @@ internal class WorkerConnection(
                     )
                 synchronized(this@WorkerConnection) {
                     if (!current()) return
-                    connection = Attached(candidate, reconciled)
+                    if (!binder.isBinderAlive) throw Rejected("workerUnavailable", "Worker died during attachment")
+                    connection = Attached(candidate, reconciled, now(), automatic)
                     lastFailure = null
                     attaching = false
                     accepted = true
@@ -90,7 +85,7 @@ internal class WorkerConnection(
                     if (attempt === this) {
                         connection = null
                         attaching = false
-                        lastFailure = "Worker attachment rejected: ${message(error)}"
+                        lastFailure = "Worker attachment rejected: ${message(error)}; ask the user to use Refresh status on the device"
                     }
                 }
             }
@@ -101,97 +96,168 @@ internal class WorkerConnection(
         private fun current(): Boolean = !detached && attempt === this
 
         override fun onServiceDisconnected(name: ComponentName) {
-            synchronized(this@WorkerConnection) {
-                if (attempt !== this) return
-                if (!attaching && connection == null) return
-                connection = null
-                attaching = false
-                lastFailure = "Worker disconnected"
-            }
+            val recover =
+                synchronized(this@WorkerConnection) {
+                    if (!current()) return
+                    if (!attaching && connection == null) return
+                    val previous = connection
+                    connection = null
+                    attaching = false
+                    if (previous == null) {
+                        lastFailure = DISCONNECTED_NOTICE
+                        return@synchronized false
+                    }
+                    if (previous.expectedStop) {
+                        lastFailure = STOPPED_NOTICE
+                        return@synchronized false
+                    }
+                    recoveryNoticePending = true
+                    val minimum = if (previous.automatic) MIN_AUTOMATIC_CONNECTED_MS else MIN_CONNECTED_MS
+                    val recover = now() - previous.connectedAt > minimum
+                    lastFailure =
+                        when {
+                            recover -> CONNECTING_NOTICE
+                            previous.automatic ->
+                                "Worker exited again within 60 seconds of an automatic reconnection; " +
+                                    "it will not reconnect automatically; ask the user to use Refresh status on the device"
+                            else -> DISCONNECTED_NOTICE
+                        }
+                    recover
+                }
             changed()
+            // Shizuku clears its callback/cache after this callback; bind must stay queued.
+            if (recover) bind(automatic = true)
         }
     }
-
-    private val received = Shizuku.OnBinderReceivedListener { bind() }
-    private val permission =
-        Shizuku.OnRequestPermissionResultListener { _, granted ->
-            if (granted == PackageManager.PERMISSION_GRANTED) bind()
-        }
 
     fun start() {
-        Shizuku.addRequestPermissionResultListener(permission)
-        Shizuku.addBinderReceivedListenerSticky(received)
+        binding.start { bind() }
     }
 
-    // Shizuku and Binder failures require explicit user retry.
-    fun bind() =
-        context.mainExecutor.execute {
-            synchronized(this) {
-                if (detached || isAttachedWorkerAlive()) return@execute
-                val previous = attempt
-                if (previous?.attaching == true && SystemClock.elapsedRealtime() - previous.started < BIND_TIMEOUT_MS) {
-                    changed()
-                    return@execute
-                }
-                try {
-                    requireShellShizuku()
-                    if (Shizuku.checkSelfPermission() != PackageManager.PERMISSION_GRANTED) {
-                        throw Rejected("shizukuPermission", "Authorize AndroidCtl in Shizuku")
+    fun bind(automatic: Boolean = false) =
+        binding.mainExecutor.execute {
+            val (previous, reusedAttempt) =
+                synchronized(this) {
+                    if (detached || isAttachedWorkerAlive()) return@execute
+                    val previous = attempt
+                    if (previous?.attaching == true && now() - previous.started < BIND_TIMEOUT_MS) {
+                        if (!automatic) previous.automatic = false
+                        return@synchronized previous to true
                     }
-                    if (previous != null) Shizuku.unbindUserService(args, previous, false)
+                    if (connection?.expectedStop == false) recoveryNoticePending = true
                     attempt = null
                     connection = null
-                    val next = Attempt(SystemClock.elapsedRealtime())
+                    previous to false
+                }
+            if (reusedAttempt) {
+                changed()
+                return@execute
+            }
+            try {
+                binding.requireAvailable(forBinding = true)
+                if (previous != null) binding.unbind(previous)
+                val next = Attempt(now(), automatic)
+                synchronized(this) {
+                    if (detached) return@execute
                     attempt = next
                     lastFailure = null
-                    Shizuku.bindUserService(args, next)
-                } catch (error: Exception) {
+                }
+                binding.bind(next)
+            } catch (error: Exception) {
+                synchronized(this) {
                     attempt?.attaching = false
                     lastFailure = message(error)
                 }
-                changed()
             }
+            changed()
         }
 
     fun call(request: JSONObject): JSONObject {
         val encoded = request.toString()
         if (encoded.toByteArray().size > Limits.JSON_UTF8_BYTES) throw Rejected("jsonLimit", "Request exceeds the JSON budget")
-        return decodeWorkerReply(requireTarget().call(encoded))
+        val observed = connection
+        val target = requireTarget(observed)
+        try {
+            return decodeWorkerReply(target.call(encoded)).also { value ->
+                if (value.optJSONObject("error")?.optString("code") == "sessionRequired") {
+                    recoveryNotice(observed)?.let { notice ->
+                        val error = value.getJSONObject("error")
+                        error.put("message", error.getString("message") + "; " + notice)
+                        val reason = value.text("reason")
+                        value.put("reason", if (reason.isEmpty()) notice else "$reason; $notice")
+                    }
+                } else if (request.optString("method") in setOf("session.open", "session.takeover") &&
+                    value.optString("result") == Outcome.DONE
+                ) {
+                    synchronized(this) { if (connection === observed) recoveryNoticePending = false }
+                }
+            }
+        } catch (error: Rejected) {
+            if (error.code != "sessionRequired") throw error
+            val notice = recoveryNotice(observed) ?: throw error
+            throw Rejected(
+                error.code,
+                error.message + "; " + notice,
+                error.uncertain,
+                error.argument,
+                error.subject,
+            ).apply { initCause(error) }
+        }
+    }
+
+    @Synchronized private fun recoveryNotice(observed: Attached?): String? {
+        if (observed == null || connection !== observed || !recoveryNoticePending) return null
+        recoveryNoticePending = false
+        return "Worker exited unexpectedly; old sessions, work displays and their tasks are invalidated"
     }
 
     fun manage(action: (IExecutor) -> String) {
         val current = requireTarget()
         val value = WorkerStatus.fromJson(decodeWorkerReply(action(current)))
-        synchronized(this) { if (connection?.target === current) connection = Attached(current, value) }
+        synchronized(this) { if (connection?.target === current) connection?.status = value }
     }
 
-    fun refreshStatus() = manage { it.status() }
+    fun refreshStatus() {
+        val observed = connection
+        try {
+            val target = requireTarget(observed)
+            val value = WorkerStatus.fromJson(decodeWorkerReply(target.status()))
+            synchronized(this) { if (connection === observed) observed?.status = value }
+        } catch (error: Exception) {
+            synchronized(this) { if (connection === observed) observed?.status = null }
+            throw error
+        }
+    }
 
     fun stopExecutor() {
         val (current, previous) = synchronized(this) { requireTarget() to attempt }
         decodeWorkerReply(current.prepareStop())
-        destroyAndConfirm(current)
+        destroyAndConfirm(current, previous)
         synchronized(this) {
             if (attempt === previous && (connection == null || connection?.target === current)) {
                 connection = null
-                lastFailure = null
                 previous?.attaching = false
             }
         }
     }
 
     fun forceExecutor(workerId: String) {
-        val current =
+        val (current, previous) =
             synchronized(this) {
-                if (connection?.status?.workerId != workerId) {
+                if (connection?.workerId != workerId) {
                     throw Rejected("staleWorker", "Worker changed; review the current worker before forcing it to exit")
                 }
-                connection?.target ?: throw Rejected("workerUnavailable", "Worker is no longer attached")
+                val target = connection?.target ?: throw Rejected("workerUnavailable", "Worker is no longer attached")
+                target to attempt
             }
-        destroyAndConfirm(current)
+        destroyAndConfirm(current, previous)
     }
 
-    private fun destroyAndConfirm(current: IExecutor) {
+    private fun destroyAndConfirm(
+        current: IExecutor,
+        stoppingAttempt: Attempt?,
+    ) {
+        synchronized(this) { connection?.takeIf { it.target === current }?.expectedStop = true }
         val binder = current.asBinder()
         val died = CountDownLatch(1)
         val observer = IBinder.DeathRecipient { died.countDown() }
@@ -218,40 +284,58 @@ internal class WorkerConnection(
                     "Worker exit is not confirmed; inspect status before another explicit action$detail",
                 )
             }
+            synchronized(this) {
+                if (attempt === stoppingAttempt && (connection == null || connection?.target === current)) {
+                    lastFailure = STOPPED_NOTICE
+                    recoveryNoticePending = false
+                }
+            }
         } finally {
             if (linked) binder.unlinkToDeath(observer, 0)
         }
     }
 
-    @Synchronized fun detach() {
-        detached = true
-        connection = null
-        Shizuku.removeBinderReceivedListener(received)
-        Shizuku.removeRequestPermissionResultListener(permission)
-        val previous = attempt
-        if (previous != null && Shizuku.pingBinder()) Shizuku.unbindUserService(args, previous, false)
-        attempt = null
+    fun detach() {
+        val previous =
+            synchronized(this) {
+                detached = true
+                connection = null
+                recoveryNoticePending = false
+                val previous = attempt
+                attempt = null
+                previous
+            }
+        binding.stop(previous)
     }
 
-    private fun requireTarget(): IExecutor {
-        if (!Shizuku.pingBinder()) throw Rejected("shizukuUnavailable", "Start Shizuku on the device")
-        if (Shizuku.checkSelfPermission() != PackageManager.PERMISSION_GRANTED) {
-            throw Rejected("shizukuPermission", "Authorize AndroidCtl in Shizuku")
-        }
-        val current = connection?.target
+    private fun requireTarget(observed: Attached? = connection): IExecutor {
+        binding.requireAvailable()
+        val current = observed?.target
         if (current?.asBinder()?.pingBinder() != true) {
             throw Rejected("workerUnavailable", readFailure() ?: "Worker is unavailable; check the device App")
         }
         return current
     }
 
-    private data class Attached(
+    private class Attached(
         val target: IExecutor,
-        val status: WorkerStatus,
-    )
+        initialStatus: WorkerStatus,
+        val connectedAt: Long,
+        val automatic: Boolean,
+    ) {
+        val workerId = initialStatus.workerId
+
+        @Volatile var status: WorkerStatus? = initialStatus
+        var expectedStop = false
+    }
 
     private companion object {
         const val FORCE_MS = 5000L
+        const val MIN_CONNECTED_MS = 5000L
+        const val MIN_AUTOMATIC_CONNECTED_MS = 60000L
+        const val CONNECTING_NOTICE = "Worker is connecting; retry in a few seconds"
+        const val DISCONNECTED_NOTICE = "Worker disconnected; ask the user to use Refresh status on the device"
+        const val STOPPED_NOTICE = "Worker stopped on the device; ask the user to use Refresh status on the device"
     }
 }
 
@@ -263,7 +347,7 @@ internal fun requireShellShizuku() {
             if (uid == 0) {
                 "Stop root mode and start Shizuku using ADB or wireless debugging"
             } else {
-                "Cannot confirm shell identity (Shizuku UID $uid); check Shizuku and use Refresh status"
+                "Cannot confirm shell identity (Shizuku UID $uid); ask the user to check Shizuku and use Refresh status on the device"
             }
         throw Rejected("shizukuMode", reason)
     }

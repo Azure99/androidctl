@@ -126,7 +126,7 @@ private fun GatewayControls(
         TextButton(onClick = onRefresh, enabled = facts.controlsEnabled) { Text(stringResource(R.string.refresh_status)) }
     }
     Text(shizukuState, style = MaterialTheme.typography.bodySmall)
-    Text(stringResource(if (facts.executor != null) R.string.executor_attached else R.string.executor_unavailable))
+    Text(stringResource(if (facts.executor?.status != null) R.string.executor_attached else R.string.worker_status_unavailable))
     facts.executor?.workerId?.let {
         Text(stringResource(R.string.worker_identity, it.take(SHORT_ID_LENGTH)), style = MaterialTheme.typography.bodySmall)
     }
@@ -137,7 +137,7 @@ private fun GatewayControls(
 
 @Composable
 private fun ExecutorDiagnostics(facts: ManagementState) {
-    facts.executor?.diagnostics?.let { diagnostics ->
+    facts.executor?.status?.diagnostics?.let { diagnostics ->
         diagnostics.uiCleanup?.let { Text(stringResource(R.string.ui_cleanup, it), color = MaterialTheme.colorScheme.error) }
         diagnostics.maintenance.forEach { (key, value) -> Text("$key: $value", color = MaterialTheme.colorScheme.error) }
     }
@@ -173,7 +173,7 @@ private fun SessionControls(
     onStopExecutor: () -> Unit,
     onForceExecutor: (String, (String) -> Unit) -> Unit,
 ) {
-    val session = facts.executor?.session
+    val session = facts.executor?.status?.session
     val leaseId = session?.leaseId
     var releasing by remember { mutableStateOf<SessionReleaseConfirmation?>(null) }
     Text(stringResource(R.string.current_session), style = MaterialTheme.typography.titleMedium)
@@ -189,7 +189,7 @@ private fun SessionControls(
     }
     TextButton(
         onClick = onStopExecutor,
-        enabled = facts.executor != null && facts.controlsEnabled,
+        enabled = facts.executorControlsEnabled,
     ) { Text(stringResource(R.string.stop_executor)) }
     ForceExecutorControls(facts, onForceExecutor)
     val expected = releasing
@@ -226,12 +226,12 @@ private fun ForceExecutorControls(
     onForceExecutor: (String, (String) -> Unit) -> Unit,
 ) {
     val current = facts.executor
-    var expected by remember { mutableStateOf<WorkerStatus?>(null) }
+    var expected by remember { mutableStateOf<AttachedWorker?>(null) }
     var message by remember { mutableStateOf<String?>(null) }
     TextButton(onClick = {
         expected = current
         message = null
-    }, enabled = current != null && facts.controlsEnabled) { Text(stringResource(R.string.force_executor)) }
+    }, enabled = facts.executorControlsEnabled) { Text(stringResource(R.string.force_executor)) }
     message?.let { Text(it) }
     expected?.let { worker ->
         AlertDialog(
@@ -240,9 +240,15 @@ private fun ForceExecutorControls(
             text = {
                 Column(Modifier.verticalScroll(rememberScrollState())) {
                     Text(stringResource(R.string.worker_identity, worker.workerId))
-                    if (worker.session.leaseId == null) Text(stringResource(R.string.no_session))
-                    SessionSummary(worker.session)
-                    Text(stringResource(R.string.helper_jobs, worker.helpers.active.joinToString(prefix = "[", postfix = "]")))
+                    val observation = worker.status
+                    if (observation == null) {
+                        Text(stringResource(R.string.worker_status_unavailable))
+                    } else {
+                        Text(stringResource(R.string.worker_snapshot))
+                        if (observation.session.leaseId == null) Text(stringResource(R.string.no_session))
+                        SessionSummary(observation.session)
+                        Text(stringResource(R.string.helper_jobs, observation.helpers.active.joinToString(prefix = "[", postfix = "]")))
+                    }
                     Text(stringResource(R.string.force_executor_body))
                 }
             },
@@ -354,7 +360,5 @@ private data class SessionReleaseConfirmation(
     val workerId: String,
     val leaseId: Long,
 )
-
-private val ManagementState.controlsEnabled: Boolean get() = gateway.state != GatewayState.STOPPING
 
 private const val SHORT_ID_LENGTH = 8

@@ -5,21 +5,31 @@ import org.json.JSONObject
 
 internal data class ManagementState(
     val gateway: GatewayStatus = GatewayStatus(GatewayState.STOPPED),
-    val executor: WorkerStatus? = null,
+    val executor: AttachedWorker? = null,
     val error: String? = null,
     val deviceId: String? = null,
     val pendingRevocations: List<String> = emptyList(),
 ) {
+    val controlsEnabled: Boolean get() = gateway.state != GatewayState.STOPPING
+    val executorControlsEnabled: Boolean get() = executor != null && controlsEnabled
+
     fun toJson(pairings: List<PairingSummary>?): JSONObject =
         json(
             "gateway" to gateway.toJson(),
-            "executor" to executor?.toJson(),
+            "workerId" to executor?.workerId,
+            "executor" to executor?.status?.toJson(),
             "error" to error,
             "deviceId" to deviceId,
             "pairings" to pairings?.let { JSONArray(it.map(PairingSummary::toJson)) },
             "pendingRevocations" to JSONArray(pendingRevocations),
         )
 }
+
+// A current attachment retains its verified identity when its status observation is unavailable.
+internal data class AttachedWorker(
+    val workerId: String,
+    val status: WorkerStatus?,
+)
 
 internal enum class GatewayState {
     STARTING,

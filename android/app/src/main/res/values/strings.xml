@@ -13,7 +13,8 @@
     <string name="shizuku_unauthorized">Shizuku: authorization required (shell UID 2000)</string>
     <string name="refresh_status">Refresh status</string>
     <string name="executor_attached">Executor attached</string>
-    <string name="executor_unavailable">Executor unavailable</string>
+    <string name="worker_status_unavailable">Worker status unavailable</string>
+    <string name="worker_snapshot">Status captured when this confirmation opened:</string>
     <string name="worker_identity">Worker %1$s</string>
     <string name="ui_cleanup">UI cleanup: %1$s</string>
     <string name="helper_jobs">Helpers: %1$s</string>
@@ -42,7 +43,7 @@
     <string name="close_pairing">Close pairing code</string>
     <string name="force_executor">Force executor exit</string>
     <string name="force_executor_title">Force this executor to exit?</string>
-    <string name="force_executor_body">Active calls may disconnect or become UNKNOWN. Background jobs are included above even without a session. Helpers follow their existing cleanup rules; descendants and temporary files may remain. Gateway and pairings remain active.</string>
+    <string name="force_executor_body">Active calls may disconnect or become UNKNOWN. Available details include background jobs even without a session. Helpers follow their existing cleanup rules; descendants and temporary files may remain. Gateway and pairings remain active.</string>
     <string name="force_executor_done">Original executor exited. Use Refresh status to start a new worker; old job IDs cannot be recovered.</string>
     <string name="revoke">Revoke</string>
     <string name="pairing_revoked">Credentials revoked.</string>

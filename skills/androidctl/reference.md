@@ -91,31 +91,6 @@ UI cleanup also blocks takeover. It is not permission to interrupt another task.
 Device-side **Release current session** clears refs but does not kill active work;
 the released caller must explicitly reopen before new work.
 
-**Gateway off** stops new requests; stopping/failed may still have live work.
-After that work ends, **Refresh status** can confirm completion. **Stop idle executor**
-refuses live helpers/transfers; Refresh then attaches a new worker.
-Wait for stopping to finish; if it fails, use **Refresh status** after the work ends.
-**Force executor exit** is a separate device-local confirmation bound to the shown
-worker ID, session and jobs. It can also confirm that the captured worker is already
-dead. Completion confirms that worker ended; helper descendants and temporary
-files may remain. Gateway/pairings survive; calls can become
-UNKNOWN. Refresh does not recover old refs/jobs or replay actions. There is no
-remote force command.
-
-Use **Refresh status** to reconnect when the worker is unavailable. Cached
-management state may still show the previous worker.
-
-Worker restart loses device `j...`
-jobs, refs and images; a surviving daemon can retain local `t...` transfer facts.
-Unused device connections close after 45 seconds; the daemon exits after about
-five continuous idle minutes with no local work or connections.
-
-Finish active work and run `androidctl daemon stop` before replacing the host
-package, including a same-version reinstall. On a new App version's first executor
-attachment, Shizuku replaces the old worker, interrupting unfinished work; finish
-that work before upgrading. Before reinstalling the same App version, use
-**Stop idle executor** first.
-
 
 ## Results And Budgets
 

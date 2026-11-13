@@ -2,6 +2,7 @@ package com.rainng.androidctl
 
 import android.content.Context
 import android.os.Binder
+import android.os.IBinder
 import android.os.Process
 import android.os.SystemClock
 import androidx.annotation.Keep
@@ -16,6 +17,14 @@ import kotlin.system.exitProcess
 class WorkerService(
     context: Context,
 ) : IExecutor.Stub() {
+    private val systemServer =
+        requireNotNull(HiddenApi.serviceBinder.invoke(null, "activity") as IBinder?) { "System activity service is unavailable" }
+
+    init {
+        // Register before creating resources whose platform connections cannot survive system_server.
+        systemServer.linkToDeath({ exitProcess(0) }, 0)
+    }
+
     private val appUid = context.applicationInfo.uid
     private val workerLock = WorkerLock()
     private val workerId = token()

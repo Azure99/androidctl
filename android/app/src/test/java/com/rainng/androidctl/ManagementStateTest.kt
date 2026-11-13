@@ -8,6 +8,24 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class ManagementStateTest {
+    @Test fun unavailableObservationKeepsIdentityAndExecutorControls() {
+        val state =
+            ManagementState(
+                gateway = GatewayStatus(GatewayState.LISTENING),
+                executor = AttachedWorker("known-worker", null),
+            )
+        val dump = state.toJson(null)
+        assertEquals("known-worker", dump.getString("workerId"))
+        assertTrue(dump.isNull("executor"))
+        assertTrue(state.executorControlsEnabled)
+        assertFalse(state.copy(executor = null).executorControlsEnabled)
+        assertTrue(state.copy(gateway = GatewayStatus(GatewayState.FAILED)).executorControlsEnabled)
+        val stopping = state.copy(gateway = GatewayStatus(GatewayState.STOPPING))
+        assertFalse(stopping.controlsEnabled)
+        assertFalse(stopping.executorControlsEnabled)
+        assertEquals("known-worker", stopping.toJson(null).getString("workerId"))
+    }
+
     @Test fun workerSnapshotRetainsManagementFactsWithoutSharingMutableJson() {
         val source = worker()
         val value = WorkerStatus.fromJson(source)
@@ -51,7 +69,7 @@ class ManagementStateTest {
                 """{"gateway":{"state":"stopped","error":null,"port":null,"connections":null,
             "clients":null,"activeCalls":null,"activeQueries":null,"queuedCalls":null,
             "queuedQueries":null,"tlsActive":null,"tlsQueued":null},
-            "executor":null,"error":null,"deviceId":null,"pairings":null,"pendingRevocations":[]}""",
+            "workerId":null,"executor":null,"error":null,"deviceId":null,"pairings":null,"pendingRevocations":[]}""",
             )
         assertJson(stopped, ManagementState().toJson(null))
         val starting = ManagementState(gateway = GatewayStatus(GatewayState.STARTING)).toJson(null)
@@ -69,7 +87,7 @@ class ManagementStateTest {
         val snapshot =
             ManagementState(
                 network,
-                WorkerStatus.fromJson(worker()),
+                AttachedWorker("worker", WorkerStatus.fromJson(worker())),
                 deviceId = "device",
                 pendingRevocations = listOf("old"),
             )

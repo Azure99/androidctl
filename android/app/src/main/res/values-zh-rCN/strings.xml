@@ -13,7 +13,8 @@
     <string name="shizuku_unauthorized">Shizuku：需要授权（shell UID 2000）</string>
     <string name="refresh_status">刷新状态</string>
     <string name="executor_attached">执行器已连接</string>
-    <string name="executor_unavailable">执行器不可用</string>
+    <string name="worker_status_unavailable">执行器状态不可确认</string>
+    <string name="worker_snapshot">打开本次确认时取得的状态：</string>
     <string name="worker_identity">执行器 %1$s</string>
     <string name="ui_cleanup">UI 清理：%1$s</string>
     <string name="helper_jobs">辅助任务：%1$s</string>
@@ -41,7 +42,7 @@
     <string name="close_pairing">关闭配对码</string>
     <string name="force_executor">强制结束执行器</string>
     <string name="force_executor_title">强制结束此执行器？</string>
-    <string name="force_executor_body">在途调用可能断连或成为 UNKNOWN。上方包括无当前会话时仍活跃的后台任务。helper 按原规则收尾，但不保证全部后代停止，临时文件可能残留。网关和配对继续有效。</string>
+    <string name="force_executor_body">在途调用可能断连或成为 UNKNOWN。可用的状态详情包括无当前会话时仍活跃的后台任务。helper 按原规则收尾，但不保证全部后代停止，临时文件可能残留。网关和配对继续有效。</string>
     <string name="force_executor_done">原执行器已退出。请刷新状态以启动新 worker；旧任务 ID 无法恢复。</string>
     <string name="revoke">撤销</string>
     <string name="pairing_revoked">凭据已撤销。</string>

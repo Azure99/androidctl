@@ -50,11 +50,27 @@ For certificateClock/certificateExpired, check host/device clocks and validity.
 For tlsIdentity, verify the address and expected device/certificate, including
 a Welcome naming another device; accept a changed pin only through explicit trust.
 
+After an unexpected exit, a worker can reconnect automatically; while binding,
+retry in a few seconds. If recovery fails, ask the user to use Refresh status.
+Worker restart loses old sessions, work displays, tasks and refs; explicitly open
+a new session. The invalidation notice is sent once across the device, so another
+session can consume it first; a successful open or takeover also clears it.
+No action is replayed. Gateway OFF
+stops new admission but can leave worker, lease and admitted work alive.
+Stop idle executor refuses live work; refresh after it ends to attach a new worker.
+Force executor exit is a separate local confirmation of the captured worker ID;
+its death does not prove helper descendants/temp files are gone. There is no
+remote force command. Refresh never recovers old refs/jobs or replays actions.
+
 With Gateway enabled, Renew certificate keeps its key/pairings but invalidates
 old pins. Export via a trusted channel, then device trust on each host.
 If cleanup blocks renewal, finish it, Refresh status and explicitly renew again.
 Revocation rejects new work but does not prove all previously admitted work ended.
 
+Finish active work and run daemon stop before replacing the host package,
+including same-version reinstall. A new App version's first attachment replaces
+the worker; before same-version reinstall use Stop idle executor.
+daemonVersion rejects a differently versioned running daemon, even for stop.
 Use a matching old CLI to stop it after work ends, or wait for its idle exit
 (about five continuous minutes without local work/connections). A daemon stop
 reply alone need not confirm shutdown; follow its result. It never ends the

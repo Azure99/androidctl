@@ -73,7 +73,7 @@ class GatewayService : Service() {
         val newPairings = Pairings.get(this)
         val newWorker =
             WorkerConnection(
-                this,
+                ShizukuWorkerBinding(this),
                 { newPairings.list().map { it.id } },
                 { enqueueManagement(::replayRevocations) },
                 ::publishStatus,
@@ -261,7 +261,7 @@ class GatewayService : Service() {
         if (current !== this) return
         val managementError = error
         val gateway = network?.snapshot()
-        val executor = worker?.readAttachedStatus()
+        val executor = worker?.readAttachedWorker()
         val workerError = worker?.readFailure()
         val deviceId = identity?.id
         val revocations = synchronized(pendingRevocations) { pendingRevocations.toList() }
