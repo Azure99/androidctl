@@ -1,0 +1,548 @@
+import asyncio
+import json
+import subprocess
+import sys
+import time
+from copy import deepcopy
+from pathlib import Path
+from textwrap import dedent
+from types import SimpleNamespace
+
+import pytest
+import typer
+from typer.main import get_command
+
+from androidctl import app as cli
+from androidctl import history, local_call, ui_client, ui_output
+from androidctl.cli_options import CliOptions, CommandFailure
+from androidctl.output import Output
+from androidctl.protocol import Fault, Result, completed
+from androidctl.transport import Peer
+from androidctl.ui_client import UiInvocation, View
+from connection_test_support import local_server
+from ui_test_support import (
+    BrokenStream,
+    artifact_body,
+    artifact_states,
+    load_wire_contract,
+    observation,
+    parse_result_line,
+    raw_read_data,
+    read_body,
+    tree,
+)
+
+
+@pytest.mark.parametrize("rejected_call", [False, True])
+async def test_execution_returns_actual_delivery_without_output_and_closes_connection(
+    tmp_path, monkeypatch, capsys, rejected_call
+):
+    case = next(
+        item
+        for item in load_wire_contract()["compoundResults"]
+        if item["name"] == "enter-done"
+    )
+    received = []
+    receipt = Result.model_validate(case["response"])
+    receipt.exit = 3
+    receipt.data.update(capture="c1", artifacts=artifact_states(image=True))
+    original = deepcopy(receipt.data)
+    image = b"received PNG bytes"
+    peers = []
+
+    async def dispatch(method, payload, deadline):
+        if method == "devices":
+            return completed(
+                method,
+                {"context": {"deviceId": "device-uuid", "deviceSource": "args"}},
+            ).wire()
+        assert method == "call"
+        command, args = payload["command"], payload["args"]
+        received.append((command, args))
+        if command == "fill":
+            if rejected_call:
+                raise Fault("refused", "Main request was rejected")
+            return receipt.wire()
+        assert command == "ui.read"
+        body = (
+            image
+            if args["kind"] == "image"
+            else json.dumps(artifact_body(args["kind"], tree())).encode()
+        )
+        data = raw_read_data(body, "c1")
+        if args["kind"] == "image":
+            data["image"] = {
+                "id": "i1",
+                "width": 1,
+                "height": 1,
+                "format": "png",
+                "mimeType": "image/png",
+                "sourceWidth": 1,
+                "sourceHeight": 1,
+                "mappingKnown": False,
+            }
+        return completed("ui.read", data).wire()
+
+    async with local_server(tmp_path / "ipc", dispatch) as (material, _):
+
+        async def connect(*, deadline, start=True):
+            peer = await Peer.open(material, deadline=deadline, source="local")
+            peers.append(peer)
+            return peer
+
+        monkeypatch.setattr(local_call, "connect_local", connect)
+        args = {**case["request"]["args"], "timeoutMs": 5000, "screenshot": True}
+        request = UiInvocation("fill", args, View(print_body=True))
+        execution = await asyncio.to_thread(
+            ui_client.execute,
+            request,
+            CliOptions(None, "task", False, workspace_root=tmp_path),
+        )
+        assert all(not peer.opened for peer in peers)
+    assert capsys.readouterr().out == ""
+    assert execution.result.command == "fill"
+    assert request.args == args
+    if rejected_call:
+        assert execution.result.result == "not sent"
+        assert execution.result.error.code == "refused"
+        assert "change" not in execution.result.data
+        assert not execution.observed
+        assert execution.body is None
+    else:
+        assert execution.result.exit_code() == 3
+        assert "change" not in execution.result.data
+        for field in ("focus", "fill", "submit", "dispatchStarted", "resolved"):
+            if field in original:
+                assert execution.result.data[field] == original[field]
+        assert execution.observed
+        assert execution.body == read_body(Path(execution.result.data["snapshotPath"]))
+        assert Path(execution.result.data["imagePath"]).read_bytes() == image
+        assert [args["kind"] for command, args in received if command == "ui.read"] == [
+            "tree",
+            "windows",
+            "image",
+        ]
+
+
+async def test_execution_closes_real_connection_when_main_consumer_raises(
+    tmp_path, monkeypatch, capsys
+):
+    peers = []
+
+    async def dispatch(method, payload, deadline):
+        if method == "devices":
+            return completed(
+                method,
+                {"context": {"deviceId": "device-uuid", "deviceSource": "args"}},
+            ).wire()
+        return completed("home").wire()
+
+    call = ui_client.UiClient.call
+
+    async def failing_consumer(self, command, args):
+        await call(self, command, args)
+        raise RuntimeError("Main reply processing failed")
+
+    monkeypatch.setattr(ui_client.UiClient, "call", failing_consumer)
+    async with local_server(tmp_path / "ipc", dispatch) as (material, _):
+
+        async def connect(*, deadline, start=True):
+            peer = await Peer.open(material, deadline=deadline, source="local")
+            peers.append(peer)
+            return peer
+
+        monkeypatch.setattr(local_call, "connect_local", connect)
+        with pytest.raises(RuntimeError, match="Main reply processing failed"):
+            await asyncio.to_thread(
+                ui_client.execute,
+                UiInvocation("home", {"timeoutMs": 5000}, View()),
+                CliOptions(None, "task", False, workspace_root=tmp_path),
+            )
+        assert peers
+        assert all(not peer.opened for peer in peers)
+    assert capsys.readouterr().out == ""
+
+
+def test_deliver_returns_the_same_result_and_only_output_owner_records_pipe_error(
+    tmp_path, monkeypatch
+):
+    result = completed("snapshot")
+    observed = observation(tree())
+    execution = ui_client.deliver(
+        result,
+        observed,
+        None,
+        View(),
+        time.monotonic() + 5,
+        command="snapshot",
+        invocation={"command": "snapshot"},
+        context=CliOptions(None, "task", True, workspace_root=tmp_path),
+        paths=ui_client.DeliveryPaths(),
+    )
+    assert execution.result is result
+    assert execution.observed
+    assert "deliveryError" not in result.data
+    result.exit = 3
+    output = Output()
+    monkeypatch.setattr(sys, "stdout", BrokenStream())
+    ui_client.print_delivery(execution, output=output, command="snapshot", as_json=True)
+    assert "stdout" in output.errors
+    assert output.errors["stdout"] in result.data["deliveryError"]
+    assert result.result == "done"
+    assert result.exit_code() == 3
+
+
+@pytest.mark.parametrize("phase", ["request", "attachment"])
+@pytest.mark.parametrize("command", ["fill", "scroll-until"])
+def test_real_sigint_preserves_only_an_already_received_compound_result(
+    tmp_path, phase, command
+):
+    events_path = tmp_path / "events.json"
+    script = dedent("""
+        import asyncio
+        import json
+        import signal
+        import sys
+        from pathlib import Path
+        from androidctl import app, local_call
+        from androidctl.protocol import completed
+
+        phase, command, events_path = sys.argv[1:]
+        events = []
+
+        async def interrupt():
+            asyncio.get_running_loop().call_soon(signal.raise_signal, signal.SIGINT)
+            try:
+                await asyncio.Future()
+            except asyncio.CancelledError:
+                events.append("CancelledError")
+                raise
+
+        async def call(self, method, args, *, deadline):
+            events.append(method)
+            if phase == "request" or method == "ui.read":
+                await interrupt()
+            data = {
+                "capture": "known:1",
+                "artifacts": {"tree": {"state": "available"}},
+                "dispatchStarted": True,
+            }
+            if command == "fill":
+                data.update(
+                    focus={"result": "done", "data": {"sent": False}},
+                    fill={
+                        "result": "done",
+                        "data": {"sent": True, "verification": "matches"},
+                    },
+                )
+            else:
+                data.update(
+                    completedSteps=2,
+                    step={
+                        "result": "done", "index": 2,
+                        "data": {"dispatchStarted": True},
+                    },
+                )
+            return completed(command, data)
+
+        local_call.LocalCall.call = call
+        arguments = ["fill", "e15", "known value"] if command == "fill" else [
+            "scroll-until", "e15", "forward", "--max-steps", "3", "--name", "Needle"
+        ]
+        sys.argv = ["androidctl", "--json", *arguments]
+        try:
+            app.main()
+        finally:
+            Path(events_path).write_text(json.dumps(events), encoding="utf-8")
+    """)
+    process = subprocess.run(
+        [sys.executable, "-c", script, phase, command, str(events_path)],
+        cwd=tmp_path,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        timeout=15,
+    )
+    events = json.loads(events_path.read_text(encoding="utf-8"))
+    assert events == [
+        command,
+        *(["ui.read"] if phase == "attachment" else []),
+        "CancelledError",
+    ]
+    result = Result.model_validate_json(process.stdout)
+    if phase == "request":
+        assert process.returncode == 3
+        assert result.command == "androidctl"
+        assert result.result == "UNKNOWN"
+        assert "capture" not in result.data
+    else:
+        assert process.returncode == 1
+        assert result.command == command
+        assert result.result == "done"
+        assert result.data["capture"] == "known:1"
+        assert result.data["dispatchStarted"] is True
+        assert "CancelledError" in result.data["deliveryError"]
+        if command == "fill":
+            assert result.data["focus"]["result"] == "done"
+            assert result.data["fill"]["data"]["verification"] == "matches"
+        else:
+            assert result.data["completedSteps"] == 2
+            assert result.data["step"]["index"] == 2
+    assert "Traceback" not in process.stderr
+
+
+@pytest.mark.parametrize("boundary", ["close", "print"])
+def test_real_cli_retains_known_result_after_close_or_print_failure(tmp_path, boundary):
+    script = dedent("""
+        import asyncio
+        import sys
+        from androidctl import app, local_call
+        from androidctl.output import Output
+        from androidctl.protocol import completed
+
+        boundary = sys.argv[1]
+
+        async def call(self, command, args, *, deadline):
+            return completed("fill", {
+                "dispatchStarted": True,
+                "focus": {"result": "done", "data": {"sent": False}},
+                "fill": {"result": "done", "data": {"sent": True}},
+            })
+
+        async def close(self, *, deadline):
+            raise asyncio.CancelledError("close interrupted")
+
+        original_json = Output.json
+        printed = False
+
+        def json_output(self, value):
+            global printed
+            if not printed:
+                printed = True
+                raise RuntimeError("local print interrupted")
+            return original_json(self, value)
+
+        local_call.LocalCall.call = call
+        if boundary == "close":
+            local_call.LocalCall.close = close
+        else:
+            Output.json = json_output
+        sys.argv = ["androidctl", "--json", "fill", "e15", "known value"]
+        app.main()
+    """)
+    process = subprocess.run(
+        [sys.executable, "-c", script, boundary],
+        cwd=tmp_path,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        timeout=15,
+    )
+    result = Result.model_validate_json(process.stdout)
+    assert result.command == "fill"
+    assert result.result == "done"
+    assert result.data["focus"]["result"] == "done"
+    assert result.data["fill"]["data"]["sent"] is True
+    assert result.data["dispatchStarted"] is True
+    if boundary == "close":
+        assert process.returncode == 3
+        assert result.data["localCloseError"] == "close interrupted"
+    else:
+        assert process.returncode == 1
+        assert "RuntimeError: local print interrupted" in result.data["deliveryError"]
+    assert "Traceback" not in process.stderr
+
+
+@pytest.mark.parametrize("command", ["fill", "scroll-until"])
+def test_real_text_cli_print_failure_exposes_known_prefix_and_saved_files(
+    tmp_path, command
+):
+    events_path = tmp_path / "events.json"
+    script = dedent("""
+        import json
+        import sys
+        from pathlib import Path
+        from androidctl import app, local_call, ui_output
+        from androidctl.protocol import completed
+
+        command, events_path, tests_path = sys.argv[1:]
+        sys.path.insert(0, tests_path)
+        from ui_test_support import artifact_body, artifact_states, raw_read_data, tree
+
+        events = []
+
+        async def call(self, method, args, *, deadline):
+            events.append(method)
+            if method == "ui.read":
+                kind = args["kind"]
+                body = b"delivered image" if kind == "image" else json.dumps(
+                    artifact_body(kind, tree())
+                ).encode()
+                data = raw_read_data(body, "known:1")
+                if kind == "image":
+                    data["image"] = {
+                        "width": 1, "height": 1, "format": "png",
+                        "mimeType": "image/png", "sourceWidth": 1,
+                        "sourceHeight": 1, "mappingKnown": False,
+                    }
+                return completed(method, data)
+            data = {
+                "capture": "known:1", "artifacts": artifact_states(image=True),
+                "dispatchStarted": True,
+            }
+            if command == "fill":
+                data.update(
+                    focus={"result": "done", "data": {"sent": False}},
+                    fill={"result": "done", "data": {"sent": True}},
+                    submit={"result": "done", "data": {"sent": True}},
+                )
+            else:
+                data.update(
+                    completedSteps=2,
+                    step={
+                        "result": "done", "index": 2,
+                        "data": {"dispatchStarted": True},
+                    },
+                )
+            return completed(command, data)
+
+        def fail_text(*args, **kwargs):
+            events.append("formatter")
+            raise RuntimeError("text renderer interrupted")
+
+        local_call.LocalCall.call = call
+        ui_output.result_line = fail_text
+        if command == "fill":
+            arguments = ["fill", "e15", "known value", "--submit"]
+        else:
+            arguments = [
+                "scroll-until", "e15", "forward", "--max-steps", "3", "--name", "Needle"
+            ]
+        sys.argv = ["androidctl", *arguments, "--screenshot"]
+        try:
+            app.main()
+        finally:
+            Path(events_path).write_text(json.dumps(events), encoding="utf-8")
+    """)
+    process = subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            script,
+            command,
+            str(events_path),
+            str(Path(__file__).parent),
+        ],
+        cwd=tmp_path,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        timeout=15,
+    )
+    assert process.returncode == 1
+    assert process.stdout.startswith(command + ": done;")
+    fields = dict(
+        line.split("=", 1) for line in process.stdout.splitlines() if "=" in line
+    )
+    assert json.loads(fields["dispatchStarted"]) is True
+    assert fields["deliveryError"] == "RuntimeError: text renderer interrupted"
+    if command == "fill":
+        for step in ("focus", "fill", "submit"):
+            assert json.loads(fields[step])["result"] == "done"
+    else:
+        assert json.loads(fields["completedSteps"]) == 2
+        assert json.loads(fields["step"])["index"] == 2
+        assert json.loads(fields["step"])["data"]["dispatchStarted"] is True
+    assert "button e15" in Path(fields["snapshotPath"]).read_text(encoding="utf-8")
+    assert Path(fields["imagePath"]).read_bytes() == b"delivered image"
+    assert json.loads(events_path.read_text(encoding="utf-8")) == [
+        command,
+        "ui.read",
+        "ui.read",
+        "ui.read",
+        "formatter",
+    ]
+    assert "RuntimeError: text renderer interrupted" in process.stderr
+    assert "Traceback" not in process.stderr
+
+
+@pytest.mark.parametrize(
+    "error", [RuntimeError("second artifact failed"), KeyboardInterrupt()]
+)
+@pytest.mark.parametrize("automatic", [False, True])
+def test_second_artifact_interruption_keeps_the_first_saved_path(
+    tmp_path, monkeypatch, error, automatic
+):
+    owner = history if automatic else ui_client
+    create = owner.create
+
+    def interrupted(directory, name, data):
+        if directory.name == "shots":
+            raise error
+        return create(directory, name, data)
+
+    monkeypatch.setattr(owner, "create", interrupted)
+    snapshots, shots = tmp_path / "snapshots", tmp_path / "shots"
+    snapshots.mkdir()
+    shots.mkdir()
+    paths = (
+        ui_client.DeliveryPaths()
+        if automatic
+        else ui_client.DeliveryPaths(
+            snapshot=snapshots / "page.txt", image=shots / "image.png"
+        )
+    )
+    result = completed(
+        "fill",
+        {
+            "dispatchStarted": True,
+            "fill": {"result": "done"},
+            "image": {"mimeType": "image/png"},
+        },
+    )
+    execution = ui_client.deliver(
+        result,
+        observation(tree()),
+        b"image",
+        View(),
+        time.monotonic() + 5,
+        command="fill",
+        invocation={"args": {"screenshot": True}},
+        context=CliOptions(None, "task", False, workspace_root=tmp_path),
+        paths=paths,
+    )
+    assert execution.result is result
+    assert result.result == "done"
+    assert result.exit_code() == 1
+    assert result.data["fill"]["result"] == "done"
+    assert (
+        Path(result.data["snapshotPath"]).read_text(encoding="utf-8") == execution.body
+    )
+    assert "imagePath" not in result.data
+    assert type(error).__name__ in result.data["deliveryError"]
+
+
+def test_result_line_failure_reaches_the_existing_command_failure_boundary(
+    tmp_path, monkeypatch
+):
+    result = completed(
+        "fill",
+        {"fill": {"result": "done"}, "snapshotPath": str(tmp_path / "known.txt")},
+    )
+
+    def fail(*args, **kwargs):
+        raise RuntimeError("text rendering failed")
+
+    monkeypatch.setattr(ui_output, "result_line", fail)
+    with pytest.raises(CommandFailure) as caught:
+        ui_client.print_delivery(
+            ui_client.UiExecution(result, None, True),
+            output=Output(),
+            command="fill",
+            as_json=False,
+        )
+    assert caught.value.result is result
+    assert result.data["fill"]["result"] == "done"
+    assert result.data["snapshotPath"] == str(tmp_path / "known.txt")
+    assert "RuntimeError: text rendering failed" in result.data["deliveryError"]
+    assert result.exit_code() == 1

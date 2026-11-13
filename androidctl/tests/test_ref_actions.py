@@ -192,6 +192,11 @@ async def test_lost_local_action_reply_keeps_only_host_facts(tmp_path, monkeypat
     release = asyncio.Event()
 
     async def dispatch(method, args, deadline):
+        if method == "devices":
+            return completed(
+                method,
+                {"context": {"deviceId": "device-uuid", "deviceSource": "args"}},
+            ).wire()
         calls.append(method)
         await release.wait()
         return completed(method).wire()

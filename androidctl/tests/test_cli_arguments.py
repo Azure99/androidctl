@@ -404,13 +404,73 @@ def test_json_option_value_keeps_argument_errors_in_text(monkeypatch, capsys, ar
     assert "before the command" not in output
 
 
-def test_main_does_not_hide_program_value_error(monkeypatch):
-    def application(**kwargs):
-        raise ValueError("program failure")
+@pytest.mark.parametrize("as_json", [False, True])
+@pytest.mark.parametrize(
+    ("error", "reason"),
+    [
+        (ValueError("program failure"), "ValueError: program failure"),
+        (cli.typer.Abort(), "Abort"),
+        (
+            KeyboardInterrupt(),
+            "Command interrupted; execution outcome is unknown",
+        ),
+    ],
+)
+def test_main_reports_unexpected_failure_and_real_typer_interrupt(
+    tmp_path, monkeypatch, capsys, as_json, error, reason
+):
+    def fail(*args, **kwargs):
+        raise error
 
-    monkeypatch.setattr(cli, "app", application)
-    with pytest.raises(ValueError, match="program failure"):
+    monkeypatch.setattr(cli, "request_local", fail)
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "androidctl",
+            "--workspace-root",
+            str(tmp_path),
+            *(["--json"] if as_json else []),
+            "devices",
+        ],
+    )
+    with pytest.raises(SystemExit) as caught:
         cli.main()
+    assert caught.value.code == 3
+    output = capsys.readouterr()
+    if as_json:
+        value = json.loads(output.out)
+        assert value["result"] == "UNKNOWN"
+        assert reason in value["reason"]
+    else:
+        receipt = parse_result_line(output.out)
+        assert receipt["command"] == "androidctl"
+        assert receipt["result"] == "UNKNOWN"
+        assert reason in output.out
+    assert "Traceback" not in output.err
+
+
+@pytest.mark.parametrize("boundary", ["reconfigure", "isatty"])
+def test_main_reports_stream_initialization_failure(monkeypatch, boundary):
+    class FailingStartup(io.StringIO):
+        def reconfigure(self, **kwargs):
+            if boundary == "reconfigure":
+                raise OSError("stream initialization failed")
+
+        def isatty(self):
+            if boundary == "isatty":
+                raise OSError("stream initialization failed")
+            return False
+
+    stream = FailingStartup()
+    monkeypatch.setattr(sys, "stdout", stream)
+    monkeypatch.setattr(sys, "argv", ["androidctl", "--json", "devices"])
+    with pytest.raises(SystemExit) as caught:
+        cli.main()
+    assert caught.value.code == 3
+    value = json.loads(stream.getvalue())
+    assert value["result"] == "UNKNOWN"
+    assert "stream initialization failed" in value["reason"]
 
 
 def test_scroll_direction_without_target_rejects_before_connection(monkeypatch, capsys):

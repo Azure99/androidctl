@@ -28,6 +28,8 @@ def test_piped_help_preserves_copyable_options_and_action_values(
     for name in ("NO_COLOR", "FORCE_COLOR", "TYPER_USE_RICH"):
         environment.pop(name, None)
     for args in ([], ["fill"], ["locate"], ["snapshot"], ["shell"], ["job", "output"]):
+        ["shell"],
+        ["job", "output"],
         value = subprocess.run(
             [sys.executable, "-m", "androidctl", *args, "--help"],
             cwd=tmp_path,

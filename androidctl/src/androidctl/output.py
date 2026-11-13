@@ -4,7 +4,7 @@ import json
 import os
 import sys
 import unicodedata
-from typing import TextIO
+from typing import TextIO, cast
 
 import typer
 
@@ -45,10 +45,16 @@ class Output:
         self.echo("; ".join([title, *self.error_fields(result)]) + self.context(result))
 
     def context(self, result: Result) -> str:
+        parts = []
+        if result.data.get("localCloseError"):
+            parts.append(
+                "local connection cleanup unconfirmed; "
+                "inspect with androidctl daemon status; localCloseError="
+                + display_name(result.data["localCloseError"])
+            )
         facts = result.data.get("context")
         if not facts:
-            return ""
-        parts = []
+            return "; " + "; ".join(parts) if parts else ""
         if facts["deviceSource"] != "args":
             if "deviceId" in facts:
                 parts.append(f"device={facts['deviceId']}({facts['deviceSource']})")
@@ -82,7 +88,10 @@ class Output:
         channel = "stderr" if err else "stdout"
         if channel in self.errors:
             return
-        stream = sys.stderr if err else sys.stdout
+        stream = cast(TextIO | None, sys.stderr if err else sys.stdout)
+        if stream is None:
+            self.errors[channel] = "Standard stream is unavailable"
+            return
         try:
             typer.echo(value, err=err, nl=nl)
         except (OSError, UnicodeError) as error:
@@ -107,9 +116,12 @@ class Output:
 
     def attach(self, result: Result) -> None:
         if self.errors:
-            result.data["deliveryError"] = "; ".join(
-                f"{channel}: {message}" for channel, message in self.errors.items()
-            )
+            detail = result.data.get("deliveryError", "")
+            for channel, message in self.errors.items():
+                error = f"{channel}: {message}"
+                if error not in detail:
+                    detail = "; ".join(filter(None, (detail, error)))
+            result.data["deliveryError"] = detail
 
     def finish(self, result: Result) -> None:
         self.attach(result)

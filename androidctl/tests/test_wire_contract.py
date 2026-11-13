@@ -179,28 +179,26 @@ FILE_FAILURE_EXPECTED = {
         2,
         [
             "pull: not sent; job=f1; Session released before transfer began; "
-            "file open was not attempted",
-            "code=sessionChanged",
+            "file open was not attempted; code=sessionChanged",
         ],
     ),
     "read-failed": (
         "failed",
         1,
-        ["pull: failed; job=f2; Read interrupted", "code=workerFailure"],
+        ["pull: failed; job=f2; Read interrupted; code=workerFailure"],
     ),
     "publication-unknown": (
         "UNKNOWN",
         3,
         [
-            "push: UNKNOWN; job=f3; Publication interrupted",
-            "code=workerFailure",
+            "push: UNKNOWN; job=f3; Publication interrupted; code=workerFailure",
             "Do not repeat automatically; inspect the current job or device.",
         ],
     ),
     "publication-rejected": (
         "failed",
         1,
-        ["push: failed; job=f4; Target exists", "code=publishFailed"],
+        ["push: failed; job=f4; Target exists; code=publishFailed"],
     ),
 }
 
@@ -484,3 +482,5 @@ def test_host_renders_device_file_failure_facts(name, capsys):
     assert stopped.value.exit_code == expected_exit
     assert capsys.readouterr().out.splitlines() == expected_lines
     assert_json(original, result.wire())
+
+

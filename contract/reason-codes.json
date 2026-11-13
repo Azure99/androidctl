@@ -21,6 +21,7 @@
   {"code": "connectionFailed", "category": "user"},
   {"code": "covered", "category": "observe"},
   {"code": "credential", "category": "internal"},
+  {"code": "daemonCleanup", "category": "internal"},
   {"code": "daemonStopped", "category": "prepare"},
   {"code": "daemonUnavailable", "category": "prepare"},
   {"code": "daemonVersion", "category": "prepare"},

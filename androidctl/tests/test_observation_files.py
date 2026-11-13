@@ -539,6 +539,36 @@ def test_history_failure_reports_missing_primary_file(monkeypatch, tmp_path, cap
 @pytest.mark.parametrize("saved", [False, True])
 def test_before_action_timing_is_not_a_snapshot_path(
     monkeypatch, tmp_path, capsys, saved
+
+
+def test_permission_warning_does_not_hide_failed_stdout(tmp_path, monkeypatch):
+    def denied(*args, **kwargs):
+        raise Fault(
+            "privatePermissionsRepair", "Cannot tighten private directory: denied"
+        )
+
+    monkeypatch.setattr(history, "save", denied)
+    result = completed("snapshot")
+    execution = ui_client.deliver(
+        result,
+        observation(tree()),
+        None,
+        View(),
+        time.monotonic() + 3,
+        command="snapshot",
+        invocation={"command": "snapshot", "args": {}},
+        context=CliOptions(None, "task", False, workspace_root=tmp_path),
+        paths=ui_client.DeliveryPaths(),
+    )
+    assert result.exit_code() == 0
+    with monkeypatch.context() as output:
+        output.setattr(sys, "stdout", BrokenStream())
+        ui_client.print_delivery(
+            execution, output=Output(), command="snapshot", as_json=False
+        )
+    assert result.result == "failed"
+    assert result.exit_code() == 1
+    assert "stdout: broken output" in result.data["deliveryError"]
 ):
     monkeypatch.chdir(tmp_path)
     if not saved:
@@ -594,19 +624,29 @@ def test_only_undelivered_primary_snapshot_downgrades_done(
 
 
 @pytest.mark.parametrize("operation", ["project", "screen", "header", "render"])
-def test_presentation_program_error_propagates(monkeypatch, tmp_path, operation):
+def test_presentation_program_error_preserves_the_known_action(
+    monkeypatch, tmp_path, operation
+):
     monkeypatch.chdir(tmp_path)
 
     def fail(*args, **kwargs):
         raise ValueError("program failure")
 
     monkeypatch.setattr(ui_view, operation, fail)
-    with pytest.raises(ValueError, match="program failure"):
-        deliver_snapshot(
-            completed("snapshot"),
-            tree(),
-            ui_client.View(),
-        )
+    result = completed("click", {"dispatchStarted": True, "capture": "known:1"})
+    deliver_and_print(
+        result,
+        observation(tree()),
+        deadline=time.monotonic() + 5,
+        command="click",
+        invocation={"command": "click"},
+        context=CliOptions(None, "task", False, workspace_root=tmp_path),
+    )
+    assert result.result == "done"
+    assert result.exit_code() == 1
+    assert result.data["dispatchStarted"] is True
+    assert result.data["capture"] == "known:1"
+    assert "ValueError: program failure" in result.data["deliveryError"]
 
 
 def test_malformed_observation_preserves_known_action_and_explicit_exit(
@@ -616,22 +656,20 @@ def test_malformed_observation_preserves_known_action_and_explicit_exit(
     result = Result(
         command="click e1", result="done", exit=3, data={"dispatchStarted": True}
     )
-    ui_client.deliver(
+    deliver_and_print(
         result,
-        {"nodes": [], "windows": [], "scope": {}, "missing": None},
-        None,
-        ui_client.View(),
-        time.monotonic() + 1,
+        observation({"nodes": [], "windows": [], "scope": {}, "missing": None}),
+        deadline=time.monotonic() + 1,
         command="click",
-        invocation={"command": "click", "args": {}},
         context=CliOptions(None, "default", False, workspace_root=tmp_path),
-        paths=ui_client.DeliveryPaths(),
     )
     output = capsys.readouterr().out
-    assert output.startswith("click e1: done;")
-    assert "dispatchStarted=true" not in output
-    assert 'snapshotError="' in output
-    assert "<screen" not in output
+    receipt = parse_result_line(output)
+    assert receipt["command"] == "click e1"
+    assert receipt["result"] == "done"
+    assert "dispatchStarted" not in receipt
+    assert "snapshotError" in receipt
+    assert "\nscreen " not in output
     assert "snapshotPath" not in result.data
     assert "snapshotCompleteness" not in result.data
     assert result.result == "done"
@@ -713,7 +751,9 @@ def test_missing_primary_artifact_does_not_rewrite_dispatch_facts(
 
     monkeypatch.setattr(ui_client.UiClient, "call", call)
     output = CliRunner().invoke(cli.app, [command])
-    assert output.output.startswith(f"{command}: {expected}")
+    receipt = parse_result_line(output.output)
+    assert receipt["command"] == command
+    assert receipt["result"] == expected
     assert output.exit_code == {"failed": 1, "not sent": 2, "UNKNOWN": 3}[expected]
     assert "Do not repeat" not in output.output
 
@@ -872,16 +912,11 @@ def test_required_observation_save_failure_keeps_cleanup_exit(
         exit=3,
         data={"cleanupError": "prior cleanup"},
     )
-    deliver(
+    deliver_and_print(
         result,
-        tree(),
-        None,
-        View(),
-        time.monotonic() + 3,
+        observation(tree()),
         command="snapshot",
-        invocation={"command": "snapshot", "args": {}},
         context=CliOptions(None, "default", True, workspace_root=tmp_path),
-        paths=ui_client.DeliveryPaths(),
     )
     value = json.loads(capsys.readouterr().out)
     assert value["result"] == "failed"
@@ -937,7 +972,7 @@ def test_rejection_guidance_names_the_observation_actually_delivered(
         TypeError("cannot render tree"),
     ],
 )
-def test_rejection_with_undeliverable_tree_keeps_known_observation_facts(
+def test_unknown_action_with_undeliverable_tree_keeps_known_observation_facts(
     tmp_path, monkeypatch, capsys, error
 ):
     monkeypatch.chdir(tmp_path)
@@ -946,31 +981,31 @@ def test_rejection_with_undeliverable_tree_keeps_known_observation_facts(
         raise error
 
     monkeypatch.setattr(ui_view, "render", fail)
-    value = Result(command="click", result="not sent")
+    value = Result(command="click", result="UNKNOWN")
     source = tree()
     source.update(connection=5, partial=True, missing=[{"reason": "budget"}])
-    ui_client.deliver(
+    deliver_and_print(
         value,
-        source,
-        None,
-        ui_client.View(query="Pay"),
-        time.monotonic() + 2,
+        observation(source),
+        deadline=time.monotonic() + 2,
         command="click",
         invocation={"command": "click", "args": {}},
         context=CliOptions(None, "default", False, workspace_root=tmp_path),
         paths=ui_client.DeliveryPaths(),
     )
     output = capsys.readouterr().out
-    assert "snapshotError=" + json.dumps(str(error)) in output
+    assert parse_result_line(output)["snapshotError"] == str(error)
     assert "snapshotPath" not in value.data
     assert value.data["snapshotError"] == str(error)
     assert value.data["snapshotConnection"] == 5
     assert value.data["snapshotCompleteness"] == {
         "partial": True,
-        "missingCount": 1,
+        "missingRecords": 1,
         "unavailableNodeCount": 0,
+        "incompleteParents": 0,
+        "offscreenIncompleteParents": 0,
     }
-    assert value.data["matches"] == 1
+    assert value.result == "UNKNOWN"
 
 
 def test_bad_history_keeps_action_done_without_stdout_body(

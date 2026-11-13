@@ -1,6 +1,7 @@
 import asyncio
 import json
 import os
+import secrets
 import subprocess
 import sys
 import time
@@ -677,9 +678,12 @@ def test_connects_to_competing_daemon_after_requested_child_loses_lock(
     root = isolated_state
     original = subprocess.Popen
     owned = []
-    winner_instance = "competing-winner"
+    winner_instance = secrets.token_hex(16)
+    winner_material = None
 
     def launch(args, **kwargs):
+        nonlocal winner_material
+        assert args[-1] != winner_instance
         winner = original(
             [sys.executable, "-m", "androidctl.daemon", "--instance", winner_instance],
             **kwargs,
@@ -690,10 +694,14 @@ def test_connects_to_competing_daemon_after_requested_child_loses_lock(
             assert winner.poll() is None
             assert time.monotonic() < until
             time.sleep(0.01)
+        winner_material = local_call.descriptor(root)
+        assert winner_material["instance"] == winner_instance
         requested = original(args, **kwargs)
         owned.append(requested)
         # Keep the winner alive until the requested child loses its lock race.
         assert requested.wait(timeout=5) == 0
+        assert winner.poll() is None
+        assert local_call.descriptor(root) == winner_material
         return requested
 
     monkeypatch.setattr(local_call.subprocess, "Popen", launch)
@@ -704,12 +712,12 @@ def test_connects_to_competing_daemon_after_requested_child_loses_lock(
         try:
             winner, requested = owned
             material = local_call.descriptor(root)
-            assert material["instance"] == winner_instance
+            assert material == winner_material
             status = await peer.request(
                 "daemon.status", deadline=deadline, validate=Result.model_validate
             )
             assert status.result == "done"
-            assert status.data["pid"] == winner.pid
+            assert status.data["pid"] == winner_material["pid"]
             stopped = await peer.request(
                 "daemon.stop", deadline=deadline, validate=Result.model_validate
             )
@@ -773,6 +781,8 @@ def test_stop_reports_cleanup_failure_after_releasing_original_lock(
             await peer.close()
             confirmed = await local_call.confirm_stop(reply, time.monotonic() + 5)
             assert confirmed.result == "failed"
+            assert confirmed.data == reply.data
+            assert confirmed.exit_code() == 1
             if not diagnostic_write_fails:
                 assert "injected cleanup failure" in confirmed.reason
                 assert confirmed.error.diagnostic_truncated is True
@@ -787,20 +797,58 @@ def test_stop_reports_cleanup_failure_after_releasing_original_lock(
     asyncio.run(run())
 
 
-def test_stop_confirmation_does_not_open_another_wait_budget(isolated_state):
+@pytest.mark.parametrize("close_failed", [False, True])
+def test_stop_confirmation_does_not_open_another_wait_budget(
+    isolated_state, close_failed
+):
     root = isolated_state
     private_directory(root)
     held = LifetimeLock(root / "daemon.lock")
     assert held.acquire()
+    requested = completed("daemon stop", {"instance": "old"})
+    if close_failed:
+        requested.local_close_failed(OSError("Stop request connection close failed"))
     try:
-        result = asyncio.run(
-            local_call.confirm_stop(
-                completed("daemon stop", {"instance": "old"}), time.monotonic()
-            )
-        )
+        result = asyncio.run(local_call.confirm_stop(requested, time.monotonic()))
         assert result.result == "still running"
+        assert result.data == requested.data
+        assert result.data["instance"] == "old"
+        assert result.exit_code() == (3 if close_failed else 4)
     finally:
         held.close()
+
+
+def test_confirmed_stop_survives_confirmation_lock_close_failure(
+    isolated_state, monkeypatch
+):
+    root = isolated_state
+    private_directory(root)
+    write_json(
+        root / "daemon-status.json", {"instance": "confirmed", "phase": "stopped"}
+    )
+    closed = []
+    original_close = LifetimeLock.close
+
+    def fail_after_close(lock):
+        original_close(lock)
+        closed.append(lock.stream)
+        raise OSError("injected lock close failure")
+
+    monkeypatch.setattr(LifetimeLock, "close", fail_after_close)
+    result = asyncio.run(
+        local_call.confirm_stop(
+            completed("daemon stop", {"instance": "confirmed"}), time.monotonic() + 5
+        )
+    )
+    assert result.command == "daemon stop"
+    assert result.result == "done"
+    assert result.data["instance"] == "confirmed"
+    assert result.data["cleanupError"] == (
+        "Daemon confirmation lock close failed: injected lock close failure"
+    )
+    assert "localCloseError" not in result.data
+    assert result.exit_code() == 3
+    assert closed == [None]
 
 
 def test_real_startup_identity_failure_remains_actionable(tmp_path, isolated_state):

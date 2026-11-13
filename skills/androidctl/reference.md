@@ -116,29 +116,19 @@ attachment, Shizuku replaces the old worker, interrupting unfinished work; finis
 that work before upgrading. Before reinstalling the same App version, use
 **Stop idle executor** first.
 
-With no daemon present, `daemon stop` returns done, reason `already stopped`,
-exit 0 without starting one. An accepted stop of a running daemon still requires
-confirmed shutdown of the same instance. Busy, configuration/version errors and
-cleanup failures keep their own results.
-
 
 ## Results And Budgets
 
-| Result | Usual exit | Meaning |
-| --- | ---: | --- |
-| `done` | 0 | The command's stated condition completed, possibly only platform dispatch. |
-| `failed` | 1 | A known failure, unmet condition or known cancellation; partial effects can remain. |
-| `not sent` | 2 | Requested input was not dispatched; transfer admission also requires no execution/publication effects. |
-| `UNKNOWN` | 3 | Dispatch, execution receipt or required verification is uncertain. |
-| `still running` | 4 | A shell/transfer job has no final result yet, or `daemon stop` has not confirmed shutdown. Query or cancel the original job ID, or recheck the daemon with `daemon status`, respectively. |
+Result describes the main operation; process exit summarizes the whole command.
+Known action/step facts remain even when delivery, interruption or cleanup fails.
 
-Cleanup failure, uncertainty or signal failure overrides exit to 3 while retaining
-the known main result. Known shell cancellation with only ordinary pending cleanup
-remains exit 1. Ordinary UI has no general job ID. `dispatchStarted=false` alone
-does not imply not sent: a URL with no handler is failed. Admitted wait sampling
-expiry is also failed, and read-only results have no dispatch facts.
-A rejected platform action may have requested focus already. Late callbacks cannot revise a
-terminal UNKNOWN already returned.
+| Exit | Default result | Meaning |
+| ---: | --- | --- |
+| 0 | done | The command's stated condition completed; business success still needs verification. |
+| 1 | failed | Known failure/unmet condition/cancellation, or required delivery failure. |
+| 2 | not sent | Requested input was not dispatched; composite earlier effects may remain. Transfer rules are stricter. |
+| 3 | UNKNOWN | Dispatch, required receipt/verification or cleanup/persistence is uncertain. A known main result can remain done. |
+| 4 | still running | Query/cancel the original shell/transfer ID, or recheck daemon stop. |
 
 Follow the [UNKNOWN checklist](SKILL.md#unknown). For its snapshot-based UI
 resource release check, obtain each capture from the corresponding JSON
@@ -156,6 +146,11 @@ but cannot prove business absence or completion. Without the original capture,
 with a changed worker or after a failed snapshot, the check is inconclusive;
 waiting out the budget supplies no missing proof. Reliable business success
 permits continuing without this capture check. Read-only wait can be queried again.
+An explicit Result exit overrides defaults. Delivery errors change a computed
+zero to nonzero while preserving an existing nonzero/cleanup exit. Ordinary
+action-observation gaps alone do not change the main action result. A successfully
+printed plain body can replace only its automatic file; [other artifacts](images.md#files-and-delivery-failures)
+retain their requirements. Queued cleanup alone is not confirmed failure/release.
 
 Text headings use the same fixed command path as JSON `command`.
 Ordinary UI text results occupy one line with available action and verification
@@ -171,6 +166,11 @@ Observed change uses `changed` / `semantic observation unchanged`, or
 `change=unknown` with its available reason; JSON retains comparison metadata.
 Missing facts are not inferred. `--print` then echoes the saved body. App lists and
 raw shell output retain their own lines.
+Do not repeat a known done action to repair delivery/cleanup. With no result line
+and a nonzero exit, preserve earlier results and treat the missing portion as
+UNKNOWN. Stdout failure may prevent any result line; retain the actual process
+exit. Late callbacks do not revise a terminal UNKNOWN.
+
 
 ### JSON Field Guide
 
@@ -191,11 +191,6 @@ image, selection or container.
 | `data.verificationTarget`, `verification` | The object checked by a value operation, and matches/differs/unobservable. Combined steps keep their own fields; naming an object does not prove successful verification. |
 | `data.platform` | For semantic input receipts, `accepted` is the synchronous platform call's return value, `callback` is the platform action-completion callback value (null when unavailable), and `acceptedError` is an exception while obtaining acceptance. A positive receipt does not prove App business completion. |
 | `data.segments[]`, `cancel` | Coordinate input has no `data.platform`. Each event reports `returned` or `error` in `segments[]`; after UNKNOWN, the CANCEL attempt reports `accepted` or `error` in `cancel`. |
-| `data.job`, `stopRequested` | Original job ID; `stopRequested` records a transfer cancellation request, which does not prove completion. [Jobs](#jobs-and-files) |
-| `data.helperAlive`, `cleanup`, `cleanupError`, `signalErrors` | Shell helper and cleanup facts, independent of execution outcome. A helper can have ended with cleanup still unknown. [Jobs](#jobs-and-files) |
-| `data.resourcesActive`, `cleanupError` | Transfer resources and cleanup for the reported side; host completion does not confirm device completion. [Jobs](#jobs-and-files) |
-| `data.queryError`, `outputError` | Failure to query or export a job, separate from its execution result; supplies code/message and optional stage/diagnosticTruncated. [Jobs](#jobs-and-files) |
-| `data.outputBytes` | Present in `shell`, `job get` and `job cancel` JSON when this call retrieved retained output; maps stream names to base64-encoded original bytes. [Jobs](#jobs-and-files) |
 | `data.path`, `sha256`, `version`, `files` | Local resource paths, hashes and package version. [Package files](#local-package-files) |
 | command/result/reason/error/exit | Fixed command path, primary outcome and explicit exit. |
 | requested/resolved/selected/dispatchStarted/platform | Resolution, actual selected route and dispatch/receipt facts. |
@@ -594,13 +589,6 @@ only after saving succeeds; print is neither a body-only stdout format nor a
 fallback for a failed save. `--out` is available only on snapshot/find; actions,
 wait, locate and screenshot still save their bodies automatically.
 
-For a cache-path or permission error, preserve the existing object and choose
-an existing `--workspace-root` where AndroidCtl can create a new cache. To repair
-the reported path on Windows, use **Properties → Security → Advanced** and the
-reported permission error. On POSIX, `chmod 700` fixes access bits only when the
-reported owner is correct. Fix delivery before obtaining the missing observation;
-do not repeat a known or UNKNOWN action to repair its output.
-
 New observations save bodies and requested PNGs. A received PNG can be saved
 even when tree delivery fails. AndroidCtl does not create or read workspace
 `.source` files for recovery.
@@ -617,13 +605,6 @@ directory and implies `--screenshot`. Giving both options requests one image,
 without repeating the main action. Invalid output paths and print/json conflicts
 reject before the action RPC. With an explicit body output, automatic PNGs still
 use the shared history quota; the body is not duplicated in history.
-
-`snapshot`/`find` require a saved body, and `screenshot` requires a saved PNG;
-missing that artifact fails an otherwise successful observation. An attachment or
-stdout failure preserves a known action result. Read the reported errors and
-saved files, then obtain only the missing observation; do not resend the action.
-Actual write or close failures are reported and removal of that write's file is
-attempted.
 
 Read actual saved content before relying on it; expand the same file when the
 host's display is truncated. If a decision depends on a new PNG, wait for the image
@@ -663,102 +644,9 @@ that helper exits.
 Same-session read-only snapshots remain available during ordinary shell. No
 screen observation is attached to shell output.
 
-For a completed script, a nonzero exit or signal termination gives `failed` and
-CLI exit 1. Nonzero exits have reason `exit=N` and preserve N in
-`data.execution.exitCode`; signal termination has reason `signal=N` and preserves
-N in `data.execution.signal`. `exitCode` supplies the normal exit status only after
-the root process has been reaped with a normal exit; otherwise it is -1, including
-signal termination, an unconfirmed root termination or a root that was never
-created. `signal` supplies a signal number only after confirmed signal termination.
-The value -1 is neither a CLI exit code nor by itself an UNKNOWN result; later
-helper cleanup reports do not replace these execution values. Cleanup uncertainty
-or signal failure can make the CLI exit 3; inspect execution and cleanup separately.
-
-Cancellation attempts TERM then KILL. Cleanup can finish after the first result.
-Query the original shell job and read `helperAlive`, `cleanup`, `cleanupError`
-and `signalErrors`. `helperAlive=false` does not resolve `cleanup=unknown`;
-processes may still change data, and cleanup uncertainty can produce exit 3 while
-retaining the known execution result. The CLI can return a known result with
-available output while helper cleanup is still pending.
-
-Shell output retains at most 128 KiB per stream, up to eight cached
-outputs for 120 seconds. Displayed/exported size and SHA-256 cover retained bytes,
-not discarded data. Preview controls are escaped; `job output` exports original
-bytes. Truncation, binary data and missing final newlines are identified. Output
-expiry does not change execution results; an export result is separate from them.
-`data.queryError` and `data.outputError` use the Problem shape: `code`, `message`,
-and optional `stage`/`diagnosticTruncated`. Text shows only the short message.
-They preserve known execution results and cleanup exits. An export's own `error`
-describes querying, reading or saving, never the original script failure.
-Before the query supplies original job facts, a definite rejection returns
-`not sent`/2; a query that may have been dispatched without a trusted result
-returns `UNKNOWN`/3. Once the original job is known, unavailable output or a
-metadata, read or save failure returns `failed`/1. Successful export returns
-`done`/0 even if the original script failed or is UNKNOWN; its execution and
-cleanup exit do not determine the export's exit.
-Existing specific error codes are preserved; other local output failures use
-code `output`. In `shell`, `job get` and `job cancel` JSON, `data.outputBytes` maps
-stream names to base64-encoded retained original bytes retrieved by this call.
-`job output` writes the `--out` file and returns its successful path in `reason`,
-without `outputBytes`. It requires a new file with an existing parent directory;
-invalid paths reject before querying.
-
 On the device, transfer permission precedes opening files; the host may already
 hold a source or temporary destination. A begun transfer may finish after
 session release by its original ID; queued work may not begin after release.
 Without active I/O, a device transfer expires after about 120 seconds without an
 owner query/step; blocked kernel I/O is not forcibly interrupted. Local `t...` queries
 return host facts for the original pairing/session without contacting the device.
-Cancelling an active transfer records `stopRequested`, then the transfer attempts
-device cleanup with its own budget. Cleanup failures appear in `cleanupError`.
-Unexpected host open/copy/finish defects retain the original job ID and publication
-facts. Confirmed publication remains done with internal diagnostics and exit 3;
-uncertain publication remains UNKNOWN, and known unpublished work fails.
-Each cleanup step records its failure and continues the other cleanup steps.
-If a local close cannot be confirmed, the terminal result and cleanupError/exit 3
-remain, resourcesActive stays true and the destination stays occupied until this
-daemon exits. This also rejects device forget as busy. Job cancel does not retry
-cleanup; with other work finished, daemon stop can end the host process. Stopping
-loses in-memory job facts and does not confirm remote cleanup or permit replay.
-
-Not sent requires no data transferred, no device object created, an unchanged
-target, and a removed or absent host temporary file. A lost begin reply is failed and can leave
-temporary device work; it is not resent. A finish known unsent is failed. A lost
-finish or a device UNKNOWN preserves its original reason and Problem. A subsequent
-query returning not sent or UNKNOWN without the original transfer ID adds that it
-did not confirm finish; it does not establish the device's publication outcome.
-Push remains UNKNOWN unless an existing cleanup receipt confirms the original ID,
-size and hash, without repeating publication.
-Its reason then states `Original push confirmed during cleanup`. Before host pull
-publication, UNKNOWN becomes failed and adds `target not published` to the original
-reason, or uses that fact alone when no reason was supplied. A device publication
-preparation failure after opening the temporary file is failed; failure after
-publication starts can be UNKNOWN. Cleanup uncertainty can still override the exit
-code of a known done result.
-
-`stopRequested` is not completion. `resourcesActive` stays true until local I/O and
-cleanup end; `cleanupError` can identify failed or unconfirmed device cleanup.
-Device cleanup that was not confirmed remains reported with the original job ID;
-UNKNOWN or not sent alone does not mean resources ended. Local completion does
-not imply remote completion. There are no structured install/uninstall/recovery
-commands.
-
-### Shell Without An Initial Job ID
-
-For a shell UNKNOWN with no initial job ID, inspect `status` on the original
-device/session: `jobs=` is JSON `data.helpers.active`. It lists unfinished jobs,
-which may already be cleaning up. A sole ID is not proof of association. Recover
-that ID only with independent facts establishing the same worker, no prior jobs
-or outstanding starts, and that only this request could have created it. These
-are sufficient evidence examples, not a required preflight for every shell call.
-Multiple candidates, an already-ended job or uncertain association leaves UNKNOWN;
-do not resend the script. Querying an identified job does not rewrite the lost reply.
-
-Publication checks ordinary concurrent destination conflicts and reports the
-object's hash at publication time, not after later edits. Android shared-storage
-concurrent creation of the same destination is excluded from no-overwrite.
-Parent directories follow ordinary access rules; temporary files must remain
-private. Active interference with temporary objects by the same user, privileged
-processes, directory-authorized principals, shared-storage Apps or an app-specific
-directory's owner is outside the guarantee.
-

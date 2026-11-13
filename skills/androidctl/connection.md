@@ -56,3 +56,6 @@ If cleanup blocks renewal, finish it, Refresh status and explicitly renew again.
 Revocation rejects new work but does not prove all previously admitted work ended.
 
 Use a matching old CLI to stop it after work ends, or wait for its idle exit
+(about five continuous minutes without local work/connections). A daemon stop
+reply alone need not confirm shutdown; follow its result. It never ends the
+device lease. Unused connections can close independently of that lease.

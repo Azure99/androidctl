@@ -11,7 +11,7 @@ from copy import copy
 from importlib.resources import files
 from io import BufferedWriter
 from pathlib import Path
-from typing import TYPE_CHECKING, Annotated, Any, NoReturn
+from traceback import format_exception_only
 
 import typer
 from typer.main import get_command
@@ -31,16 +31,15 @@ from .cli_options import (
 )
 from .identity import device_endpoint, pairing_endpoint
 from .job_commands import register as register_jobs
-from .local_call import LocalCall, confirm_stop
+from .local_call import LocalCall, close_preserving_result, confirm_stop
 from .output import Output, display_name
 from .protocol import (
     VERSION,
     Fault,
     Result,
-    TransportFailure,
     completed,
     rejected,
-    uncertain,
+    request_failure,
 )
 from .ui_commands import register as register_ui
 
@@ -275,11 +274,16 @@ def emit(
     render: Callable[[Result, Output], None] = render_fields,
 ) -> NoReturn:
     output = Output()
-    if as_json:
-        output.json(result.wire())
-    else:
-        render(result, output)
-    output.finish(result)
+    try:
+        if as_json:
+            output.json(result.wire())
+        else:
+            render(result, output)
+        output.finish(result)
+    except (Exception, KeyboardInterrupt) as error:
+        result.delivery_failed(error)
+        output.attach(result)
+        raise CommandFailure(result, as_json) from error
     raise typer.Exit(result.exit_code())
 
 
@@ -295,17 +299,17 @@ def request_local(
 
     async def request() -> Result:
         try:
-            result = await operation(deadline)
+            try:
+                result = await operation(deadline)
+            except Fault as error:
+                result = request_failure(command, error)
         finally:
-            await local.close(deadline=deadline)
+            await close_preserving_result(
+                local.close(deadline=deadline), lambda: result, sys.exception()
+            )
         return result
 
-    try:
-        result = asyncio.run(request())
-    except TransportFailure as error:
-        result = uncertain(command, error)
-    except Fault as error:
-        result = rejected(command, error)
+    result = asyncio.run(request())
     result.command = command
     return result
 
@@ -488,6 +492,10 @@ def apk(
 
 @app.command(
     cls=CliCommand,
+
+
+
+
     help="Extract this package's top-level skill Markdown files to a new directory.",
 )
 def skill(
@@ -707,6 +715,8 @@ def session_takeover(ctx: typer.Context) -> None:
     device_call(ctx, "session.takeover")
 
 
+
+
 @daemon_app.command(
     "status", cls=CliCommand, help="Inspect the local daemon without starting it."
 )
@@ -765,13 +775,13 @@ def error_json(args: list[str]) -> bool:
 
 
 def main() -> None:
-    for stream in (sys.stdout, sys.stderr):
-        reconfigure = getattr(stream, "reconfigure", None)
-        if reconfigure is not None:
-            reconfigure(encoding="utf-8")
-    if not sys.stdout.isatty():
-        app.rich_markup_mode = None
     try:
+        for stream in (sys.stdout, sys.stderr):
+            reconfigure = getattr(stream, "reconfigure", None)
+            if reconfigure is not None:
+                reconfigure(encoding="utf-8")
+        if not sys.stdout.isatty():
+            app.rich_markup_mode = None
         code = app(standalone_mode=False, windows_expand_args=False)
     except CommandFailure as error:
         result = error.result
@@ -801,9 +811,29 @@ def main() -> None:
             ),
         )
         as_json = error_json(sys.argv[1:])
+    except (Exception, KeyboardInterrupt) as error:
+        result = Result(
+            command="androidctl",
+            result="UNKNOWN",
+            reason="".join(format_exception_only(error)).strip(),
+        )
+        as_json = error_json(sys.argv[1:])
     else:
-        sys.exit(code if isinstance(code, int) else 0)
+        if code != 130:
+            sys.exit(code if isinstance(code, int) else 0)
+        result = Result(
+            command="androidctl",
+            result="UNKNOWN",
+            reason="Command interrupted; execution outcome is unknown",
+        )
+        as_json = error_json(sys.argv[1:])
     try:
-        emit(result, as_json=as_json, render=render_summary)
+        emit(
+            result,
+            as_json=as_json,
+            render=render_fields
+            if result.data.get("deliveryError")
+            else render_summary,
+        )
     except typer.Exit as stopped:
         sys.exit(stopped.exit_code)

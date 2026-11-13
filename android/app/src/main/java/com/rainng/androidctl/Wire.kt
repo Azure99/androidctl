@@ -6,6 +6,8 @@ import java.security.MessageDigest
 import java.util.Base64
 import java.util.UUID
 
+internal const val UNCERTAIN_EXIT = 3
+
 internal object Limits {
     const val MESSAGE_BYTES = 256 * 1024
     const val UPGRADE_BYTES = 16 * 1024
@@ -49,6 +51,8 @@ internal fun json(vararg fields: Pair<String, Any?>): JSONObject =
     JSONObject().apply { fields.forEach { (key, value) -> put(key, value ?: JSONObject.NULL) } }
 
 internal fun copy(value: JSONObject): JSONObject = JSONObject(value.toString())
+
+internal fun JSONObject.setExit(code: Int): JSONObject = put("exit", code)
 
 internal fun token(): String = UUID.randomUUID().toString()
 

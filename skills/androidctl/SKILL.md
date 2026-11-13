@@ -12,10 +12,6 @@ the user installs it. Export these instructions and their [reference](reference.
 with `androidctl skill --out NEW_DIRECTORY`. Follow the [upgrade guidance](reference.md#connection-and-sessions)
 before replacing either package.
 
-Wait for each original host process, retain all output chunks and the CLI exit
-code. In PowerShell capture `$LASTEXITCODE` immediately after AndroidCtl returns
-and propagate it with `exit` when wrapping the command. An outer wrapper status
-does not replace the CLI status.
 
 ## Start A Task
 
@@ -52,9 +48,14 @@ opening the files. XML is the default;
 independently selects result JSON on stdout. See
 [XML defaults and gaps](reference.md#xml-defaults-and-gaps) and
 [delivery options](reference.md#images-and-delivery).
+## The Common Loop
 
 Real App JSON result excerpts follow. Paths and image IDs use symbolic values;
 omitted fields remain in the original results.
+Read each result and observation before the next command; if any command in a batch
+exits nonzero, stop the remaining commands.
+Wait for the original CLI process; retain all output chunks and its actual exit code.
+In PowerShell save `$LASTEXITCODE` immediately and propagate it through wrappers.
 
 ```json
 {
@@ -110,8 +111,15 @@ see [XML defaults and gaps](reference.md#xml-defaults-and-gaps).
 Automatic observations are temporary workspace files. Read them while available
 and copy lasting deliverables elsewhere; the cache can reclaim even edited files.
 See [artifact paths and retention](reference.md#images-and-delivery).
+## Verify The Result
 
 ## Select And Act
+| Result | Next decision |
+| --- | --- |
+| `done` | Verify the required business state. |
+| `failed` | Read the reason and executed prefix; earlier effects can remain. |
+| `not sent` | Correct the problem while retaining earlier composite effects. |
+| `UNKNOWN` | Preserve uncertainty and diagnose before further changes. |
 
 Use current refs or exact `--role`, `--name`, `--text`, `--id` filters. Filters
 combine on one original node; these are not Playwright locator strings. Scope
@@ -162,16 +170,6 @@ automatic coordinate fallback. For navigation,
 use `apps`, `open`, `back`, `home`, `recents`, `notifications` and `wake`.
 Verify the destination; Recents can toggle and wake does not unlock credentials.
 
-## Verify And Wait
-
-| Result | Next action |
-| --- | --- |
-| `done` | Verify the business outcome. |
-| `failed` | Read the reason, actual value and partial steps. |
-| `not sent` | Correct the reported problem before a new request. |
-| `UNKNOWN` | Preserve the result and diagnose before further changes. |
-| `still running` | For a shell/transfer job, query or cancel its original ID. For `daemon stop`, recheck with `daemon status`. |
-
 `selected` describes the chosen action. `dispatchStarted` says whether the command
 entered dispatch; each fill step keeps its own `selected` and `sent` facts.
 Missing facts do not mean false.
@@ -202,6 +200,9 @@ in a partial observation are insufficient. If current evidence confirms that the
 intended result did not occur, view a current screenshot: the corresponding touch
 target may be activated with `tap` under [Use Images](#use-images). Verify its
 business outcome.
+Do not repeat a done action for an unchanged/partial observation or nonzero exit.
+The main result and process exit describe different facts;
+see [results and budgets](reference.md#results-and-budgets).
 
 ### UNKNOWN
 
@@ -252,24 +253,6 @@ equal swipe endpoints and explicit duration; semantic long press uses `long-clic
 An attempted touch failure remains UNKNOWN even if cancellation succeeds. On
 API 30–33, ask the user when semantics cannot complete the task; do not bypass
 this with shell touch input.
-
-Read both execution and cleanup facts; a known script result can accompany
-cleanup failures. The reference explains [shell exits and cleanup](reference.md#jobs-and-files).
-
-Keep the original job ID. `job output` exports retained bytes without rerunning
-the script; truncated/expired output is incomplete. Follow its recovery command
-with a new output path. `push`/`pull` refuse overwrite unless `--replace` is intended.
-Inspect the original job and destination before another transfer; never resend
-an unknown finish because publication may already have happened.
-
-For shell, read `helperAlive`, `cleanup`, `cleanupError` and `signalErrors`;
-`helperAlive=false` can coexist with
-`cleanup=unknown`. Signal errors mean processes may still modify data. For transfers,
-`stopRequested` does not mean ended; read `resourcesActive` and `cleanupError` for
-the reported side; local completion does not prove device completion. Query or
-cancel the original ID and preserve cleanup failures. For shell UNKNOWN without
-a job ID, use the reference's
-[correlation procedure](reference.md#shell-without-an-initial-job-id).
 
 Verify the business result and restore settings changed temporarily to carry out the task.
 Remove only your remote temporary objects, confirm original jobs/helpers ended,

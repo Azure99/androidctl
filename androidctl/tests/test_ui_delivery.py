@@ -4,6 +4,7 @@ import io
 import json
 import os
 import sys
+import threading
 from contextlib import redirect_stderr, redirect_stdout
 from copy import deepcopy
 from pathlib import Path
@@ -14,6 +15,7 @@ from typer.testing import CliRunner
 from androidctl import app as cli
 from androidctl import local_call, ui_commands
 from androidctl.protocol import CHUNK_BYTES, Result, completed
+from androidctl.output import Output
 from connection_test_support import connections
 from ui_test_support import load_wire_contract, node, raw_read_data, tree, xml_metadata
 
@@ -23,7 +25,11 @@ async def test_bad_tree_hash_preserves_received_main_result(
     tmp_path, monkeypatch, command
 ):
     calls = []
-    main_facts = {"capture": "worker:8", "snapshotCached": False}
+    main_facts = {
+        "capture": "worker:8",
+        "snapshotCached": False,
+        "artifacts": artifact_states(),
+    }
     if command == "click":
         target = {"ref": "e15", "role": "button", "name": "Pay & finish"}
         main_facts.update(
@@ -34,8 +40,8 @@ async def test_bad_tree_hash_preserves_received_main_result(
                 "platform": {"accepted": True, "callback": True},
                 "samples": 2,
                 "snapshotSequence": 8,
-                "settle": "stable",
-                "observedChange": True,
+                "settle": "changed",
+                "observedChange": {"state": "changed"},
             }
         )
 
@@ -44,6 +50,13 @@ async def test_bad_tree_hash_preserves_received_main_result(
         if method == command:
             return completed(method, main_facts).wire()
         assert method == "ui.read"
+        if args["kind"] == "windows":
+            return completed(
+                method,
+                raw_read_data(
+                    json.dumps(artifact_body("windows", tree())).encode(), "worker:8"
+                ),
+            ).wire()
         assert {key: args[key] for key in ("capture", "kind", "offset")} == {
             "capture": "worker:8",
             "kind": "tree",
@@ -72,10 +85,16 @@ async def test_bad_tree_hash_preserves_received_main_result(
     assert result["command"] == command
     assert result["result"] == ("failed" if command == "snapshot" else "done")
     data = result["data"]
-    assert {key: data[key] for key in main_facts} == main_facts
+    assert {key: data[key] for key in main_facts if key != "artifacts"} == {
+        key: value for key, value in main_facts.items() if key != "artifacts"
+    }
+    if command == "click":
+        assert data["change"] == "changed"
+    assert data["artifacts"]["tree"]["deliveryError"] == "Attachment hash mismatch"
     assert data["snapshotError"] == "Attachment hash mismatch"
-    assert not {"snapshotPath", "snapshotCompleteness"} & data.keys()
-    assert [method for method, _ in calls] == [command, "ui.read"]
+    assert "snapshotCompleteness" not in data
+    assert Path(data["snapshotPath"]).is_file()
+    assert [method for method, _ in calls] == [command, "ui.read", "ui.read"]
 
 
 async def test_wait_producer_result_survives_both_tls_hops(tmp_path, monkeypatch):
@@ -425,26 +444,47 @@ async def test_print_broken_os_pipe_preserves_action_and_saved_body(
 ):
     monkeypatch.chdir(tmp_path)
     source = tree()
-    source["nodes"][0]["view"]["name"] = "large body " * 20000
+    source["nodes"][0]["view"]["name"] = "large body " * 5000
     received = []
+    reader_closed = threading.Event()
+    original_echo = Output.echo
+
+    def echo_after_reader_closes(self, value="", *, err=False, nl=True):
+        if isinstance(value, str) and value.startswith("androidctl "):
+            header, _, body = value.partition("\n")
+            original_echo(self, header, err=err)
+            # Make the next real pipe write happen after the read end is closed.
+            assert reader_closed.wait(5), "Pipe reader did not close after the header"
+            original_echo(self, body, err=err, nl=nl)
+        else:
+            original_echo(self, value, err=err, nl=nl)
+
+    monkeypatch.setattr(Output, "echo", echo_after_reader_closes)
 
     async def dispatch(method, args):
         received.append(method)
         if method == "ui.read":
-            body = json.dumps(source).encode()
+            body = json.dumps(artifact_body(args["kind"], source)).encode()
             data = raw_read_data(body, "capture")
             offset = args["offset"]
             data["offset"] = offset
             data["bytes"] = base64.b64encode(
-                body[offset : offset + CHUNK_BYTES]
+                body[offset : offset + UI_CHUNK_BYTES]
             ).decode()
             return completed(method, data).wire()
-        return completed(method, {"capture": "capture", "dispatchStarted": True}).wire()
+        return completed(
+            method,
+            {
+                "capture": "capture",
+                "dispatchStarted": True,
+                "artifacts": artifact_states(),
+            },
+        ).wire()
 
     async with connections(tmp_path, dispatch) as (_, _, connect):
         monkeypatch.setattr(local_call, "connect_local", connect)
         monkeypatch.setattr(
-            sys, "argv", ["androidctl", "--device", "phone", "click", "e15", "--print"]
+            sys, "argv", ["androidctl", "--device", "phone", "click", "e15"]
         )
         reader, writer = os.pipe()
 
@@ -453,10 +493,13 @@ async def test_print_broken_os_pipe_preserves_action_and_saved_body(
                 prefix = bytearray()
                 while line := stream.readline():
                     prefix.extend(line)
-                    if line.startswith(b"<?androidctl "):
+                    if line.startswith(b"androidctl "):
                         assert prefix.startswith(b"click: done"), prefix
-                        return bytes(prefix)
-                pytest.fail("Saved body was not echoed to the OS pipe")
+                        break
+                else:
+                    pytest.fail("Saved body was not echoed to the OS pipe")
+            reader_closed.set()
+            return bytes(prefix)
 
         def invoke():
             errors = io.StringIO()
@@ -475,8 +518,8 @@ async def test_print_broken_os_pipe_preserves_action_and_saved_body(
             ),
             15,
         )
-        assert exit_code == 0
+        assert exit_code == 1
         assert "delivery: done; stdout:" in errors
         assert received.count("click") == 1
-        (saved,) = tmp_path.glob(".androidctl/snapshots/*.xml")
-        assert source["nodes"][0]["view"]["name"] in saved.read_text(encoding="utf-8")
+        (saved,) = tmp_path.glob(".androidctl/snapshots/*")
+        assert source["nodes"][0]["view"]["name"] in read_body(saved)

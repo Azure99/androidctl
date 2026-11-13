@@ -133,7 +133,7 @@ class FileJob:
             value.data["deviceJob"] = self.device_job_id
         if self.cleanup_error:
             value.data["cleanupError"] = self.cleanup_error
-            value.exit = UNCERTAIN_EXIT
+            value.set_exit(UNCERTAIN_EXIT)
         if self.cancelled:
             value.data["stopRequested"] = True
         return value
@@ -565,7 +565,7 @@ class FileJob:
                     dict.fromkeys(filter(None, (self.fact.reason, internal.message)))
                 )
                 if self.fact.result in ("done", "UNKNOWN"):
-                    self.fact.exit = UNCERTAIN_EXIT
+                    self.fact.set_exit(UNCERTAIN_EXIT)
             if self.fact is not None and not_sent and not self.cleanup_error:
                 self.fact.result = "not sent"
                 self.fact.reason = (

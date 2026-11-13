@@ -6,6 +6,7 @@ import hashlib
 import json
 import os
 import shlex
+import sys
 import time
 from pathlib import Path
 from typing import Annotated, Any, NoReturn
@@ -15,6 +16,7 @@ import typer
 from .cli_options import (
     CliCommand,
     CliOptions,
+    CommandFailure,
     call_context,
     command_name,
     load_workspace_options,
@@ -23,7 +25,7 @@ from .cli_options import (
     run_duration,
     wait_duration,
 )
-from .local_call import LocalCall
+from .local_call import LocalCall, close_preserving_result
 from .output import Output, display_name, terminal_text
 from .protocol import (
     MAX_RUN_MS,
@@ -33,12 +35,10 @@ from .protocol import (
     Fault,
     Problem,
     Result,
-    TransportFailure,
     completed,
     decode_chunk,
     is_local_transfer,
-    rejected,
-    uncertain,
+    request_failure,
 )
 from .user_files import create, require_new_file
 
@@ -122,25 +122,30 @@ class JobClient:
                 or value.data.get("resourcesActive", False)
             )
 
-        while pending(result):
-            remaining = until - time.monotonic()
-            if remaining < (0.02 if is_local_transfer(identifier) else 0.1):
-                return result
-            try:
-                current = await self.call("job.get", {"job": identifier}, remaining)
-            except Fault as error:
-                return query_failed(result, error.problem)
-            if current.result in ("not sent", "UNKNOWN") and not current.data.get(
-                "job"
-            ):
-                return query_failed(
-                    result,
-                    current.error
-                    or Problem(code="query", message=current.reason or current.result),
-                )
-            result = current
-            if pending(result):
-                await asyncio.sleep(min(0.2, max(0, until - time.monotonic())))
+        try:
+            while pending(result):
+                remaining = until - time.monotonic()
+                if remaining < (0.02 if is_local_transfer(identifier) else 0.1):
+                    return result
+                try:
+                    current = await self.call("job.get", {"job": identifier}, remaining)
+                except Fault as error:
+                    return query_failed(result, error.problem)
+                if current.result in ("not sent", "UNKNOWN") and not current.data.get(
+                    "job"
+                ):
+                    return query_failed(
+                        result,
+                        current.error
+                        or Problem(
+                            code="query", message=current.reason or current.result
+                        ),
+                    )
+                result = current
+                if pending(result):
+                    await asyncio.sleep(min(0.2, max(0, until - time.monotonic())))
+        except (Exception, KeyboardInterrupt, asyncio.CancelledError) as error:
+            result.delivery_failed(error)
         return result
 
     async def output(self, job: str, stream: str, meta: dict[str, Any]) -> bytes:
@@ -206,106 +211,118 @@ def show(
     device: str | None,
     session: str | None,
 ) -> NoReturn:
-    delivery.attach(result)
-    if as_json:
-        if streams:
-            result.data["outputBytes"] = {
-                name: base64.b64encode(body).decode() for name, body in streams.items()
-            }
-        delivery.json(result.wire())
-    else:
-        job = f"; job={result.data['job']}" if result.data.get("job") else ""
-        delivery.heading(result, before_reason=job)
-        delivery.error(result)
-        if result.data.get("stopRequested"):
-            delivery.echo(
-                "Stop requested"
-                if result.data.get("resourcesActive")
-                else "Local work stopped"
-            )
-        if "resourcesActive" in result.data:
-            delivery.echo(
-                f"resourcesActive={str(result.data['resourcesActive']).lower()}"
-            )
-        if result.data.get("helperAlive") is True or result.data.get("cleanup") in (
-            "pending",
-            "unknown",
-        ):
-            facts = [
-                f"{key}={json.dumps(result.data[key])}"
-                for key in ("helperAlive", "cleanup")
-                if key in result.data
-            ]
-            delivery.echo("; ".join(facts))
-        if result.data.get("cleanupError"):
-            delivery.echo(f"cleanupError: {result.data['cleanupError']}")
-        for stream, body in streams.items():
-            if not body:
-                continue
-            try:
-                text = body.decode("utf-8")
-            except UnicodeError:
-                text = None
-            if text is None or "\0" in text:
+    try:
+        delivery.attach(result)
+        if as_json:
+            if streams:
+                result.data["outputBytes"] = {
+                    name: base64.b64encode(body).decode()
+                    for name, body in streams.items()
+                }
+            delivery.json(result.wire())
+        else:
+            job = f"; job={result.data['job']}" if result.data.get("job") else ""
+            delivery.heading(result, before_reason=job)
+            if result.data.get("stopRequested"):
                 delivery.echo(
-                    f"{stream}: {len(body)} binary bytes; "
-                    + output_command(result, stream, device, session)
+                    "Stop requested"
+                    if result.data.get("resourcesActive")
+                    else "Local work stopped"
                 )
-                continue
-            delivery.echo(f"{stream}:")
-            delivery.echo(
-                terminal_text(
-                    text.encode()[:DISPLAY_BYTES].decode("utf-8", errors="ignore")
-                ),
-                nl=False,
-            )
-            if not text.endswith("\n") or len(body) > DISPLAY_BYTES:
-                delivery.echo()
+            if "resourcesActive" in result.data:
                 delivery.echo(
-                    "[display truncated]"
-                    if len(body) > DISPLAY_BYTES
-                    else "[no final newline]"
+                    f"resourcesActive={str(result.data['resourcesActive']).lower()}"
                 )
-                if len(body) > DISPLAY_BYTES:
-                    delivery.echo(output_command(result, stream, device, session))
-        output = result.data.get("output", {})
-        for entry in output.get("streams", []):
-            shown = (
-                streams.get(entry["stream"])
-                or result.data.get("stream") == entry["stream"]
-            )
-            if shown and "size" in entry and "sha256" in entry:
+            if result.data.get("helperAlive") is True or result.data.get("cleanup") in (
+                "pending",
+                "unknown",
+            ):
+                facts = [
+                    f"{key}={json.dumps(result.data[key])}"
+                    for key in ("helperAlive", "cleanup")
+                    if key in result.data
+                ]
+                delivery.echo("; ".join(facts))
+            if result.data.get("cleanupError"):
+                delivery.echo(f"cleanupError: {result.data['cleanupError']}")
+            for stream, body in streams.items():
+                if not body:
+                    continue
+                try:
+                    text = body.decode("utf-8")
+                except UnicodeError:
+                    text = None
+                if text is None or "\0" in text:
+                    delivery.echo(
+                        f"{stream}: {len(body)} binary bytes; "
+                        + output_command(result, stream, device, session)
+                    )
+                    continue
+                delivery.echo(f"{stream}:")
                 delivery.echo(
-                    f"{entry['stream']}: cached size={entry['size']}; "
-                    f"sha256={entry['sha256']}"
+                    terminal_text(
+                        text.encode()[:DISPLAY_BYTES].decode("utf-8", errors="ignore")
+                    ),
+                    nl=False,
                 )
-            if entry.get("truncated"):
-                delivery.echo(f"{entry['stream']}: cached output truncated")
-        if result.data.get("outputError"):
-            delivery.echo(
-                f"Output unavailable: {result.data['outputError']['message']}"
+                if not text.endswith("\n") or len(body) > DISPLAY_BYTES:
+                    delivery.echo()
+                    delivery.echo(
+                        "[display truncated]"
+                        if len(body) > DISPLAY_BYTES
+                        else "[no final newline]"
+                    )
+                    if len(body) > DISPLAY_BYTES:
+                        delivery.echo(output_command(result, stream, device, session))
+            output = result.data.get("output", {})
+            for entry in output.get("streams", []):
+                shown = (
+                    streams.get(entry["stream"])
+                    or result.data.get("stream") == entry["stream"]
+                )
+                if shown and "size" in entry and "sha256" in entry:
+                    delivery.echo(
+                        f"{entry['stream']}: cached size={entry['size']}; "
+                        f"sha256={entry['sha256']}"
+                    )
+                if entry.get("truncated"):
+                    delivery.echo(f"{entry['stream']}: cached output truncated")
+            if result.data.get("outputError"):
+                delivery.echo(
+                    f"Output unavailable: {result.data['outputError']['message']}"
+                )
+            elif output.get("state") in ("expired", "unavailable"):
+                delivery.echo(
+                    f"Output {output['state']}; the command was not repeated."
+                )
+            elif output.get("state") == "pending":
+                delivery.echo(
+                    "Output pending; "
+                    + output_command(result, "stdout", device, session)
+                )
+            if result.data.get("queryError"):
+                delivery.echo(
+                    f"Query unavailable: {result.data['queryError']['message']}"
+                )
+            for error in result.data.get("signalErrors", []):
+                delivery.echo(
+                    f"pid={error['pid']} uid={error['uid']} errno={error['errno']} "
+                    + display_name(error.get("command", ""))
+                )
+            if result.exit == UNCERTAIN_EXIT and result.data.get("signalErrors"):
+                delivery.echo(
+                    "Signal submission failed; those processes "
+                    "may still modify app data."
+                )
+            delivery.unknown(
+                result,
+                "Do not repeat automatically; inspect the current job or device.",
             )
-        elif output.get("state") in ("expired", "unavailable"):
-            delivery.echo(f"Output {output['state']}; the command was not repeated.")
-        elif output.get("state") == "pending":
-            delivery.echo(
-                "Output pending; " + output_command(result, "stdout", device, session)
-            )
-        if result.data.get("queryError"):
-            delivery.echo(f"Query unavailable: {result.data['queryError']['message']}")
-        for error in result.data.get("signalErrors", []):
-            delivery.echo(
-                f"pid={error['pid']} uid={error['uid']} errno={error['errno']} "
-                + display_name(error.get("command", ""))
-            )
-        if result.exit == UNCERTAIN_EXIT and result.data.get("signalErrors"):
-            delivery.echo(
-                "Signal submission failed; those processes may still modify app data."
-            )
-        delivery.unknown(
-            result, "Do not repeat automatically; inspect the current job or device."
-        )
-    delivery.finish(result)
+        delivery.finish(result)
+    except (Exception, KeyboardInterrupt) as error:
+        result.delivery_failed(error)
+        delivery.attach(result)
+        raise CommandFailure(result, as_json) from error
     raise typer.Exit(result.exit_code())
 
 
@@ -358,19 +375,22 @@ def run(
         try:
             try:
                 result = await client.call(method, args)
+            except Fault as error:
+                result = request_failure(command, error)
+            try:
                 if method in ("shell.start", "file.start") and result.data.get("job"):
                     job = result.data["job"]
                     delivery.echo(f"Job: {job}", err=as_json)
                 if result.data.get("job") and wait_ms:
                     result = await client.wait(result, wait_ms)
-            except TransportFailure as error:
-                result = uncertain(command, error)
-            except Fault as error:
-                result = rejected(command, error)
+            except (Exception, KeyboardInterrupt, asyncio.CancelledError) as error:
+                result.delivery_failed(error)
             if args.get("job"):
                 result.data.setdefault("job", args["job"])
             output = result.data.get("output", {})
-            if output.get("state") == "available":
+            if output.get("state") == "available" and not result.data.get(
+                "deliveryError"
+            ):
                 try:
                     metadata = {entry["stream"]: entry for entry in output["streams"]}
                     for name in ("stdout", "stderr"):
@@ -379,9 +399,13 @@ def run(
                         )
                 except (Fault, OSError, KeyError, TypeError, ValueError) as error:
                     result.data["outputError"] = output_problem(error).wire()
+                except (Exception, KeyboardInterrupt, asyncio.CancelledError) as error:
+                    result.delivery_failed(error)
             return result, content
         finally:
-            await client.close()
+            await close_preserving_result(
+                client.close(), lambda: result, sys.exception()
+            )
 
     result, streams = asyncio.run(request())
     result.command = command
@@ -412,26 +436,26 @@ def export_output(ctx: typer.Context, job: str, out: Path, stream: str) -> NoRet
         try:
             try:
                 result = await client.call("job.get", {"job": job})
-            except TransportFailure as error:
-                result = uncertain(command, error)
             except Fault as error:
-                result = rejected(command, error)
+                result = request_failure(command, error)
             if result.result in ("not sent", "UNKNOWN") and not result.data.get("job"):
-                return Result(
+                result = Result(
                     command=command,
                     result=result.result,
                     reason=result.reason,
                     error=result.error,
                     data={"job": job},
                 )
+                return result
             output = result.data.get("output", {})
             if output.get("state") != "available":
-                return Result(
+                result = Result(
                     command=command,
                     result="failed",
                     reason="Output is " + output.get("state", "unavailable"),
                     data={"job": job},
                 )
+                return result
             try:
                 metadata_by_stream = {
                     entry["stream"]: entry for entry in output["streams"]
@@ -442,16 +466,20 @@ def export_output(ctx: typer.Context, job: str, out: Path, stream: str) -> NoRet
                 )
             except (Fault, OSError, KeyError, TypeError, ValueError) as error:
                 problem = output_problem(error)
-                return Result(
+                result = Result(
                     command=command,
                     result="failed",
                     reason=problem.message,
                     error=problem,
                     data={"job": job},
                 )
-            return write_output(job, stream, body, metadata, out)
+                return result
+            result = write_output(job, stream, body, metadata, out)
+            return result
         finally:
-            await client.close()
+            await close_preserving_result(
+                client.close(), lambda: result, sys.exception()
+            )
 
     result = asyncio.run(request())
     result.command = command

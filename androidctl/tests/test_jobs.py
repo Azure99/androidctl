@@ -21,6 +21,7 @@ from androidctl.protocol import (
     Result,
     TransportFailure,
 )
+from ui_test_support import parse_result_line
 
 
 @pytest.mark.parametrize(("job", "budget"), [("jdevice", 50), ("tlocal", 10)])
@@ -613,7 +614,10 @@ def test_shell_pending_cleanup_is_visible_without_changing_execution(capsys):
         job_commands.show(result, {}, False, Output(), device=None, session=None)
     assert stopped.value.exit_code == 0
     output = capsys.readouterr().out
-    assert "shell: done; job=j1" in output
+    receipt = parse_result_line(output)
+    assert receipt["command"] == "shell"
+    assert receipt["result"] == "done"
+    assert receipt["job"] == "j1"
     assert 'helperAlive=true; cleanup="pending"' in output
 
 

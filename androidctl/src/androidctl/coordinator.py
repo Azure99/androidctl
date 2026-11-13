@@ -18,11 +18,10 @@ from .protocol import (
     VERSION,
     Fault,
     Result,
-    TransportFailure,
     completed,
     is_local_transfer,
     rejected,
-    uncertain,
+    request_failure,
 )
 from .state import (
     ActivePairing,
@@ -55,7 +54,7 @@ def local_configuration(message: str) -> Fault:
 
 def connection_cleanup(result: Result, error: Exception) -> None:
     result.data["cleanupError"] = str(error)
-    result.exit = UNCERTAIN_EXIT
+    result.set_exit(UNCERTAIN_EXIT)
 
 
 def status_checks(
@@ -193,16 +192,8 @@ class Device:
             if exchange.connect_ms is not None
             else {}
         )
-        if isinstance(outcome, TransportFailure):
-            return uncertain(command, outcome, timings)
         if isinstance(outcome, Fault):
-            return Result(
-                command=command,
-                result="not sent",
-                reason=str(outcome),
-                error=outcome.problem,
-                data=timings,
-            )
+            return request_failure(command, outcome, timings)
         outcome.data.update(timings)
         return outcome
 
@@ -387,7 +378,7 @@ class Coordinator:
                     "run pair again to confirm the saved credential"
                 )
                 return result
-            result.exit = UNCERTAIN_EXIT
+            result.set_exit(UNCERTAIN_EXIT)
             result.reason = (
                 "Credential activated; final file synchronization or cleanup failed; "
                 "do not register again"
@@ -675,7 +666,7 @@ class Coordinator:
                     "Configuration updated; final file synchronization "
                     "or cleanup failed"
                 )
-                result.exit = UNCERTAIN_EXIT
+                result.set_exit(UNCERTAIN_EXIT)
             except OSError as error:
                 raise local_configuration(str(error)) from error
             if device is not None:
@@ -746,7 +737,7 @@ class Coordinator:
                         "Selection saved; final file synchronization "
                         f"or cleanup failed: {error}"
                     ).problem
-                    result.exit = UNCERTAIN_EXIT
+                    result.set_exit(UNCERTAIN_EXIT)
                 return result
 
             try:

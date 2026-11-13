@@ -1,4 +1,5 @@
 import asyncio
+import hashlib
 import io
 import json
 import sys
@@ -24,6 +25,7 @@ from androidctl.protocol import (
 )
 from androidctl.state import HostState
 from certificate_test_support import certificate
+from connection_test_support import connections
 from pairing_test_support import Gateway, new_device_identity, paired, save_active
 from ui_test_support import BrokenStream, parse_result_line
 
@@ -41,6 +43,159 @@ from ui_test_support import BrokenStream, parse_result_line
 def test_result_line_parser_rejects_duplicate_fields(line):
     with pytest.raises(ValueError, match="Duplicate result field"):
         parse_result_line(line)
+
+
+@pytest.mark.parametrize("boundary", ["ui", "local", "job", "export", "notification"])
+@pytest.mark.parametrize(
+    "close_error",
+    [
+        OSError("Close failed"),
+        Fault("protocol", "Close failed"),
+        RuntimeError("Close failed"),
+    ],
+)
+async def test_local_close_failure_keeps_the_actual_command_result(
+    tmp_path, monkeypatch, boundary, close_error
+):
+    empty = {"size": 0, "sha256": hashlib.sha256(b"").hexdigest()}
+    calls = []
+
+    async def dispatch(method, args):
+        calls.append(method)
+        return completed(
+            method,
+            {
+                "confirmed": True,
+                **(
+                    {
+                        "cleanup": "unconfirmed",
+                        "cleanupError": {
+                            "code": "listener",
+                            "message": "Unregister failed",
+                        },
+                    }
+                    if method == "notifications.list"
+                    else {}
+                ),
+                "job": "j1",
+                "output": {
+                    "state": "available",
+                    "streams": [
+                        {"stream": stream, **empty} for stream in ("stdout", "stderr")
+                    ],
+                },
+            },
+        ).wire()
+
+    original = local_call.LocalCall.close
+
+    async def failed_close(client, **kwargs):
+        await original(client, **kwargs)
+        raise close_error
+
+    destination = tmp_path / "export.bin"
+    arguments = {
+        "ui": ["click", "e15"],
+        "local": ["session", "open", "--display", "main"],
+        "job": ["job", "get", "j1"],
+        "export": ["job", "output", "j1", "--out", str(destination)],
+        "notification": ["notifications", "list"],
+    }[boundary]
+    async with connections(tmp_path, dispatch) as (_, _, connect):
+        monkeypatch.setattr(local_call, "connect_local", connect)
+        monkeypatch.setattr(local_call.LocalCall, "close", failed_close)
+        response = await asyncio.to_thread(
+            CliRunner().invoke,
+            cli.app,
+            ["--json", "--workspace-root", str(tmp_path), *arguments],
+        )
+
+    assert response.exit_code == 3, response.output
+    value = json.loads(response.stdout)
+    assert value["result"] == "done"
+    assert value["data"]["localCloseError"] == "Close failed"
+    assert value["exit"] == 3
+    if boundary == "export":
+        assert destination.read_bytes() == b""
+    else:
+        assert value["data"]["confirmed"] is True
+    if boundary == "notification":
+        assert value["data"]["cleanupError"]["message"] == "Unregister failed"
+    assert calls == [
+        {
+            "ui": "click",
+            "local": "session.open",
+            "job": "job.get",
+            "export": "job.get",
+            "notification": "notifications.list",
+        }[boundary]
+    ]
+
+
+def test_local_close_diagnostic_is_on_the_first_result_line(capsys):
+    result = completed("click", {"localCloseError": "Close failed"})
+    result.exit = 3
+    ui_output.result_line(result, "click", Output())
+    assert capsys.readouterr().out.startswith(
+        "click: done; local connection cleanup unconfirmed; "
+        'inspect with androidctl daemon status; localCloseError="Close failed"'
+    )
+
+
+@pytest.mark.parametrize("exit_code", [0, 1, 3])
+def test_done_reason_is_visible_when_the_result_has_a_nonzero_exit(capsys, exit_code):
+    result = Result(
+        command="click",
+        result="done",
+        reason="Post-action cleanup unavailable",
+        exit=exit_code,
+    )
+    original = result.wire()
+    ui_output.result_line(result, "click", Output())
+    expected = "click: done"
+    if exit_code:
+        expected += "; Post-action cleanup unavailable"
+    assert capsys.readouterr().out == expected + "\n"
+    assert result.wire() == original
+    assert result.exit_code() == exit_code
+
+
+async def test_unexpected_failure_after_dispatch_is_not_replaced_by_close_fault(
+    tmp_path, monkeypatch
+):
+    calls = []
+
+    async def dispatch(method, args):
+        calls.append(method)
+        return completed(method, {"dispatchStarted": True}).wire()
+
+    original_call = local_call.LocalCall.call
+    original_close = local_call.LocalCall.close
+
+    async def failed_call(client, *args, **kwargs):
+        await original_call(client, *args, **kwargs)
+        raise RuntimeError("Failure after the action receipt")
+
+    async def failed_close(client, **kwargs):
+        await original_close(client, **kwargs)
+        raise Fault("protocol", "Close failed")
+
+    async with connections(tmp_path, dispatch) as (_, _, connect):
+        monkeypatch.setattr(local_call, "connect_local", connect)
+        monkeypatch.setattr(local_call.LocalCall, "call", failed_call)
+        monkeypatch.setattr(local_call.LocalCall, "close", failed_close)
+        response = await asyncio.to_thread(
+            CliRunner().invoke, cli.app, ["--json", "click", "e15"]
+        )
+
+    assert isinstance(response.exception, RuntimeError)
+    assert str(response.exception) == "Failure after the action receipt"
+    assert any(
+        "Local connection close failed" in note and "Close failed" in note
+        for note in response.exception.__notes__
+    )
+    assert calls == ["click"]
+    assert "not sent" not in response.output
 
 
 def test_display_names_keep_unicode_without_terminal_or_bidi_controls():
@@ -185,12 +340,17 @@ def test_prior_delivery_error_reaches_json_even_when_stderr_is_broken(
         "click",
         {"dispatchStarted": True, "deliveryError": "stdout: broken output"},
     )
-    ui_client.print_delivery(result, observed=False, command="click", as_json=True)
+    ui_client.print_delivery(
+        ui_client.UiExecution(result, body=None, observed=False),
+        output=Output(),
+        command="click",
+        as_json=True,
+    )
     value = json.loads(capsys.readouterr().out)
     assert value["result"] == "done"
     assert value["data"]["dispatchStarted"] is True
     assert value["data"]["deliveryError"] == "stdout: broken output"
-    assert result.exit_code() == 0
+    assert result.exit_code() == 1
 
 
 def test_session_names_are_escaped_only_in_human_output(capsys):
@@ -254,10 +414,10 @@ def test_device_alias_is_escaped_only_in_text(capsys, command, alias, display):
     assert json.loads(capsys.readouterr().out) == original
 
 
-@pytest.mark.parametrize("closed", [False, True])
-def test_expected_write_errors_keep_known_result(monkeypatch, closed):
-    stream = io.StringIO() if closed else BrokenStream()
-    if closed:
+@pytest.mark.parametrize("kind", ["broken", "closed", "missing"])
+def test_expected_write_errors_keep_known_result(monkeypatch, kind):
+    stream = {"broken": BrokenStream(), "closed": io.StringIO(), "missing": None}[kind]
+    if kind == "closed":
         stream.close()
     monkeypatch.setattr(sys, "stdout", stream)
     result = Result(command="push", result="done", exit=3)
@@ -289,7 +449,7 @@ def test_early_job_output_error_follows_real_wait_to_new_result(monkeypatch, cap
     with pytest.raises(typer.Exit) as stopped:
         job_commands.run(context, "shell.start", {}, wait_ms=1000)
     value = json.loads(capsys.readouterr().out)
-    assert stopped.value.exit_code == 0
+    assert stopped.value.exit_code == 1
     assert value["command"] == "shell"
     assert value["result"] == "done"
     assert "stderr:" in value["data"]["deliveryError"]
@@ -304,6 +464,19 @@ def test_output_does_not_swallow_program_value_error(monkeypatch):
     monkeypatch.setattr(typer, "echo", fail)
     with pytest.raises(ValueError, match="not a closed stream"):
         Output().echo("prepared text")
+
+
+def test_output_failure_keeps_an_earlier_local_delivery_diagnostic(monkeypatch):
+    result = completed("fill", {"fill": {"result": "done"}})
+    result.delivery_failed(RuntimeError("attachment interrupted"))
+    output = Output()
+    monkeypatch.setattr(sys, "stdout", BrokenStream())
+    output.echo("received result")
+    output.finish(result)
+    assert "RuntimeError: attachment interrupted" in result.data["deliveryError"]
+    assert result.data["deliveryError"].count("stdout: broken output") == 1
+    assert result.data["fill"]["result"] == "done"
+    assert result.exit_code() == 1
 
 
 @pytest.mark.parametrize("state", ["done", "UNKNOWN"])
@@ -321,7 +494,7 @@ def test_output_failure_cannot_reclassify_confirmed_action_as_not_sent(
     result = Result(command="click", result=state)
     with pytest.raises(cli.typer.Exit) as caught:
         cli.emit(result)
-    assert caught.value.exit_code == (0 if state == "done" else 3)
+    assert caught.value.exit_code == (1 if state == "done" else 3)
     assert result.result == state
     assert result.data["deliveryError"] == "stdout: stdout unavailable"
     output = capsys.readouterr()
@@ -517,7 +690,9 @@ async def test_connection_cleanup_renderer_uses_the_producer_string(
     monkeypatch.setattr(cli.LocalCall, "request", request)
     response = await asyncio.to_thread(CliRunner().invoke, cli.app, arguments)
     assert response.exit_code == 3, response.output
-    assert response.stdout.startswith(f"{result.command}: done")
+    receipt = parse_result_line(response.stdout)
+    assert receipt["command"] == result.command
+    assert receipt["result"] == "done"
     assert "cleanupError=old connection cleanup failed\n" in response.stdout
     if command == "pair":
         for fact in ("registered", "confirmed", "activated"):

@@ -153,7 +153,7 @@ internal class ShellProtocol(
         execution?.let {
             value.put("reason", shellReason(it, value.getString("result"), cleanup))
         }
-        if (cleanupUnknown) value.put("exit", UNKNOWN_EXIT)
+        if (cleanupUnknown) value.setExit(UNCERTAIN_EXIT)
         data.put("cleanup", cleanup).put("helperAlive", !ended).put("signalErrors", JSONArray(signals.toString()))
         cleanupError?.let { data.put("cleanupError", it) }
         cleanupReport?.let { data.put("cleanupReport", copy(it)) }
@@ -163,7 +163,7 @@ internal class ShellProtocol(
                 (execution?.getInt("signalFailed") ?: 0) > 0 ||
                 (cleanupReport?.getInt("signalFailed") ?: 0) > 0
         if (value.getString("result") == Outcome.FAILED && signalFailed) {
-            value.put("exit", UNKNOWN_EXIT)
+            value.setExit(UNCERTAIN_EXIT)
         }
         data.put(
             "output",
@@ -235,4 +235,3 @@ private const val FRAME_LENGTH_MIDDLE_OFFSET = 6
 private const val FRAME_LENGTH_LOW_OFFSET = 7
 private const val BYTE_MASK = 255
 internal const val HELPER_PAYLOAD_BYTES = 2040
-private const val UNKNOWN_EXIT = 3

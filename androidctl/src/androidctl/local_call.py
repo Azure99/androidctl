@@ -6,6 +6,7 @@ import secrets
 import subprocess
 import sys
 import time
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, cast
@@ -16,12 +17,34 @@ from .private_files import (
     private_directory,
     state_directory,
 )
-from .protocol import CONNECT_SECONDS, VERSION, Fault, Problem, Result, TransportFailure
+from .protocol import (
+    CONNECT_SECONDS,
+    UNCERTAIN_EXIT,
+    VERSION,
+    Fault,
+    Problem,
+    Result,
+    TransportFailure,
+)
 from .transport import Peer
 from .user_files import open_read
 
 DIAGNOSTIC_BYTES = 16384
 DAEMON_START_SECONDS = 10
+
+
+async def close_preserving_result(
+    close: Awaitable[None],
+    current_result: Callable[[], Result],
+    failure: BaseException | None,
+) -> None:
+    try:
+        await close
+    except (Exception, KeyboardInterrupt, asyncio.CancelledError) as error:
+        if failure is not None:
+            failure.add_note(f"Local connection close failed: {error!r}")
+        else:
+            current_result().local_close_failed(error)
 
 
 def descriptor(root: Path) -> dict[str, Any] | None:
@@ -195,6 +218,7 @@ async def confirm_stop(result: Result, deadline: float) -> Result:
     root = state_directory()
     instance = result.data["instance"]
     lock = LifetimeLock(root / "daemon.lock")
+    confirmation = result
     try:
         while True:
             ended = lock.acquire()
@@ -207,31 +231,56 @@ async def confirm_stop(result: Result, deadline: float) -> Result:
                 if record.get("instance") != instance:
                     raise ValueError("No completion record for this daemon instance")
                 if record.get("phase") == "stopped":
-                    return result
+                    break
                 if record.get("phase") != "cleanup":
                     raise ValueError("Daemon cleanup completion is unconfirmed")
                 problem = Problem.model_validate(record["problem"])
-                return Result(
+                confirmation = Result(
                     command=result.command,
                     result="failed",
                     reason=problem.message,
                     error=problem,
+                    data=result.data,
+                    exit=result.exit,
                 )
+                break
             if time.monotonic() >= deadline:
-                return Result(
+                confirmation = Result(
                     command=result.command,
                     result="still running",
                     reason="Stop requested; daemon shutdown has not been confirmed",
+                    data=result.data,
+                    exit=result.exit,
                 )
+                break
             await asyncio.sleep(0.05)
     except (OSError, ValueError, KeyError, Fault) as error:
-        return Result(
+        confirmation = Result(
             command=result.command,
             result="failed",
             reason=f"Stop requested; shutdown confirmation failed: {error}",
+            data=result.data,
+            exit=result.exit,
         )
+    except (Exception, KeyboardInterrupt, asyncio.CancelledError) as error:
+        confirmation = Result(
+            command=result.command,
+            result="UNKNOWN",
+            reason="Stop requested; daemon shutdown has not been confirmed",
+            data=result.data,
+            exit=result.exit,
+        )
+        confirmation.delivery_failed(error)
     finally:
-        lock.close()
+        try:
+            lock.close()
+        except (Exception, KeyboardInterrupt, asyncio.CancelledError) as error:
+            detail = str(error) or type(error).__name__
+            confirmation.data["cleanupError"] = (
+                f"Daemon confirmation lock close failed: {detail}"
+            )
+            confirmation.set_exit(UNCERTAIN_EXIT)
+    return confirmation
 
 
 class LocalCall:

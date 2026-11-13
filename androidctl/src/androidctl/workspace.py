@@ -47,7 +47,7 @@ def save(root: Path, value: dict[str, str]) -> Result:
             f"Configuration saved; final file synchronization or cleanup failed: {path}"
         )
         result.error = Fault("workspace", f"{path}: {error}").problem
-        result.exit = UNCERTAIN_EXIT
+        result.set_exit(UNCERTAIN_EXIT)
     except OSError as error:
         raise Fault("workspace", f"Cannot save {path}: {error}") from error
     return result

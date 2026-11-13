@@ -9,6 +9,9 @@
 AndroidCtl lets your agent operate apps on an Android phone or emulator. The agent
 reads the screen as compact XML, acts on its elements, waits for results and takes
 screenshots; it can also run shell scripts and transfer files.
+Several steps can run sequentially in the same host call; stop the remaining
+commands if any command exits nonzero.
+
 
 Works with Claude Code, Codex, OpenCode and any other agent that can run shell
 commands.

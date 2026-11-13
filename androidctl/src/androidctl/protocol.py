@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import base64
 from importlib.metadata import version
+from traceback import format_exception_only
 from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
@@ -22,6 +23,12 @@ CONNECT_SECONDS = 5.0
 RPC_SECONDS = 10.0
 LOCAL_JOB_PREFIX = "t"
 UNCERTAIN_EXIT = 3
+READ_ONLY_COMMANDS = {
+    "snapshot",
+    "find",
+    "locate",
+    "wait",
+    "screenshot",
 
 
 class WireModel(BaseModel):
@@ -50,16 +57,32 @@ class Result(WireModel):
     error: Problem | None = None
     exit: int | None = None
 
+    def set_exit(self, code: int) -> None:
+        self.exit = code
+
     def exit_code(self) -> int:
-        if self.exit is not None:
-            return self.exit
-        return {
-            "done": 0,
-            "failed": 1,
-            "not sent": 2,
-            "UNKNOWN": UNCERTAIN_EXIT,
-            "still running": 4,
-        }[self.result]
+        code = (
+            self.exit
+            if self.exit is not None
+            else {
+                "done": 0,
+                "failed": 1,
+                "not sent": 2,
+                "UNKNOWN": UNCERTAIN_EXIT,
+                "still running": 4,
+            }[self.result]
+        )
+        return 1 if code == 0 and self.data.get("deliveryError") else code
+
+    def local_close_failed(self, error: BaseException) -> None:
+        self.data["localCloseError"] = str(error) or type(error).__name__
+        self.set_exit(UNCERTAIN_EXIT)
+
+    def delivery_failed(self, error: BaseException) -> None:
+        detail = "".join(format_exception_only(error)).strip()
+        self.data["deliveryError"] = "; ".join(
+            filter(None, (self.data.get("deliveryError"), detail))
+        )
 
 
 class Fault(Exception):
@@ -127,3 +150,16 @@ def uncertain(command: str, fault: Fault, data: dict[str, Any] | None = None) ->
         data=data or {},
         error=fault.problem,
     )
+
+
+def request_failure(
+    command: str, fault: Fault, data: dict[str, Any] | None = None
+) -> Result:
+    result = (
+        uncertain(command, fault)
+        if isinstance(fault, TransportFailure)
+        else rejected(command, fault)
+    )
+    if data is not None:
+        result.data.update(data)
+    return result

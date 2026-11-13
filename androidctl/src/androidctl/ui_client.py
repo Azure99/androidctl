@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
+import sys
 import time
 import zlib
 from dataclasses import dataclass
@@ -14,26 +15,24 @@ import typer
 from . import history, ui_view
 from .cli_options import (
     CliOptions,
+    CommandFailure,
     call_context,
     command_name,
     load_workspace_options,
     options,
 )
-from .local_call import LocalCall
 from .output import Output, display_name
+from .local_call import LocalCall, close_preserving_result
 from .protocol import (
     IMAGE_BYTES,
     TREE_BYTES,
     Fault,
     Result,
-    TransportFailure,
     decode_chunk,
-    rejected,
-    uncertain,
+    request_failure,
 )
 from .user_files import create, require_new_file
 
-READ_ONLY_COMMANDS = {"snapshot", "find", "locate", "wait", "screenshot"}
 FILL_STEPS = (("focus", "focus"), ("fill", "fill"), ("submit", "ime"))
 
 
@@ -86,13 +85,6 @@ class CaptureMetadata(NamedTuple):
     decoded_sha256: str
 
 
-def result_line(
-    result: Result,
-    command: str,
-    output: Output,
-    *,
-    observed: bool = True,
-) -> None:
     compound = command == "fill"
     steps = (
         [
@@ -103,13 +95,6 @@ def result_line(
         if compound
         else []
     )
-    parts = [f"{display_name(result.command, quoted=False)}: {result.result}"]
-    if result.reason and not isinstance(result.data.get("fill"), dict):
-        parts.append(display_name(result.reason, quoted=False))
-    if result.error is not None:
-        parts.append(f"code={result.error.code}")
-        if result.error.stage:
-            parts.append(f"stage={result.error.stage}")
     change = result.data.get("observedChange")
     settle = result.data.get("settle")
     if settle and (not change or settle != change["state"]):
@@ -171,31 +156,15 @@ def result_line(
             gaps.append(f"{name}={completeness[field]}")
     if gaps:
         parts.append("observationWarning=" + compact("; ".join(gaps)))
-    if not observed and result.result in {"not sent", "failed", "UNKNOWN"}:
-        parts.append("Observation: unavailable; run snapshot.")
     for field in ("snapshotPath", "imagePath"):
         if field in result.data:
             parts.append(field + "=" + compact(result.data[field]))
     if "imagePath" in result.data:
         image = result.data["image"]
         parts.append(f"imageSize={image['width']} x {image['height']} px")
-    for field in ("snapshotError", "imageError", "historyError"):
-        if result.data.get(field):
-            parts.append(field + "=" + compact(result.data[field]))
-    if result.result == "UNKNOWN":
-        parts.append(
-            "Read-only reply unavailable; query again. For a new sample, run snapshot."
-            if command in READ_ONLY_COMMANDS
-            else "Do not repeat automatically; first check the effect "
-            "with read-only observations."
-        )
-    output.echo("; ".join(parts) + output.context(result))
     for line in selection_lines(result.data, compound=compound, steps=steps):
         output.echo(line)
 
-
-def compact(value: Any) -> str:
-    return json.dumps(value, ensure_ascii=False, separators=(",", ":"))
 
 
 def value_facts(data: dict[str, Any]) -> list[str]:
@@ -292,6 +261,22 @@ class UiClient:
 
     async def call(self, command: str, args: dict[str, Any]) -> Result:
         return await self.local.call(command, args, deadline=self.deadline)
+
+        except Fault as error:
+            result = request_failure(command, error)
+        if self.local.connect_ms is not None:
+            result.data["localConnectMs"] = self.local.connect_ms
+        result.data["context"] = call_context(self.context, self.local.binding)
+    async def execute(
+        self, command: str, args: dict[str, Any]
+    ) -> tuple[Result, dict[str, Any] | None, bytes | None]:
+        result = await self.request(command, args)
+        try:
+            observation, image_bytes = await self.attachments(result, command, args)
+        except (Exception, KeyboardInterrupt, asyncio.CancelledError) as error:
+            result.delivery_failed(error)
+            return result, None, None
+        return result, observation, image_bytes
 
     async def blob(self, capture: str, kind: str) -> tuple[bytes, dict[str, Any]]:
         data = bytearray()
@@ -451,15 +436,8 @@ def execute(
                 result = await client.call(
                     "snapshot" if command == "find" else command, wire_args
                 )
-            except TransportFailure as error:
-                result = uncertain(actual_command, error)
-            except Fault as error:
-                result = rejected(actual_command, error)
             if requested is not None:
                 result.data["requested"] = requested
-            result.command = actual_command
-            if client.local.connect_ms is not None:
-                result.data["localConnectMs"] = client.local.connect_ms
             capture = result.data.get("capture")
             if capture is not None:
                 started = time.monotonic()
@@ -483,10 +461,10 @@ def execute(
                     "imageError",
                     result.data.get("snapshotError") or "No capture was published",
                 )
-            result.data["context"] = call_context(context, client.local.binding)
-            return result, tree, png
         finally:
-            await client.close()
+            await close_preserving_result(
+                client.close(), lambda: received[0], sys.exception()
+            )
 
     result, tree, png = asyncio.run(request())
     deliver(
@@ -537,6 +515,8 @@ def deliver(
         result.data.update(rendered.facts)
         body = rendered.body
     save_delivery(
+    except (Exception, KeyboardInterrupt) as error:
+        result.delivery_failed(error)
         result,
         tree,
         png,
@@ -706,19 +686,17 @@ def print_delivery(
     as_json: bool,
     body: str | None = None,
 ) -> None:
-    output = Output()
-    if as_json:
-        wire = result.wire()
         if isinstance(wire["data"].get("image"), dict):
             wire["data"]["image"] = {
                 key: value
                 for key, value in wire["data"]["image"].items()
                 if key != "shape"
             }
-        output.json(wire)
+    try:
         output.finish(result)
-        return
-    result_line(result, command, output, observed=observed)
     if body is not None:
         output.echo(body, nl=False)
-    output.finish(result)
+    except (Exception, KeyboardInterrupt) as error:
+        result.delivery_failed(error)
+        output.attach(result)
+        raise CommandFailure(result, as_json) from error

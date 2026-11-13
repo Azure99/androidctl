@@ -3,6 +3,7 @@ import hashlib
 import io
 import json
 import re
+import time
 from pathlib import Path
 
 from androidctl import ui_client
@@ -62,6 +63,43 @@ def parse_result_line(text):
         elif part:
             parsed["notes"].append(part)
     return parsed
+
+
+def deliver_and_print(
+    result,
+    observation,
+    png=None,
+    view=None,
+    deadline=None,
+    *,
+    command,
+    context,
+    invocation=None,
+    paths=None,
+):
+    view = ui_client.View() if view is None else view
+    deadline = time.monotonic() + 3 if deadline is None else deadline
+    invocation = {"command": command, "args": {}} if invocation is None else invocation
+    paths = ui_client.DeliveryPaths() if paths is None else paths
+    execution = ui_client.deliver(
+        result,
+        observation,
+        png,
+        view,
+        deadline,
+        command=command,
+        context=context,
+        invocation=invocation,
+        paths=paths,
+    )
+    ui_client.print_delivery(
+        execution,
+        output=Output(),
+        command=command,
+        as_json=context.as_json,
+        print_body=view.print_body,
+    )
+    return execution
 
 
 def load_wire_contract():
