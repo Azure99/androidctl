@@ -82,6 +82,7 @@ async def test_status_facts_apps_filter_and_forget_with_real_connection(
             "pairingName": "another-host",
             "callerState": "none",
             "idleSeconds": 12,
+            "idleRemainingSeconds": 1800,
             "ui": 1,
             "shell": 0,
             "file": 0,

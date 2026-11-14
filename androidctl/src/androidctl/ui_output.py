@@ -13,6 +13,41 @@ from .protocol import CLIPBOARD_COMMANDS, NOTIFICATION_READS, READ_ONLY_COMMANDS
 
 
 # Fields keep their declared order. Successful receipts omit failure-only facts.
+COMMAND_FIELDS: dict[str, tuple[tuple[str, ...], tuple[str, ...]]] = {
+    "open": (
+        ("taskMovement",),
+        (
+            "launchCode",
+            "launchCodeName",
+            "resolvedType",
+            "grantReadUriPermission",
+            "handler",
+            "handlerError",
+            "candidateCount",
+            "candidates",
+            "candidatesOmitted",
+            "preflight",
+            "landing",
+            "landingError",
+            "permissionPromptError",
+            "launchError",
+            "taskMovement",
+        ),
+    ),
+}
+
+
+def declared_field_facts(result: Result, command: str) -> list[str]:
+    done_fields, other_fields = COMMAND_FIELDS[command]
+    fields = done_fields if result.result == "done" else other_fields
+        else compact
+    )
+    return [
+            else render(result.data[field])
+        )
+        for field in fields
+        if field in result.data
+    ]
 
 
 def result_line(
@@ -26,6 +61,7 @@ def result_line(
     parts = [f"{display_name(result.command, quoted=False)}: {result.result}"]
     reasons, displayed_reason = reason_facts(result, command, steps, output)
     parts.extend(reasons)
+    parts.extend(launch_facts(result, command))
     if (
         and not observed
         and (result.result != "not sent" or command in READ_ONLY_COMMANDS)
@@ -61,6 +97,38 @@ def reason_facts(
 
 
 
+def launch_facts(result: Result, command: str) -> list[str]:
+    if command != "open":
+        return []
+    parts = []
+    if result.result != "done" and "intent" in result.data.get("requested", {}):
+        parts.append("requestedIntent=" + compact(result.data["requested"]["intent"]))
+        if result.data["requested"].get("moveExisting"):
+            parts.append("moveExisting=true")
+    parts.extend(declared_field_facts(result, "open"))
+    if result.result == "done":
+        intent = result.data.get("requested", {}).get("intent", {})
+        component = (result.data.get("handler") or {}).get("component")
+        if (
+            ("url" in intent or "urlSummary" in intent)
+            and "package" not in intent
+            and "packageSummary" not in intent
+            and component
+        ):
+            parts.append("handler=" + compact(component.split("/", 1)[0]))
+        landing = result.data.get("landing", {})
+        if matching := landing.get("matchingTasks"):
+            parts.append("display=" + str(matching[0]["displayId"]))
+            covered = sorted(
+                {
+                    task["activity"]
+                    for task in matching
+                    if task.get("confirmation") == "permissionPrompt"
+                }
+            )
+            if covered:
+                parts.append("coveredBy=" + compact(covered))
+    return parts
 
 
 
@@ -105,6 +173,9 @@ def unknown_facts(result: Result, command: str) -> list[str]:
     parts = []
     if result.result == "UNKNOWN":
         parts.append(
+            "The launch already happened. Do not repeat it; tell the user which "
+            "apps were moved to the virtual display"
+            if result.error is not None and result.error.code == "unexpectedTaskMove"
             else "Read-only reply unavailable; query again. "
             "For a new sample, run snapshot"
             if command in READ_ONLY_COMMANDS

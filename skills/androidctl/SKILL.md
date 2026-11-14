@@ -9,24 +9,31 @@ description: Use when operating or inspecting Android apps through the AndroidCt
 
 ## Start A Task
 
-Use `devices` to find an existing pairing, or pair with the supplied address/code.
-Keep the returned device ID and one named session throughout the task. Global
-options precede the command.
 Keep the returned device UUID and one unique named session throughout the task:
 
 ```sh
 androidctl pair 192.168.1.20:18843 000042 --name phone
-androidctl --device DEVICE -s task session open
+androidctl --device DEVICE -s task session open --display main
 androidctl --device DEVICE -s task snapshot
 ```
 
-Read the result before continuing. Open once: reopening clears refs and images.
-The unnamed `default` session is shared. Respect `busy`/`connectionBusy`; use
-takeover only on explicit user instruction. After device-side release, explicitly
-open again only when continuing is intended.
+Open explicitly before apps, UI, notifications, clipboard, shell or file starts.
+Same-name callers share a lease, including `default`; respect `busy` and
+`connectionBusy`, and take over only on user instruction.
 
+- For a work display, use `session open --display virtual`; main must be ON/unlocked.
+- Input also needs the target ON. Apps share processes, data and accounts with main.
+- Use `open --move-existing` only when the user explicitly asks to move that App.
+- Closing or replacing the work display returns its moved/foreign tasks to main's
+  front before destroying it. Takeover does this for the taken-over session's tasks.
+  Other tasks and unsaved UI can be destroyed.
+- Use `--discard-tasks` only when destroying the remaining tasks is intended.
+- Idle expiry (30m by default), worker exit and device release/revoke/Stop destroy it
+  with its tasks, without returning them.
+- `status` reads idle time without renewal.
 
 ## Read Observations
+See [connection](connection.md) for setup, saved defaults, ADB routes and recovery.
 
 When the next decision needs the observation, receive its body in the same host
 call: use `--print`, or, with global `--json` instead of `--print`, read
@@ -77,6 +84,8 @@ In PowerShell save `$LASTEXITCODE` immediately and propagate it through wrappers
     }
   }
 }
+Use `open --url URL` to open a URL, adding `--package BROWSER` to choose the browser.
+
 ```
 
 Keep the App/window, sampling time, completeness, full values, relevant ancestors
@@ -155,11 +164,6 @@ choosing another option. Interpret `checked` with `checkedModel` and
 Use `scroll REF [DIR]` or selector flags; DIR defaults to `forward`. Match the
 advertised directions, using `down` for `page-down`, for example.
 
-`expand`, `collapse` and `dismiss` request those exposed actions. There is no
-automatic coordinate fallback. For navigation,
-use `apps`, `open`, `back`, `home`, `recents`, `notifications` and `wake`.
-Verify the destination; Recents can toggle and wake does not unlock credentials.
-
 `selected` describes the chosen action. `dispatchStarted` says whether the command
 entered dispatch; each fill step keeps its own `selected` and `sent` facts.
 Missing facts do not mean false.
@@ -222,6 +226,7 @@ Run each command only after reading the preceding result. View the PNG when the
 decision needs it. After fill, check each step and the business result; handle
 non-done results before continuing. After wait, read the ready state and choose
 the current next target. Click it, verify the next business state and close the session.
+## Finish
 
 Example result prefix:
 
@@ -249,8 +254,7 @@ An attempted touch failure remains UNKNOWN even if cancellation succeeds. On
 API 30–33, ask the user when semantics cannot complete the task; do not bypass
 this with shell touch input.
 
-Verify the business result and restore settings changed temporarily to carry out the task.
-Remove only your remote temporary objects, confirm original jobs/helpers ended,
-then `session close` unless the supervising workflow owns closure. Preserve local
-deliverables and recovery records. Report the result, remaining uncertainties and
-links using the reported absolute paths.
+Verify the business result, restore temporary settings and remove task-owned
+remote objects. Receive final observations and confirm jobs/helpers ended,
+then `session close` unless the supervising workflow owns closure.
+Preserve deliverables and report uncertainty and absolute paths.

@@ -17,9 +17,11 @@ internal object RpcMethods {
 
     // UI mutation policy differs from query scheduling: wait still occupies the UI executor.
     val UI_READ_ONLY = setOf("snapshot", "locate", "wait", "screenshot", "apps")
-    val SYSTEM_ACTIONS = setOf("wake", "open", "back", "home", "recents", "notifications", "key")
+    val DEVICE_UI_COMMANDS = setOf("wake")
+    val SYSTEM_ACTIONS = setOf("open", "back", "home", "recents", "notifications", "key")
+    val SESSION_COMMANDS = setOf("session.open", "session.close", "session.takeover")
     val UI_COMMANDS =
-        UI_READ_ONLY + SYSTEM_ACTIONS +
+        UI_READ_ONLY + DEVICE_UI_COMMANDS + SYSTEM_ACTIONS +
             setOf(
                 "click",
                 "fill",
@@ -35,4 +37,6 @@ internal object RpcMethods {
                 "dismiss",
                 "ime",
             )
+                command != "wake" &&
+                command != "apps" &&
 }

@@ -27,7 +27,7 @@ class JobTableTest {
         val sessions = Sessions({ 0L }) { }
         val table = table()
         val job = TestJob("j", owner)
-        sessions.acquire(owner)
+        sessions.openForTest(owner)
         table.start(job) { }
         val renamed = owner.copy(pairingName = "renamed")
         assertEquals("active", sessions.callerStatus(renamed).getString("callerState"))
@@ -62,7 +62,7 @@ class JobTableTest {
     @Test fun workerStopRequiresBothRegisteredJobsAndUnregisteredReservationsToEnd() {
         val sessions = Sessions({ 0L }) { }
         val table = table()
-        val lease = sessions.acquire(owner)
+        val lease = sessions.openForTest(owner)
         val resource = sessions.reserve(lease, ResourceKind.SHELL, changing = true)
         assertEquals("busy", assertThrows(Rejected::class.java) { table.prepareStop { sessions.stop() } }.code)
         val live = TestJob("live", owner)

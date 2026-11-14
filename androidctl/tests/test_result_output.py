@@ -30,6 +30,103 @@ from pairing_test_support import Gateway, new_device_identity, paired, save_acti
 from ui_test_support import BrokenStream, parse_result_line
 
 
+def test_open_reports_multiple_permission_covers_in_one_field(capsys):
+    result = completed(
+        "open",
+        {
+            "landing": {
+                "state": "observed",
+                "matchingTasks": [
+                    {
+                        "displayId": 7,
+                        "activity": activity,
+                        "confirmation": "permissionPrompt",
+                    }
+                    for activity in ("controller/Grant", "controller/OtherGrant")
+                ],
+            }
+        },
+    )
+    before = result.wire()
+    ui_output.result_line(result, "open", Output())
+    receipt = parse_result_line(capsys.readouterr().out)
+    assert receipt["display"] == 7
+    assert receipt["coveredBy"] == ["controller/Grant", "controller/OtherGrant"]
+    assert result.wire() == before
+
+
+@pytest.mark.parametrize(
+    ("args", "state", "show_handler"),
+    [
+        ({"url": "https://example.test"}, "done", True),
+        ({"url": "https://example.test/" + "a" * 300}, "done", True),
+        (
+            {"url": "https://example.test", "intent": {"package": "browser"}},
+            "done",
+            False,
+        ),
+        (
+            {"url": "https://example.test", "intent": {"package": "b" * 300}},
+            "done",
+            False,
+        ),
+        ({"intent": {"action": "android.intent.action.VIEW"}}, "done", False),
+        ({"intent": {"data": "https://example.test"}}, "done", False),
+        ({"url": "https://example.test"}, "UNKNOWN", False),
+    ],
+)
+def test_done_open_reports_only_the_implicit_url_handlers_package(
+    args, state, show_handler, capsys
+):
+    handler = {"component": "browser/.Main", "exported": True}
+    result = Result(
+        command="open",
+        result=state,
+        data={
+            "handler": handler,
+            "requested": ui_client.requested_action("open", args),
+        },
+    )
+    original = result.wire()
+    ui_output.result_line(result, "open", Output())
+    receipt = parse_result_line(capsys.readouterr().out)
+    if show_handler:
+        assert receipt["handler"] == "browser"
+    elif state == "done":
+        assert "handler" not in receipt
+    else:
+        assert receipt["handler"] == handler
+    assert result.wire() == original
+
+
+def test_done_open_with_null_handler_omits_handler_and_preserves_json(capsys):
+    result = completed(
+        "open",
+        {
+            "handler": None,
+            "requested": ui_client.requested_action(
+                "open", {"url": "https://example.test"}
+            ),
+        },
+    )
+    original = result.wire()
+    ui_output.result_line(result, "open", Output())
+    assert "handler" not in parse_result_line(capsys.readouterr().out)
+    assert result.wire() == original
+
+
+def test_non_open_receipts_do_not_render_launch_fields(capsys):
+    result = Result(
+        command="click",
+        result="UNKNOWN",
+        data={"handler": {"component": "browser/.Main"}, "launchCode": 0},
+    )
+    ui_output.result_line(result, "click", Output())
+    receipt = parse_result_line(capsys.readouterr().out)
+    assert "handler" not in receipt
+    assert "launchCode" not in receipt
+
+
 @pytest.mark.parametrize(
     "line",
     [
@@ -224,6 +321,7 @@ def test_fill_without_device_step_results_keeps_compound_unknown_output(capsys):
         "Do not repeat automatically; first check the effect "
         "with read-only observations.\n"
     )
+        ("open", "unexpectedTaskMove", "apps were moved to the virtual display"),
     assert result.wire() == original
 
 
@@ -359,7 +457,7 @@ def test_session_names_are_escaped_only_in_human_output(capsys):
         cli.emit(Result(command="session open", result="done", data=facts))
     assert result.value.exit_code == 0
     assert 'name="task\\u202e"' in capsys.readouterr().out
-    session = {**facts, "ui": 0, "shell": 0, "file": 0}
+    session = {**facts, "ui": 0, "shell": 0, "file": 0, "idleRemainingSeconds": 1800}
     value = Result(
         command="status",
         result="done",
@@ -728,6 +826,7 @@ def test_status_renders_failure_checks_or_successful_state(capsys, done):
                 "name": "held-task",
                 "pairingName": "another-host",
                 "idleSeconds": 12,
+                "idleRemainingSeconds": 1788,
                 "callerState": "none",
                 "ui": 0,
                 "shell": 0,
@@ -738,7 +837,7 @@ def test_status_renders_failure_checks_or_successful_state(capsys, done):
                 "androidApi": 36,
                 "coordinates": {"apiSupported": True, "image": "not checked"},
             },
-            diagnostics={"uiCleanup": None},
+            diagnostics={"uiCleanup": None, "maintenance": {}},
             gateway={"state": "listening"},
         )
     else:
@@ -757,13 +856,61 @@ def test_status_renders_failure_checks_or_successful_state(capsys, done):
     assert receipt["deviceSource"] == "config"
     assert ("device=phone connected worker=ready\n" in output) is done
     if done:
-        assert 'session="held-task" pairing="another-host" idle=12s\n' in output
+        assert (
+            'session="held-task" pairing="another-host" idle=12s idleRemaining=1788s\n'
+            in output
+        )
         assert "callerSession=none\n" in output
-        assert "workerId=worker-1\n" in output
-        assert 'gateway={"state": "listening"}\n' in output
+        assert "workerId=" not in output
+        assert "gateway=" not in output
+        assert "maintenance=" not in output
         assert "ui=0 shell=0 file=0\n" in output
         assert "helper pids=42\njobs=j1\nandroidApi=36\n" in output
-        assert 'coordinates={"apiSupported": true, "image": "not checked"}\n' in output
+        assert "coordinates=" not in output
+
+
+def test_status_keeps_expiry_and_nonempty_cleanup_diagnostics(capsys):
+    result = completed(
+        "status",
+        {
+            "device": "phone",
+            "worker": "ready",
+            "session": {"ui": 0, "shell": 0, "file": 0, "callerState": "expired"},
+            "capabilities": {"androidApi": 36},
+            "diagnostics": {
+                "uiCleanup": "Unregister failed",
+                "maintenance": {"sessionExpiry": "Timer failed"},
+            },
+        },
+    )
+    before = result.wire()
+    cli.render_status(result, Output())
+    text = capsys.readouterr().out
+    for fact in (
+        "callerSession=expired",
+        "androidApi=36",
+        "uiCleanup=Unregister failed",
+        'maintenance={"sessionExpiry": "Timer failed"}',
+    ):
+        assert fact in text
+    assert result.wire() == before
+
+
+@pytest.mark.parametrize("command", ["session open", "session takeover"])
+@pytest.mark.parametrize("previous", [None, "prior session"])
+def test_session_change_identifies_the_previous_session(capsys, command, previous):
+    result = completed(
+        command,
+        {"target": {"kind": "main", "displayId": 0}, "previousSession": previous},
+    )
+    before = result.wire()
+    cli.render_summary(result, Output())
+    receipt = parse_result_line(capsys.readouterr().out)
+    if previous is None:
+        assert "previousSession" not in receipt
+    else:
+        assert receipt["previousSession"] == previous
+    assert result.wire() == before
 
 
 @pytest.mark.parametrize("boundary", ["fields", "forget", "status", "summary", "job"])
@@ -1063,6 +1210,7 @@ def test_ui_change_text_uses_the_observed_state_without_copying_metadata(capsys,
         assert text == "click: done; changed\n"
     elif state == "unchanged":
         assert text == "click: done; semantic observation unchanged\n"
+        ("open", {}, {}),
     else:
         assert text == (
             "click: done; settle=unsettled; change=unknown; "

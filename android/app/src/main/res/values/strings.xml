@@ -26,6 +26,7 @@
     <string name="current_session">Current session</string>
     <string name="session_idle">Idle %1$ds</string>
     <string name="session_resources">UI: %1$d / Shell: %2$d / File: %3$d</string>
+    <string name="session_target">Target: %1$s / display %2$d</string>
     <string name="release_session">Release current session</string>
     <string name="no_session">No current session</string>
     <string name="session_unavailable">Session status unavailable</string>

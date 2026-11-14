@@ -9,7 +9,7 @@ import java.util.concurrent.TimeUnit
 import java.util.concurrent.TimeoutException
 
 internal class FileJob(
-    private val resource: Resource,
+    private val resource: LeaseResource,
     private val sessions: Sessions,
     private val executor: ExecutorService,
     private val file: TransferHandle,

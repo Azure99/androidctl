@@ -13,6 +13,7 @@ from typing import Any, NamedTuple, NoReturn
 import typer
 
 from . import history, ui_view
+    activity_intents,
 from .cli_options import (
     CliOptions,
     CommandFailure,
@@ -48,6 +49,9 @@ def requested_action(command: str, args: dict[str, Any]) -> dict[str, Any]:
     }
     if command == "key":
         requested["key"] = args["key"]
+    if command == "open":
+        requested["intent"] = activity_intents.request_facts(args)
+        requested["moveExisting"] = args.get("moveExisting", False)
     if command == "fill" and args.get("submit"):
         requested["submit"] = True
     return requested
@@ -405,6 +409,8 @@ def execute(
     context = load_workspace_options(options(ctx))
     if view.print_body and context.as_json:
         raise Fault("arguments", "--print and --json cannot be used together")
+    if command == "open":
+        activity_intents.validate(args)
     paths = delivery_paths(view)
     wire_args = dict(args)
     if paths.image is not None:
@@ -416,6 +422,8 @@ def execute(
         "command": command,
         "args": {key: value for key, value in wire_args.items() if key != "value"},
     }
+    if command == "open" and "intent" in args:
+        invocation["args"]["intent"] = activity_intents.request_facts(args)
     if view.query is not None:
         invocation["args"]["query"] = view.query
     if view.all_nodes:

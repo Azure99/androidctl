@@ -33,6 +33,47 @@ from ui_test_support import (
 )
 
 
+def construct(argv, context):
+    group = get_command(cli.app)
+    parent = typer.Context(group, obj=context)
+    command = group.get_command(parent, argv[0])
+    with command.make_context(argv[0], argv[1:], parent=parent) as leaf:
+        return leaf.invoke(command.callback, **leaf.params)
+
+
+@pytest.mark.parametrize(
+    "argv",
+    [
+        *[[name] for name in ("back", "home", "recents", "notifications", "wake")],
+        ["open", "--url", "https://example.test/a"],
+    ],
+)
+def test_real_ui_callbacks_construct_requests_without_execution(
+    argv, tmp_path, monkeypatch
+):
+    async def no_rpc(*args):
+        pytest.fail("Constructing a UI invocation reached RPC")
+
+    monkeypatch.setattr(ui_client.UiClient, "call", no_rpc)
+    request = construct(argv, CliOptions(None, "task", False, workspace_root=tmp_path))
+    assert isinstance(request, UiInvocation)
+    assert request.command == argv[0]
+    assert not list(tmp_path.iterdir())
+
+
+@pytest.mark.parametrize(
+    "argv",
+    [
+        ["open"],
+    ],
+)
+def test_construction_keeps_existing_command_rules(argv, tmp_path):
+    with pytest.raises(Fault) as rejected:
+        construct(argv, CliOptions(None, "task", False, workspace_root=tmp_path))
+    assert rejected.value.problem.code == "arguments"
+    assert not list(tmp_path.iterdir())
+
+
 @pytest.mark.parametrize("rejected_call", [False, True])
 async def test_execution_returns_actual_delivery_without_output_and_closes_connection(
     tmp_path, monkeypatch, capsys, rejected_call

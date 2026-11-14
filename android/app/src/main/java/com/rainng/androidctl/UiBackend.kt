@@ -6,8 +6,10 @@ import android.app.UiAutomation
 import android.content.Context
 import android.os.Build
 import android.os.HandlerThread
+import android.os.Process
 import android.os.SystemClock
 import android.view.KeyEvent
+import android.view.Display
 import android.view.accessibility.AccessibilityWindowInfo
 import org.json.JSONObject
 import java.util.concurrent.Executors
@@ -18,23 +20,34 @@ internal class UiBackend(
     private val context: Context,
     private val sessions: Sessions,
     private val workerId: String,
+    private val expiryTasks: (Context) -> List<LiveTaskFact> = { liveActivityTasks(it) {} },
 ) {
     private val executor = Executors.newSingleThreadExecutor { Thread(it, "androidctl-ui") }
-    private var callbackThread: HandlerThread? = null
     private var automation: UiAutomation? = null
-    private var platformConnection: Any? = null
+    private var connectionCleanup: AutomationCleanup? = null
     private var platform: AccessibilityConnection? = null
     private var generation = 0
     val snapshots = UiSnapshot()
     val delivery = UiDelivery(sessions, workerId)
+    val shellContext by lazy { context.createPackageContext("com.android.shell", 0) }
+    val packages get() = shellContext.packageManager
 
     private val visuals = VisualInput(this, randomStart())
     val postAction = UiPostAction(this)
     private val actions = UiActions(this)
-    private val system = SystemActions(context, this)
+    val targets = TargetManagement(this, sessions, executor)
 
-    @Volatile private var closeError: String? = null
-    val cleanupFailure: String? get() = closeError
+    private val pendingCleanup = mutableListOf<PendingUiCleanup>()
+    val cleanupFailure: String? get() = cleanupStatus().failure
+
+    fun cleanupStatus(): UiCleanupStatus =
+        synchronized(pendingCleanup) {
+            val pending = pendingCleanup.filterNot { it.complete }
+            UiCleanupStatus(
+                complete = pending.isEmpty(),
+                failure = pending.mapNotNull { it.failure }.joinToString("; ").takeIf { it.isNotEmpty() },
+            )
+        }
 
     fun submitEnter(
         run: UiRun,
@@ -44,12 +57,34 @@ internal class UiBackend(
     ): JSONObject = system.key(run, KeyEvent.KEYCODE_ENTER, data, pending, started).put("command", "submit")
 
     fun deviceFacts(): JSONObject = deviceFacts(context)
+    fun targetFacts(run: UiRun): JSONObject = deviceFacts(context, run.lease.target.displayId)
+
+    fun targetInputReady(
+        run: UiRun,
+        allowSimpleLockSwipe: Boolean = false,
+    ) {
+        val main = deviceFacts()
+        if (run.lease.target.kind == DisplayKind.VIRTUAL) {
+            mainReadyForWorkDisplay(main)
+            if (targetFacts(run).optInt("displayState", -1) != android.view.Display.STATE_ON) {
+                throw Rejected("inputUnavailable", "Work display must be ON before target input")
+            }
+        } else {
+            val simpleLock =
+                allowSimpleLockSwipe &&
+                    main.optBoolean("keyguardShowing") &&
+                    !main.optBoolean("keyguardSecure", true) &&
+                    !main.optBoolean("deviceLocked", true)
+            inputReady(if (simpleLock) copy(main).put("keyguardShowing", false) else main)
+        }
+        current(run)
+    }
 
     fun capabilities(owner: SessionOwner?): JSONObject =
         synchronized(sessions) {
             json(
                 "androidApi" to Build.VERSION.SDK_INT,
-                "coordinates" to visuals.status(sessions.ownsIdleUi(owner)),
+                "coordinates" to visuals.status(sessions.ownsIdleUi(owner) && cleanupFailure == null),
             )
         }
 
@@ -60,16 +95,40 @@ internal class UiBackend(
         deadline: Long,
     ): JSONObject {
         val budget = UiBudget(deadline)
-        val run = UiRun(command, sessions.acquire(owner), args, budget)
-        closeError?.let { throw Rejected("uiCleanup", "UI cleanup failed: $it; restart the worker") }
-        val resource = sessions.reserve(run.lease, ResourceKind.UI, changing = command !in RpcMethods.UI_READ_ONLY)
+        val (lease, resource) = sessions.acquireUi(owner, command !in RpcMethods.UI_READ_ONLY)
+        val run = UiRun(command, lease, args, budget)
         executor.execute {
             try {
                 current(run)
                 run.budget.reserveDelivery(snapshots.deliveryTree()?.size)
+                sessions.requireCleanUi()
                 perform(run)
             } catch (error: Exception) {
                 finish(run, run.failure(error))
+                cleanupFailure?.let(run::recordCleanup)
+    fun wake(
+        owner: SessionOwner,
+        args: JSONObject,
+        deadline: Long,
+    ): JSONObject {
+        if (args.keys().asSequence().any { it != "timeoutMs" }) throw Rejected("arguments", "Wake accepts only the request timeout")
+        val run = UiRun("wake", null, args, UiBudget(deadline))
+        val resource = sessions.acquireDeviceUi(owner)
+        val check = {
+            sessions.requireAuthorized(owner)
+            run.checkActive()
+            sessions.requireCleanUi()
+        }
+        executor.execute {
+            try {
+                run.select("wake")
+                val result = DeviceWake(run, ::deviceFacts, ::prepareWakeInput, check).perform()
+                if (run.mayHaveDispatched(result)) visuals.invalidateInput()
+                run.remember(result)
+            } catch (error: Exception) {
+                val result = run.failure(error)
+                if (run.mayHaveDispatched(result)) visuals.invalidateInput()
+                run.remember(result)
             } finally {
                 sessions.finished(resource)
                 run.finished.countDown()
@@ -77,6 +136,17 @@ internal class UiBackend(
         }
         val completed = run.finished.await(run.budget.responseRemaining(), TimeUnit.MILLISECONDS)
         return run.response(expired = !completed)
+    }
+
+    private fun prepareWakeInput(): (KeyFrame) -> (() -> InputReceipt) {
+        val sender = appInput.sender(Process.INVALID_UID)
+        // Resolve display metadata before any input; each event is prepared before its dispatch gate.
+        HiddenApi.displayId
+        return { frame ->
+            val event = prepareKey(frame, Display.DEFAULT_DISPLAY)
+            val send = { sender.send(event, frame.mode) }
+            send
+        }
     }
 
         if (command == "snapshot" && args.optBoolean("cached") && args.optBoolean("screenshot")) {
@@ -112,11 +182,11 @@ internal class UiBackend(
                     } else {
                         system.perform(run)
                     }
-                in RpcMethods.SYSTEM_ACTIONS -> system.perform(run)
                 else -> actions.act(run)
             }
         finish(run, result)
     }
+            in RpcMethods.SYSTEM_ACTIONS -> system.perform(run)
 
     private fun finish(
         run: UiRun,
@@ -278,7 +348,6 @@ internal class UiBackend(
                 try {
                     collected
                         .collect()
-                        .put("display", deviceFacts())
                         .put("connection", generation)
                     val assembled = snapshots.assemble(collected)
                     sessions.withCurrentLease(run.lease) {
@@ -296,6 +365,7 @@ internal class UiBackend(
             if (replacement.changed) visuals.invalidate()
             run.budget.reserveDelivery(snapshots.deliveryTree()?.size)
             return replacement.tree
+                .put("display", targetFacts(run))
         } catch (error: Exception) {
             run.snapshotError = message(error)
             visuals.invalidate()
@@ -344,22 +414,13 @@ internal class UiBackend(
     private fun connect(run: UiRun) {
         current(run)
         if (platform != null) return
+        sessions.requireCleanUi()
         run.measure("uiConnectMs") { connectPlatform(run) }
     }
 
     private fun connectPlatform(run: UiRun) {
+        val ui = registerAutomation(run.budget)
         try {
-            val thread = HandlerThread("androidctl-ui-callbacks").apply { start() }
-            callbackThread = thread
-            val connection = HiddenApi.newAutomationConnection.newInstance()
-            platformConnection = connection
-            val ui = HiddenApi.newAutomation.newInstance(thread.looper, connection)
-            automation = ui
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                HiddenApi.connectWithTimeout.invoke(ui, UiAutomation.FLAG_DONT_SUPPRESS_ACCESSIBILITY_SERVICES, run.budget.remaining())
-            } else {
-                HiddenApi.connect.invoke(ui, UiAutomation.FLAG_DONT_SUPPRESS_ACCESSIBILITY_SERVICES)
-            }
             current(run)
             ui.serviceInfo =
                 ui.serviceInfo.apply {
@@ -368,68 +429,168 @@ internal class UiBackend(
                         AccessibilityServiceInfo.FLAG_REPORT_VIEW_IDS or
                         AccessibilityServiceInfo.FLAG_INCLUDE_NOT_IMPORTANT_VIEWS
                 }
-            platform = AccessibilityConnection(ui, context)
+            platform = AccessibilityConnection(ui, context, generation + 1, run.lease.target.displayId)
             generation++
         } catch (error: Exception) {
-            try {
-                disconnect()
-            } catch (cleanup: Exception) {
-                closeError = message(cleanup)
-                sessions.closing(run.lease)
-            }
+            discardConnection(run.budget.deadline)
             throw error
         }
     }
 
+    private fun registerAutomation(budget: UiBudget): UiAutomation {
+        val deadline = budget.deadline
+        val thread = HandlerThread("androidctl-ui-callbacks").apply { start() }
+        var ui: UiAutomation? = null
+        var remote: HandlerThread? = null
+        var capturedRemote = false
+
+        fun captureRemote() {
+            if (!capturedRemote) {
+                remote = ui?.let { HiddenApi.remoteCallbackThread.get(it) as? HandlerThread }
+                capturedRemote = true
+            }
+        }
+        val cleanup =
+            AutomationCleanup(
+                disconnect = {
+                    captureRemote()
+                    HiddenApi.disconnect.invoke(requireNotNull(ui))
+                },
+                stopCallbacks = { until ->
+                    captureRemote()
+                    stopCallbacks(listOfNotNull(remote, thread), until)
+                },
+            )
+        connectionCleanup = cleanup
+        try {
+            val connection = HiddenApi.newAutomationConnection.newInstance()
+            val connected = HiddenApi.newAutomation.newInstance(thread.looper, connection)
+            ui = connected
+            automation = connected
+            val remaining = budget.remaining()
+            if (remaining <= 0L) throw Rejected("timeout", "Request budget exhausted before UiAutomation registration")
+            cleanup.register {
+                HiddenApi.connectWithTimeout.invoke(connected, UiAutomation.FLAG_DONT_SUPPRESS_ACCESSIBILITY_SERVICES, remaining)
+            }
+            return connected
+        } catch (error: Exception) {
+            discardConnection(deadline)
+            throw error
+        }
+    }
+
+    private fun stopCallbacks(
+        threads: List<HandlerThread>,
+        deadline: Long,
+    ) {
+        threads.filter { it.isAlive }.forEach { it.quitSafely() }
+        threads.forEach { thread ->
+            val remaining = deadline - SystemClock.elapsedRealtime()
+            if (remaining > 0L && thread.isAlive) thread.join(remaining)
+        }
+        val active = threads.filter { it.isAlive }
+        if (active.isNotEmpty()) {
+            throw Rejected("uiCleanup", "${active.joinToString { it.name }} did not stop; callbacks remain owned")
+        }
+    }
+
+    private fun discardConnection(deadline: Long) {
+        platform?.signals?.close()
+        val pending = PendingUiCleanup(connection = connectionCleanup)
+        platform = null
+        automation = null
+        connectionCleanup = null
+        synchronized(pendingCleanup) { pendingCleanup.add(pending) }
+        clean(pending, deadline)
+    }
+
     fun clear(lease: Lease) {
         delivery.clear()
-        val closing = sessions.closing(lease)
+        val pending = PendingUiCleanup(detachActive = true, stream = lease.target.stream)
+        synchronized(pendingCleanup) { pendingCleanup.add(pending) }
         executor.execute {
             try {
-                snapshots.close()
-                visuals.invalidate()
-                disconnect()
-                sessions.finished(closing)
+                lease.expiry?.recordTasks(lease) { expiryTasks(shellContext) }
+                clean(pending, SystemClock.elapsedRealtime() + CLEANUP_MS)
+            }
+        }
+    }
+
+    fun discardTarget(
+        stream: WorkDisplay,
+        deadline: Long,
+    ) {
+        val pending = PendingUiCleanup(stream = stream)
+        synchronized(pendingCleanup) { pendingCleanup.add(pending) }
+        clean(pending, deadline)
+    }
+
+    // Capture the existing owners before close invalidates its current lease. Each owner gets
+    // one attempt for this command; the newly invalidated lease already has its initial attempt queued.
+    fun cleanupRetry(): (Long) -> Unit {
+        val existing = synchronized(pendingCleanup) { pendingCleanup.toList() }
+        return { deadline ->
+            existing.forEach { clean(it, deadline) }
+        }
+    }
+
+    private fun clean(
+        pending: PendingUiCleanup,
+        deadline: Long,
+    ) {
+        var failure: Exception? = null
+
+        fun attempt(action: () -> Unit) {
+            try {
+                action()
             } catch (error: Exception) {
-                closeError = message(error)
+                if (failure == null) failure = error else failure.addSuppressed(error)
             }
         }
-    }
-
-    private fun disconnect() {
-        val ui = automation
-        val internal =
-            ui?.let {
-                HiddenApi.remoteCallbackThread.get(it) as? HandlerThread
+        if (pending.detachActive) {
+            pending.connection = connectionCleanup
+            platform?.signals?.close()
+            platform = null
+            automation = null
+            connectionCleanup = null
+            pending.detachActive = false
+            pending.localPending = true
+        }
+        if (pending.localPending) {
+            attempt {
+                snapshots.close(null)
+                visuals.clear()
+                pending.localPending = false
             }
-        try {
-            if (ui != null) unregister(ui)
-        } finally {
-            internal?.quitSafely()
-            internal?.join()
-            callbackThread?.quitSafely()
-            callbackThread?.join()
         }
-        automation = null
-        platform = null
-        platformConnection = null
-        callbackThread = null
+        pending.connection?.close(deadline)
+        attempt {
+            pending.stream?.close(deadline)
+            pending.stream = null
+        }
+        pending.error = failure?.let { (listOf(it) + it.suppressed.toList()).joinToString("; ", transform = ::message) }
+        synchronized(pendingCleanup) { pendingCleanup.removeAll { it.complete } }
     }
 
-    private fun unregister(ui: UiAutomation) {
-        try {
-            HiddenApi.disconnect.invoke(ui)
-            return
-        } catch (error: Exception) {
-            if (platform != null || rootCause(error) !is IllegalStateException) throw error
-        }
-        // Failed connect may register a service before UiAutomation acquired its connection id.
-        val connection = platformConnection ?: return
-        try {
-            HiddenApi.disconnectConnection.invoke(connection)
-        } catch (cleanup: Exception) {
-            val cause = rootCause(cleanup)
-            if (cause !is IllegalStateException || cause.message != "Already disconnected.") throw cleanup
-        }
+    private class PendingUiCleanup(
+        @Volatile var detachActive: Boolean = false,
+        @Volatile var stream: WorkDisplay? = null,
+        @Volatile var connection: AutomationCleanup? = null,
+    ) {
+        @Volatile var localPending = false
+
+        @Volatile var error: String? = null
+
+        val complete: Boolean get() = !detachActive && !localPending && stream == null && connection?.complete != false
+        val failure: String?
+            get() =
+                listOfNotNull(
+                    connection?.failure,
+                    error,
+                ).joinToString("; ").takeIf { it.isNotEmpty() }
+    }
+
+    private companion object {
+        const val CLEANUP_MS = 2000L
     }
 }

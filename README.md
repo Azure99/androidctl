@@ -109,13 +109,12 @@ parallel and agents sharing a phone take turns.
 ## What Your Agent Runs
 
 ```sh
-androidctl session open
-androidctl snapshot
-androidctl fill e583271406 "Groceries" --submit
-androidctl click e583271419
-androidctl wait --contains "Saved"
-androidctl screenshot
-androidctl session close
+androidctl --device DEVICE -s task session open --display main
+androidctl --device DEVICE -s task snapshot
+androidctl --device DEVICE -s task find "Destination"
+androidctl --device DEVICE -s task click REF
+androidctl --device DEVICE -s task wait --role text --name "Expected page heading"
+androidctl --device DEVICE -s task session close
 ```
 
 Replace example refs with those returned for the current targets. Their digits

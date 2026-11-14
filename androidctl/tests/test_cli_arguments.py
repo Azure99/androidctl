@@ -70,7 +70,7 @@ def test_typer_errors_keep_the_leaf_and_offer_its_working_help_command(
         ["shell", "--run", "600001ms", "--", "true"],
         ["job", "get", "j1", "--wait", "60001ms"],
         *(
-            ["session", "open", "--idle", value]
+            ["session", "open", "--display", "main", "--idle", value]
             for value in ["0", "999ms", "1500ms", "86401s"]
         ),
     ],
@@ -95,12 +95,16 @@ def test_duration_arguments_keep_leaf_command_without_connection(
 
 
 @pytest.mark.parametrize(
-    ("value", "seconds"), [(None, 600), ("1s", 1), ("1000ms", 1), ("24h", 86400)]
     ("args", "option", "example"),
     [
         (["snapshot", "--timeout", "30"], "--timeout", "1s"),
         (["swipe", "1", "2", "3", "4", "--duration", "30"], "--duration", "1s"),
         (
+            ["session", "open", "--display", "main", "--idle", "1500ms"],
+            "--idle",
+            "30m",
+        ),
+    ],
 )
 def test_duration_errors_in_a_real_process_offer_a_legal_replacement(
     args, option, example
@@ -134,6 +138,10 @@ def test_duration_errors_in_a_real_process_offer_a_legal_replacement(
         obj=CliOptions(device=None, session="task", as_json=False),
     ):
         pass
+
+
+@pytest.mark.parametrize(
+    ("value", "seconds"), [(None, 1800), ("1s", 1), ("1000ms", 1), ("24h", 86400)]
 )
 def test_idle_duration_converts_once(monkeypatch, value, seconds):
     calls = []
@@ -141,10 +149,11 @@ def test_idle_duration_converts_once(monkeypatch, value, seconds):
         cli, "device_call", lambda ctx, method, args: calls.append(args)
     )
     result = CliRunner().invoke(
-        cli.app, ["session", "open", *(["--idle", value] if value else [])]
+        cli.app,
+        ["session", "open", "--display", "main", *(["--idle", value] if value else [])],
     )
     assert result.exit_code == 0, result.output
-    assert calls == [{"idleSeconds": seconds}]
+    assert calls == [{"displayKind": "main", "replace": False, "idleSeconds": seconds}]
 
 
 @pytest.mark.parametrize(
@@ -154,7 +163,7 @@ def test_idle_duration_converts_once(monkeypatch, value, seconds):
         (["screenshot"], ["15s"], ["--timeout"]),
         (["click"], ["5s", "1500ms"], ["--settle"]),
         (["swipe"], ["400ms"], ["--duration"]),
-        (["session", "open"], ["10m"], ["--idle"]),
+        (["session", "open", "--display", "main"], ["30m"], ["--idle"]),
         (["push"], ["10m", "10s"], ["--run", "--wait"]),
         (["shell"], ["10s", "10m"], ["--run", "--wait"]),
     ],
@@ -588,6 +597,25 @@ def test_help_keeps_complete_selector_choices(command, values):
         )
 
 
+@pytest.mark.parametrize(
+    ("group", "commands"),
+    [
+        ("session", ("open", "close", "takeover")),
+    ],
+)
+def test_bare_groups_offer_their_commands_in_one_line(
+    monkeypatch, capsys, group, commands
+):
+    run_main(monkeypatch, [group])
+    output = capsys.readouterr().out
+    assert len(output.splitlines()) == 1
+    assert "Missing command; choose" in output
+    assert "Usage:" not in output
+    for command in commands:
+        assert re.search(rf"\b{command}\b", output), output
+    help_result = CliRunner().invoke(cli.app, [group, "--help"])
+    assert help_result.exit_code == 0, help_result.output
+    assert "Commands" in help_result.output
 
 
 @pytest.mark.parametrize(
@@ -616,13 +644,29 @@ def test_session_subcommand_selects_one_operation(monkeypatch, command):
 
     monkeypatch.setattr(cli.LocalCall, "call", call)
     result = CliRunner().invoke(
-        cli.app, ["--json", "--device", "phone", "-s", "task", "session", command]
+        cli.app,
+        [
+            "--json",
+            "--device",
+            "phone",
+            "-s",
+            "task",
+            "session",
+            command,
+            *(["--display", "main"] if command != "close" else []),
+        ],
     )
     assert result.exit_code == 0, result.output
     assert calls == [
         (
             "session." + command,
-            {"idleSeconds": 600} if command == "open" else {},
+            (
+                {"displayKind": "main", "replace": False, "idleSeconds": 1800}
+                if command == "open"
+                else {"displayKind": "main"}
+                if command == "takeover"
+                else {}
+            ),
         )
     ]
     assert json.loads(result.output)["command"] == "session " + command
@@ -771,6 +815,7 @@ def test_pair_syntax_is_checked_before_daemon_and_preserves_leading_zeros(
 @pytest.mark.parametrize(
     ("arguments", "option"),
     [
+        (["open", "--extra", "string:name=value"], "--extra"),
         (["--install-completion", "bash"], "--install-completion"),
         (["--show-completion", "bash"], "--show-completion"),
     ],

@@ -5,6 +5,7 @@ from typing import Annotated, Any
 
 import typer
 
+from . import activity_intents, input_keys
 from .cli_options import (
     CliCommand,
     parse_duration,
@@ -506,34 +507,112 @@ def register(app: typer.Typer) -> None:
         add_global(command, f"Request {command} once; app results are not verified.")
     add_global(
         "notifications", "Request notification expansion; panel state is not verified."
+    @app.command(
+        "wake",
+        cls=UiCommand,
+        help="Wake the device without opening a session. "
+        "Also available during a virtual session. "
+        "Does not unlock or keep the screen on.",
     )
-    add_global("wake", "Wake the screen; credential locks still require the user.")
+    def wake(timeout: Timeout = DEFAULT_TIMEOUT_MS) -> UiInvocation:
+        return UiInvocation("wake", {"timeoutMs": timeout}, View())
 
-    @app.command("open", cls=CliCommand, help="Launch a package or an explicit URL.")
+    @app.command(
+        "open", cls=UiCommand, help="Launch a package, URL or typed activity intent."
+    )
     def open_app(
-        ctx: typer.Context,
-        package: Annotated[str | None, typer.Argument()] = None,
+        launcher_package: Annotated[
+            str | None, typer.Argument(metavar="PACKAGE")
+        ] = None,
         url: Annotated[
             str | None,
             typer.Option("--url", help="Open this URL instead of a package argument."),
         ] = None,
+        action: Annotated[
+            str | None,
+            typer.Option(
+                "--action", help="Intent action, such as android.intent.action.VIEW."
+            ),
+        ] = None,
+        data: Annotated[
+            str | None, typer.Option("--data", help="Intent data URI.")
+        ] = None,
+        mime_type: Annotated[
+            str | None,
+            typer.Option(
+                "--mime-type", help="MIME type used for resolution and launch."
+            ),
+        ] = None,
+        categories: Annotated[
+            list[str] | None,
+            typer.Option("--category", help="Intent category; may be repeated."),
+        ] = None,
+        component: Annotated[
+            str | None,
+            typer.Option(
+                "--component",
+                metavar="PACKAGE/ACTIVITY",
+                help="Explicit activity component.",
+            ),
+        ] = None,
+        package: Annotated[
+            str | None,
+            typer.Option(
+                "--package",
+                help="Open this package, or restrict other intent fields to it.",
+            ),
+        ] = None,
+        move_existing: Annotated[
+            bool,
+            typer.Option(
+                "--move-existing",
+                help="Allow existing tasks on other displays to move to this session.",
+            ),
+        ] = False,
+        grant_read_uri_permission: Annotated[
+            bool,
+            typer.Option(
+                "--grant-read-uri-permission",
+                help="Explicitly request temporary read access to the data URI.",
+            ),
+        ] = False,
         timeout: Timeout = DEFAULT_TIMEOUT_MS,
         settle_ms: Settle = DEFAULT_SETTLE_MS,
         screenshot: Screenshot = False,
-        image_out: ImageOut = None,
-        print_body: Print = False,
-    ) -> None:
-        if (package is None) == (url is None):
-            raise Fault("arguments", "Provide one package or --url URL")
-        run_action(
-            ctx,
+        no_print: NoPrint = False,
+    ) -> UiInvocation:
+        intent: dict[str, Any] = {
+            key: value
+            for key, value in {
+                "action": action,
+                "data": data,
+                "mimeType": mime_type,
+                "categories": categories,
+                "component": component,
+                "package": package,
+                "grantReadUriPermission": True if grant_read_uri_permission else None,
+            }.items()
+            if value is not None
+        }
+        args: dict[str, Any] = {}
+        if move_existing:
+            args["moveExisting"] = True
+        if launcher_package is None and url is None and intent.keys() == {"package"}:
+            launcher_package = intent.pop("package")
+        if launcher_package is not None:
+            args["package"] = launcher_package
+        if url is not None:
+            args["url"] = url
+        if intent:
+            args["intent"] = intent
+        activity_intents.validate(args)
+        return run_action(
             "open",
-            {"package": package} if package is not None else {"url": url},
+            args,
             timeout,
             settle_ms,
             screenshot,
-            image_out,
-            print_body,
+            no_print,
         )
 
     @app.command(

@@ -54,6 +54,14 @@ if TYPE_CHECKING:
     from typer._click.core import Command, Context
 
 LOCAL_REQUEST_SECONDS = 20
+DiscardTasks = Annotated[
+    bool,
+    typer.Option(
+        "--discard-tasks",
+        help="Destroy the old virtual display together with its tasks without "
+        "returning them, including when task inspection fails.",
+    ),
+]
 
 app = typer.Typer(
     cls=GlobalOptionsGroup,
@@ -156,12 +164,15 @@ def emit_status(facts: dict[str, Any], output: Output) -> None:
     if held.get("name"):
         output.echo(
             f"session={display_name(held['name'])} "
-            f"pairing={display_name(held['pairingName'])} idle={held['idleSeconds']}s"
+            f"pairing={display_name(held['pairingName'])} idle={held['idleSeconds']}s "
+            f"idleRemaining={held['idleRemainingSeconds']}s"
         )
     else:
         output.echo("session=none")
     if held.get("callerState"):
         output.echo("callerSession=" + held["callerState"])
+    if held.get("target") is not None:
+        emit_fields({"target": held["target"]}, output)
     output.echo(f"ui={held['ui']} shell={held['shell']} file={held['file']}")
     helpers = facts.get("helpers", {})
     if helpers.get("pids"):
@@ -170,9 +181,6 @@ def emit_status(facts: dict[str, Any], output: Output) -> None:
         output.echo("jobs=" + ",".join(helpers["active"]))
     if helpers.get("error"):
         output.echo("Shell unavailable: " + helpers["error"])
-    emit_fields(facts.get("capabilities", {}), output)
-    emit_fields(facts.get("diagnostics", {}), output)
-    emit_fields({key: facts.get(key) for key in ("workerId", "gateway")}, output)
 
 
 def emit_diagnostics(result: Result, output: Output) -> None:
@@ -182,12 +190,106 @@ def emit_diagnostics(result: Result, output: Output) -> None:
 
 def render_summary(result: Result, output: Output) -> None:
     parts = [f"{result.command}: {result.result}"]
+    if result.command in ("session open", "session takeover"):
+        target = result.data.get("target")
+        if target is not None:
+            parts.append(f"target={target['kind']}/display{target['displayId']}")
+        if previous := result.data.get("previousSession"):
+            parts.append("previousSession=" + display_name(previous))
     if result.reason:
         parts.append(display_name(result.reason, quoted=False))
     parts.extend(output.error_fields(result))
     output.echo("; ".join(parts) + output.context(result))
-    emit_fields({"cleanupError": result.data.get("cleanupError")}, output)
+    emit_fields(
+        {
+            "target": (
+                result.data.get("target")
+                if result.command not in ("session open", "session takeover")
+                else None
+            ),
+            "taskDisposition": (
+                task_disposition_summary(result.data["taskDisposition"])
+                if result.command
+                in {
+                    "session close",
+                    "session open",
+                    "session takeover",
+                }
+                and result.result == "done"
+                and result.data.get("taskDisposition", {}).get("state")
+                in {"clear", "returned", "discard"}
+                else result.data.get("taskDisposition")
+            ),
+            "cleanupError": result.data.get("cleanupError"),
+            "idleRemainingSeconds": result.data.get("idleRemainingSeconds"),
+        },
+        output,
+    )
+    disposition = result.data.get("taskDisposition", {})
+    state = disposition.get("state")
+    target = result.data.get("target") or {}
+    retained = (
+        bool(target)
+        and target.get("displayId") == disposition.get("displayId")
+        and not disposition.get("destroyed")
+    )
+    if state == "partial" and retained:
+        output.echo(
+            "The virtual display was kept because some tasks were not returned. "
+            "Use --discard-tasks to destroy it with the remaining tasks."
+        )
+    elif state == "inspectionFailed" and retained:
+        output.echo(
+            "The virtual display was kept because task inspection failed. "
+            "Use --discard-tasks to destroy it without inspecting its tasks."
+        )
+    if disposition.get("disposableTasks"):
+        output.echo(
+            "Disposable tasks were destroyed with the virtual display."
+            if disposition.get("destroyed") is True
+            else "Disposable task destruction has not been confirmed."
+        )
     output.unknown(result)
+
+
+def task_disposition_summary(disposition: dict[str, Any]) -> str:
+    parts = [
+        f"state={disposition['state']}",
+        f"displayId={disposition['displayId']}",
+        "destroyed=" + json.dumps(disposition["destroyed"]),
+    ]
+    for category in ("rescue", "disposable", "returned", "unreturned"):
+        tasks = disposition[category + "Tasks"]
+        parts.append(f"{category}Tasks={len(tasks)}")
+        if category not in {"rescue", "disposable"} or not tasks:
+            continue
+        names: list[str] = []
+        for task in tasks:
+            components = [
+                task.get(field)
+                for field in (
+                    "baseActivity",
+                    "realActivity",
+                    "origActivity",
+                    "baseIntentComponent",
+                    "topActivity",
+                )
+            ]
+            if info := task.get("topActivityInfo"):
+                components.append(info.get("component"))
+            for component in components:
+                if component and "/" in component:
+                    names.append(component.split("/", 1)[0])
+        packages = list(dict.fromkeys(names))
+        shown = packages[:5]
+        parts.append(category + "Packages=" + json.dumps(shown, ensure_ascii=False))
+        parts.append(f"{category}PackagesOmitted={len(packages) - len(shown)}")
+    if disposition.get("inspectionError"):
+        parts.append(
+            "inspectionError="
+            + json.dumps(disposition["inspectionError"], ensure_ascii=False)
+        )
+    return "; ".join(parts)
 
 
 def render_fields(result: Result, output: Output) -> None:
@@ -731,10 +833,26 @@ def device_trust(
 
 
 @session_app.command(
-    "open", cls=CliCommand, help="Open a session and clear its old refs and images."
+    "open",
+    cls=CliCommand,
+    help="Open a session: follow its existing display, or use main for a new session. "
+    "Use --display to choose main or virtual. Reusing the same kind "
+    "preserves its target, refs, images and idle configuration.",
 )
 def session_open(
     ctx: typer.Context,
+    display: Annotated[
+        Literal["main", "virtual"] | None,
+        typer.Option(
+            "--display", help="Use the main screen or an owned virtual work display."
+        ),
+    ] = None,
+    replace: Annotated[
+        bool,
+        typer.Option(
+            "--replace", help="Explicitly replace a current target of another kind."
+        ),
+    ] = False,
     idle: Annotated[
         int,
         typer.Option(
@@ -742,32 +860,81 @@ def session_open(
             parser=parse_duration,
             callback=idle_duration,
             metavar="DURATION",
-            show_default="10m",
+            show_default="30m",
             help="Idle lease: whole seconds, 1s–24h.",
         ),
-    ] = 600000,
+    ] = 1800000,
+    discard_tasks: DiscardTasks = False,
 ) -> None:
-    device_call(ctx, "session.open", {"idleSeconds": idle})
+    if replace and display is None:
+        raise Fault(
+            "arguments",
+            "--replace requires --display. Use session open --display main --replace "
+            "or session open --display virtual --replace",
+            argument="display",
+        )
+    device_call(
+        ctx,
+        "session.open",
+        {
+            **({"displayKind": display} if display is not None else {}),
+            "replace": replace,
+            "idleSeconds": idle,
+            **task_disposition_args(discard_tasks),
+        },
+    )
 
 
 @session_app.command(
     "close",
     cls=CliCommand,
-    help="Close the caller's session and clear its refs and images.",
+    help="Close the caller's target and clear its refs and images. "
+    "With no current session, retry pending UI cleanup. "
+    "By default, moved and foreign tasks return to main's front before the virtual "
+    "display is destroyed. Other tasks and unsaved UI can be destroyed.",
 )
-def session_close(ctx: typer.Context) -> None:
-    device_call(ctx, "session.close")
+def session_close(
+    ctx: typer.Context,
+    discard_tasks: DiscardTasks = False,
+) -> None:
+    device_call(ctx, "session.close", task_disposition_args(discard_tasks))
 
 
 @session_app.command(
     "takeover",
     cls=CliCommand,
-    help="Take over a session of the same pairing when it has no foreground resources.",
+    help="Take over a session of the same pairing on the chosen display "
+    "when it has no foreground resources.",
 )
-def session_takeover(ctx: typer.Context) -> None:
-    device_call(ctx, "session.takeover")
+def session_takeover(
+    ctx: typer.Context,
+    display: Annotated[
+        Literal["main", "virtual"] | None,
+        typer.Option(
+            "--display", help="Use the main screen or a virtual work display."
+        ),
+    ] = None,
+    discard_tasks: DiscardTasks = False,
+) -> None:
+    if display is None:
+        raise Fault(
+            "arguments",
+            "session takeover requires --display. Use session takeover --display main "
+            "or session takeover --display virtual",
+            argument="display",
+        )
+    device_call(
+        ctx,
+        "session.takeover",
+        {
+            "displayKind": display,
+            **task_disposition_args(discard_tasks),
+        },
+    )
 
 
+def task_disposition_args(discard_tasks: bool) -> dict[str, Any]:
+    return {"discardTasks": True} if discard_tasks else {}
 
 
 @daemon_app.command(

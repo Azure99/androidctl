@@ -15,7 +15,7 @@ internal data class ShellSpec(
 
 // One owner reports and closes every helper protocol/I/O failure.
 internal class ShellJob(
-    private val resource: Resource,
+    private val resource: LeaseResource,
     private val sessions: Sessions,
     outputs: OutputStore,
     private val spec: ShellSpec,

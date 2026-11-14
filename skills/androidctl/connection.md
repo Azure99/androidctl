@@ -81,11 +81,24 @@ after disconnect; AndroidCtl does not maintain mappings or fall back to LAN.
 Remove only your mapping with `adb -s SERIAL forward --remove tcp:18879`.
 After reboot the user restarts Shizuku and enables Gateway.
 
+## Sessions, Status And Recovery
+
+One device has one owner. Open explicitly before business; use unique names.
+Open without --display follows an existing lease or starts main for a new one.
+Same-kind open reuses the lease, while close/replace/takeover follow the
+[display lifecycle and task safeguards](displays.md). Busy/connectionBusy requires
+respecting the current holder. Same-session calls may wait within their budget.
 `connectionBusy` can report the holder and original request's remaining RPC budget;
 that estimate does not guarantee when the connection will be released.
 For busy with subject=automation, another tool holds UiAutomation registration:
 wait for that tool to exit or ask the user to stop it; takeover has no effect.
 
+Status distinguishes actual owner, callerSession (JSON callerState)
+active/released/expired/none,
+target/idle, resources, helpers, capabilities and nonempty diagnostics. JSON keeps
+internal details omitted from normal text. No lease or zero UI count does not
+prove business completion or old helper exit. A new worker loses refs/images/device
+jobs; host transfer facts can survive only while the daemon remains.
 Connection errors retain local.* versus device.* stage and completed checks;
 protocolMismatch requires a matching Host/App.
 For certificateClock/certificateExpired, check host/device clocks and validity.

@@ -30,6 +30,33 @@ def captured_ui_calls(monkeypatch):
 
 
 @pytest.mark.parametrize(
+    "arguments",
+    [
+        ["--settle", "0"],
+        ["--screenshot"],
+        ["--image-format", "png"],
+        ["--marks"],
+        ["--image-out", "image.png"],
+        ["--print"],
+        ["--no-print"],
+        ["--interactive"],
+        ["--depth", "0"],
+        ["--window", "1"],
+    ],
+)
+def test_device_wake_rejects_observation_options(captured_ui_calls, arguments):
+    response = CliRunner().invoke(cli.app, ["wake", *arguments])
+    assert response.exit_code == 2, response.output
+    assert captured_ui_calls == []
+
+
+def test_device_wake_sends_only_its_request_budget(captured_ui_calls):
+    response = CliRunner().invoke(cli.app, ["wake", "--timeout", "2s"])
+    assert response.exit_code == 2, response.output
+    assert captured_ui_calls == [("wake", {"timeoutMs": 2000})]
+
+
+@pytest.mark.parametrize(
     ("args", "field", "expected"),
     [
         (["snapshot", "--timeout", "1ms"], "timeoutMs", 1),

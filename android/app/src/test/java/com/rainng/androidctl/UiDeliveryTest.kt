@@ -7,6 +7,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertThrows
+import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.util.Base64
 import java.util.zip.InflaterInputStream
@@ -167,6 +168,28 @@ class UiDeliveryTest {
                     owner,
                     json("capture" to capture, "kind" to kind, "offset" to 0),
                 ).getJSONObject("data")
+    }
+
+    @Test fun sameKindExplicitOpenKeepsTheOriginalCaptureAndImage() {
+        val request = Request()
+        val sample = sampledTree()
+        val capture = request.delivery.createCapture(request.lease, sample, true, request.budget)
+        request.delivery.image(request.lease, capture, byteArrayOf(1), json("id" to "i1"), request.budget)
+        val reopened = request.sessions.openForTest(request.owner, idleMs = 2000)
+        assertTrue(reopened === request.lease)
+        assertEquals(capture, request.delivery.publishedBaseline(reopened, sample).getString("capture"))
+        assertEquals("available", request.read(capture).getString("state"))
+        assertEquals("i1", request.read(capture, "image").getJSONObject("image").getString("id"))
+    }
+
+    @Test fun readsWithoutALeaseRequireAnExplicitSessionWithoutCreatingOne() {
+        val owner = SessionOwner("pair", "task", "host")
+        val sessions = Sessions({ 0L }) { }
+        val delivery = UiDelivery(sessions, "worker")
+        val request = json("capture" to "old", "kind" to "tree", "offset" to 0)
+        assertEquals("sessionRequired", assertThrows(Rejected::class.java) { delivery.read(owner, request) }.code)
+        assertTrue(sessions.localStatus().isNull("leaseId"))
+        assertEquals("none", sessions.callerStatus(owner).getString("callerState"))
     }
 
     @Test fun unavailableArtifactDescriptorsKeepArgumentAndSubject() {

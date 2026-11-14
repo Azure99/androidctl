@@ -17,6 +17,12 @@ and LF. The complete encoded request also has a 96-KiB device budget; if too lar
 shorten the script or push a task-owned file and run it after successful transfer.
 No UI observation is attached to shell output.
 
+Descendants using &, nohup or setsid are supervised; work delegated to Apps or
+system services is outside that supervision. --background releases this shell's
+foreground session resource after permission to execute, while a live helper
+still occupies one of four slots. Same-session read-only snapshots remain usable.
+Session closure does not cancel already-started jobs.
+
 A normal nonzero script exit or signal gives failed/CLI exit1, preserving actual
 execution.exitCode or execution.signal. ExitCode=-1 is not a CLI exit or, alone,
 UNKNOWN; it means no confirmed normal exit. Cleanup can be pending or uncertain
@@ -55,6 +61,11 @@ explicit. Source size/hash and publication facts describe this transfer, not
 later edits. Extra source bytes fail with sourceChanged before publication.
 Use a filesystem/destination with the required publication operations; an
 unsupported no-overwrite primitive reports publishUnsupported.
+
+A begun transfer may finish by original ID after session release; queued work
+may not begin afterward. Without active I/O it expires after about 120s without
+an owner query/step. Blocked kernel I/O is not forcibly interrupted. Local t-job
+queries read host facts without contacting the device; daemon restart loses them.
 
 Read execution/publication and cleanup independently. A lost begin reply is
 failed and may leave temporary device work; it is not resent. Lost finish may

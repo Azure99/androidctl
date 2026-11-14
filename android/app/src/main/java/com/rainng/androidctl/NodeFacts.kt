@@ -33,17 +33,12 @@ internal object NodeFacts {
 
     fun bounds(rect: Rect): JSONArray = JSONArray(listOf(rect.left, rect.top, rect.right, rect.bottom))
 
-    fun defaultWindows(windows: List<AccessibilityWindowInfo>): List<AccessibilityWindowInfo> {
-        val visible = windows.filter { it.displayId == 0 }
-        if (visible.size > Limits.WINDOWS) throw Rejected("scopeUnknown", "Window inventory exceeds its limit")
-        return visible
-    }
-
     fun window(window: AccessibilityWindowInfo): JSONObject {
         val rect = Rect().also(window::getBoundsInScreen)
         val title = window.title?.let(::limitedText)
         return json(
             "id" to window.id,
+            "displayId" to window.displayId,
             "type" to
                 when (window.type) {
                     AccessibilityWindowInfo.TYPE_APPLICATION -> "application"

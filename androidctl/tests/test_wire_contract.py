@@ -8,6 +8,7 @@ from pathlib import Path
 import pytest
 import typer
 
+from androidctl import app as cli
 from androidctl import (
     job_commands,
     protocol,
@@ -29,6 +30,101 @@ NATIVE = ROOT / "android/app/src/main/c"
 WIRE_CONTRACT = load_wire_contract()
 
 
+def test_session_kinds_and_public_requests_have_one_device_target_authority():
+    assert WIRE_CONTRACT["sessionKinds"] == ["main", "virtual"]
+    assert "displayRouting" not in WIRE_CONTRACT
+    for section in WIRE_CONTRACT.values():
+        if not isinstance(section, list):
+            continue
+        for sample in section:
+            request = sample.get("request") if isinstance(sample, dict) else None
+            if request:
+                assert "expectedDisplayKind" not in request["args"]
+
+
+@pytest.mark.parametrize(
+    "sample", WIRE_CONTRACT["sessionResults"], ids=lambda item: item["name"]
+)
+def test_session_cleanup_contract_separates_owner_failure_and_request_deadline(sample):
+    result = Result.model_validate(sample["response"])
+    assert result.command == "session close"
+    assert result.result == "done"
+    assert result.data["target"] is None
+    if sample["name"] == "cleanup-unconfirmed":
+        assert result.exit_code() == 3
+        assert result.data["previousSession"] == "task"
+        assert result.data["cleanupError"]["code"] == "uiCleanup"
+        assert "ask the user to use Stop idle executor" in result.reason
+        assert "Force executor exit" not in result.reason
+    elif sample["name"] in {"cleanup-queued-timeout", "close-timeout-clean"}:
+        assert result.exit_code() == 3
+        assert result.error.code == "timeout"
+        assert "cleanupError" not in result.data
+        assert ("UI cleanup confirmed" in result.reason) == (
+            sample["name"] == "close-timeout-clean"
+        )
+    else:
+        assert result.exit_code() == 0
+        assert "cleanupError" not in result.data
+
+
+@pytest.mark.parametrize(
+    "sample", WIRE_CONTRACT["wakeResults"], ids=lambda item: item["name"]
+)
+def test_device_wake_contract_preserves_state_and_dispatch_prefix(sample):
+    result = Result.model_validate(sample["response"])
+    assert result.command == "wake"
+    assert sample["request"]["args"] == {"timeoutMs": 1000}
+    assert "capture" not in result.data
+    assert "target" not in result.data
+    if sample["name"] == "already-interactive":
+        assert result.result == "done"
+        assert result.exit_code() == 0
+        assert not result.data["dispatchStarted"]
+        assert result.data["display"]["interactive"]
+        assert result.data["display"]["displayState"] == 2
+        assert result.data["display"]["keyguardShowing"]
+        assert "user unlock required" in result.reason
+        assert "keys" not in result.data
+    elif sample["name"] == "interactive-off":
+        assert result.result == "UNKNOWN"
+        assert result.exit_code() == 3
+        assert not result.data["dispatchStarted"]
+        assert result.data["display"]["interactive"]
+        assert result.data["display"]["displayState"] == 1
+        assert "keys" not in result.data
+    else:
+        assert result.result == "UNKNOWN"
+        assert result.exit_code() == 3
+        assert result.data["dispatchStarted"]
+        assert not result.data["display"]["interactive"]
+        assert result.data["keys"]["successfulPrefix"] == [0, 1]
+        assert result.data["keys"]["possibleDown"] == []
+
+
+@pytest.mark.parametrize(
+    "sample", WIRE_CONTRACT["sessionManagementResults"], ids=lambda item: item["name"]
+)
+def test_explicit_session_management_contract_has_actual_target_and_reuse_fact(sample):
+    if sample["name"] == "caller-expired":
+        assert sample["callerStatus"]["callerState"] == "expired"
+        assert sample["callerStatus"]["target"] is None
+        return
+    request = sample["request"]
+    if sample["name"] == "main-taken-over":
+        assert request["args"]["displayKind"] == "main"
+    else:
+        assert "displayKind" not in request["args"]
+    assert "expectedDisplayKind" not in request["args"]
+    result = Result.model_validate(sample["response"])
+    assert result.result == "done"
+    assert result.exit_code() == 0
+    assert result.data["target"] == {"kind": "main", "displayId": 0}
+    assert result.data["previousSession"] == (
+        None if sample["name"] == "main-created" else "task"
+    )
+    if sample["name"] == "main-reused":
+        assert "idle configuration unchanged" in result.reason
 
 
 def index_samples(section, samples, key="name"):
@@ -46,6 +142,30 @@ ACTION_RESULTS = index_samples("actionResults", WIRE_CONTRACT["actionResults"])
 WAIT_RESULTS = index_samples("waitResults", WIRE_CONTRACT["waitResults"])
 FILE_FAILURES = index_samples("fileFailures", WIRE_CONTRACT["fileFailures"])
 ENTITY_FORMS = index_samples("entityForms", WIRE_CONTRACT["entityForms"], "input")
+OPEN_ACTIONS = {
+    "open-alias",
+    "open-video",
+    "open-resolver",
+    "open-delivered",
+    "open-landing-error",
+    "open-virtual",
+    "open-multiple-match",
+    "open-unmatched",
+    "open-pending",
+    "open-move-existing",
+    "open-unexpected-task-move",
+    "open-permission-prompt",
+    "open-permission-prompt-virtual",
+    "open-permission-error-recovered",
+    "open-permission-error-recovered-virtual",
+    "open-permission-error-unexpected-task-move",
+}
+SESSION_CLOSE_ACTIONS = {
+    "session-close-discard": ("done", 0, True),
+    "session-close-returned": ("done", 0, True),
+    "session-close-partial": ("failed", 1, False),
+    "session-close-inspectionFailed": ("not sent", 2, False),
+}
 
 COMPOUND_EXPECTED = {
     "ordinary-write": (
@@ -214,6 +334,8 @@ FILE_FAILURE_EXPECTED = {
         (
             ACTION_RESULTS,
             ACTION_EXPECTED.keys()
+            | OPEN_ACTIONS
+            | SESSION_CLOSE_ACTIONS.keys()
             | {
             },
         ),
@@ -484,3 +606,190 @@ def test_host_renders_device_file_failure_facts(name, capsys):
     assert_json(original, result.wire())
 
 
+@pytest.mark.parametrize("name", sorted(OPEN_ACTIONS))
+def test_open_wire_keeps_requested_resolution_launch_and_landing_separate(name, capsys):
+    sample = ACTION_RESULTS[name]
+    result = Result.model_validate(sample["response"])
+    request = sample["request"]
+    result.data["requested"] = ui_client.requested_action("open", request["args"])
+    before = result.wire()
+    ui_output.result_line(result, "open", Output())
+    text = capsys.readouterr().out
+    receipt = parse_result_line(text)
+    data = result.data
+    assert ("handler" in receipt) is (result.result != "done")
+    if name == "open-resolver":
+        assert result.result == "not sent"
+        assert data["dispatchStarted"] is False
+        assert "launchCode" not in data
+        assert "ResolverActivity" in text
+        assert "candidates" in receipt
+        assert data["requested"]["intent"]["url"] == "https://example.org"
+    else:
+        unknown = name in {
+            "open-landing-error",
+            "open-unmatched",
+            "open-pending",
+            "open-unexpected-task-move",
+            "open-permission-error-unexpected-task-move",
+        }
+        assert result.result == ("UNKNOWN" if unknown else "done")
+        assert result.exit_code() == (3 if unknown else 0)
+        assert data["dispatchStarted"] is True
+        assert ("launchCode" in receipt) is unknown
+        assert ("launchCodeName" in receipt) is unknown
+        if unknown:
+            assert receipt["launchCode"] == data["launchCode"]
+            assert receipt["launchCodeName"] == data["launchCodeName"]
+        if (
+            request["args"].get("intent", {}).get("action")
+            == "android.intent.action.INSERT"
+        ):
+            assert (
+                data["requested"]["intent"]["data"] == "content://contacts/Task 😀中文"
+            )
+            if unknown:
+                assert (
+                    receipt["requestedIntent"]["data"]
+                    == data["requested"]["intent"]["data"]
+                )
+            else:
+                assert "Task 😀中文" not in text
+        assert ("landing" in receipt) is unknown
+        if name == "open-video":
+            assert data["resolvedType"] == "video/mp4"
+            assert data["grantReadUriPermission"] is True
+        if name.startswith("open-permission-error-"):
+            assert (
+                data["permissionPromptError"]["message"]
+                == "Permission controller unavailable"
+            )
+            if unknown:
+                assert receipt["permissionPromptError"] == data["permissionPromptError"]
+            else:
+                assert "permissionPromptError" not in receipt
+            assert "landingError" not in data
+        if name in {
+            "open-unexpected-task-move",
+            "open-permission-error-unexpected-task-move",
+        }:
+            assert result.error.code == "unexpectedTaskMove"
+            assert data["taskMovement"]["unexpectedTasks"]
+            assert "taskMovement" in receipt
+            assert "The launch already happened. Do not repeat it" in text
+        elif name == "open-pending":
+            assert data["landing"]["state"] == "pending"
+        elif name == "open-landing-error":
+            assert data["landing"]["state"] == "unknown"
+            assert "landingError" in receipt
+        elif name == "open-unmatched":
+            assert data["landing"]["matchingTasks"] == []
+            assert data["landing"]["visibleTasks"][0]["package"] == "other.app"
+        else:
+            assert data["landing"]["state"] == "observed"
+            tasks = data["landing"]["matchingTasks"]
+            assert len(tasks) == (3 if name == "open-multiple-match" else 1)
+            if name in {"open-permission-prompt", "open-permission-prompt-virtual"}:
+                assert tasks[0]["confirmation"] == "permissionPrompt"
+                assert tasks[0]["uid"] == 10020
+                assert tasks[0]["uid"] != data["handler"]["uid"]
+                assert tasks[0]["taskIdentityComponent"] == data["handler"]["component"]
+                assert receipt["coveredBy"] == [tasks[0]["activity"]]
+            else:
+                assert all(task["uid"] == data["handler"]["uid"] for task in tasks)
+            assert all(
+                task["displayId"]
+                == (
+                    7
+                    if name
+                    in {
+                        "open-virtual",
+                        "open-move-existing",
+                        "open-permission-prompt-virtual",
+                        "open-permission-error-recovered-virtual",
+                    }
+                    else 0
+                )
+                for task in tasks
+            )
+        if name == "open-move-existing":
+            assert data["requested"]["moveExisting"] is True
+            assert data["preflight"]["bypassedWithMoveExisting"] is True
+            assert data["taskMovement"]["movedTasks"]
+            assert "taskMovement" in receipt
+            assert "preflight" not in receipt
+    assert result.wire() == before
+
+
+@pytest.mark.parametrize("name", sorted(SESSION_CLOSE_ACTIONS))
+def test_session_close_wire_keeps_disposition_and_task_return_results(name, capsys):
+    sample = ACTION_RESULTS[name]
+    assert sample["request"]["command"] == "session.close"
+    state = name.removeprefix("session-close-")
+    expected_args = {"discardTasks": True} if state == "discard" else {}
+    assert sample["request"]["args"] == expected_args
+    result = Result.model_validate(sample["response"])
+    expected_result, expected_exit, destroyed = SESSION_CLOSE_ACTIONS[name]
+    assert result.command == "session close"
+    assert result.result == expected_result
+    assert result.exit_code() == expected_exit
+    assert result.data["target"] == (
+        None if destroyed else {"kind": "virtual", "displayId": 7}
+    )
+    disposition = result.data["taskDisposition"]
+    assert disposition["state"] == state
+    assert disposition["displayId"] == 7
+    assert disposition["destroyed"] is destroyed
+    for field in (
+        "rescueTasks",
+        "disposableTasks",
+        "returnedTasks",
+        "unreturnedTasks",
+    ):
+        assert isinstance(disposition[field], list)
+    if state == "inspectionFailed":
+        assert disposition["inspectionError"]
+        assert disposition["rescueTasks"] == disposition["disposableTasks"] == []
+    else:
+        assert [task["taskId"] for task in disposition["rescueTasks"]] == [9]
+        assert disposition["rescueTasks"][0]["source"] == "moved"
+        assert disposition["rescueTasks"][0]["displayId"] == 7
+        assert [task["taskId"] for task in disposition["disposableTasks"]] == [12]
+        assert "source" not in disposition["disposableTasks"][0]
+    if state == "returned":
+        assert [task["taskId"] for task in disposition["returnedTasks"]] == [9]
+        assert disposition["returnedTasks"][0]["displayId"] == 0
+        assert disposition["returnedTasks"][0]["source"] == "moved"
+    else:
+        assert disposition["returnedTasks"] == []
+    if state == "partial":
+        assert [task["taskId"] for task in disposition["unreturnedTasks"]] == [9]
+        assert disposition["unreturnedTasks"][0]["returnError"]
+        assert disposition["unreturnedTasks"][0]["source"] == "moved"
+    else:
+        assert disposition["unreturnedTasks"] == []
+    before = result.wire()
+    cli.render_summary(result, Output())
+    text = capsys.readouterr().out
+    line = next(
+        line for line in text.splitlines() if line.startswith("taskDisposition=")
+    )
+    if result.result == "done" and state in {"clear", "returned", "discard"}:
+        assert f"state={state}" in line
+        assert f"displayId={disposition['displayId']}" in line
+        assert "destroyed=" + json.dumps(destroyed) in line
+        for category in (
+            "rescueTasks",
+            "disposableTasks",
+            "returnedTasks",
+            "unreturnedTasks",
+        ):
+            assert f"{category}={len(disposition[category])}" in line
+        assert "taskId" not in line
+    else:
+        assert json.loads(line.partition("=")[2]) == disposition
+    if state in {"partial", "inspectionFailed"}:
+        assert "--discard-tasks" in text
+    if disposition["disposableTasks"]:
+        assert ("Disposable tasks were destroyed" in text) is destroyed
+    assert result.wire() == before

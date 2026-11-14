@@ -3,7 +3,6 @@ package com.rainng.androidctl
 import android.content.Context
 import android.graphics.Point
 import android.hardware.display.DisplayManager
-import android.os.Build
 import android.os.PowerManager
 import android.os.SystemClock
 import android.view.Display
@@ -11,13 +10,16 @@ import org.json.JSONObject
 import java.lang.reflect.Method
 
 @Suppress("DEPRECATION")
-internal fun deviceFacts(context: Context): JSONObject {
+internal fun deviceFacts(
+    context: Context,
+    displayId: Int = Display.DEFAULT_DISPLAY,
+): JSONObject {
     val state = json("sampleMs" to SystemClock.elapsedRealtime())
     val power = context.getSystemService(PowerManager::class.java)
     field(state, "interactive") { power.isInteractive }
     field(state, "deepIdle") { power.isDeviceIdleMode }
     field(state, "userId") { HiddenApi.currentUser.invoke(null) }
-    val display = context.getSystemService(DisplayManager::class.java).getDisplay(Display.DEFAULT_DISPLAY)
+    val display = context.getSystemService(DisplayManager::class.java).getDisplay(displayId)
     if (display != null) {
         val size = Point()
         display.getRealSize(size)
@@ -28,17 +30,13 @@ internal fun deviceFacts(context: Context): JSONObject {
             .put("height", size.y)
             .put("rotation", display.rotation)
     } else {
-        state.put("displayError", "defaultDisplayUnavailable")
+        state.put("displayError", "Requested display $displayId is unavailable")
     }
     field(state, "keyguardShowing") { platform("window", HiddenApi.windowInterface, HiddenApi.keyguardLocked) }
     field(state, "keyguardSecure") { platform("window", HiddenApi.windowInterface, HiddenApi.keyguardSecure, 0) }
     field(state, "deviceLocked") {
         val user = state.getInt("userId")
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            platform("trust", HiddenApi.trustInterface, HiddenApi.deviceLockedOnDisplay, user, 0)
-        } else {
-            platform("trust", HiddenApi.trustInterface, HiddenApi.deviceLocked, user)
-        }
+        platform("trust", HiddenApi.trustInterface, HiddenApi.deviceLocked, user, Context.DEVICE_ID_DEFAULT)
     }
     return state
 }
@@ -74,3 +72,11 @@ internal fun inputReady(state: JSONObject) {
         throw Rejected("inputUnavailable", "Display must be interactive and unlocked for the current user")
     }
 }
+
+internal fun mainReadyForWorkDisplay(state: JSONObject) {
+    inputReady(state)
+    if (state.optInt("displayState", -1) != Display.STATE_ON) {
+        throw Rejected("inputUnavailable", "Main display must be ON for work display creation or input")
+    }
+}
+

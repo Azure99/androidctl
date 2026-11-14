@@ -6,10 +6,13 @@ import java.util.concurrent.CountDownLatch
 
 internal class UiRun(
     val command: String,
-    val lease: Lease,
+    lease: Lease?,
     val args: JSONObject,
     val budget: UiBudget,
 ) {
+    private val sessionLease = lease
+    val lease: Lease get() = checkNotNull(sessionLease) { "Target operations require a session lease" }
+
     val requestedWindow: Int? get() = args.optJSONObject("scope")?.takeIf { it.has("window") }?.getInt("window")
     val finished = CountDownLatch(1)
 
@@ -43,6 +46,7 @@ internal class UiRun(
 
     private fun withActionFacts(value: JSONObject): JSONObject {
         if (command in RpcMethods.UI_READ_ONLY) return value
+        if (command in RpcMethods.UI_READ_ONLY || command in RpcMethods.SESSION_COMMANDS) return value
         val data = value.getJSONObject("data")
         data.put("dispatchStarted", dispatchStarted)
         resolved?.let { data.put("resolved", copy(it)) }
@@ -108,6 +112,13 @@ internal class UiRun(
         return withActionFacts(result)
     }
 
+    @Synchronized fun recordCleanup(detail: String) {
+        val value =
+            fact?.let(::JSONObject)
+                ?: outcome(command, missingFactOutcome(), missingFactReason())
+        remember(withUiCleanup(value, detail))
+    }
+
     @Synchronized fun response(expired: Boolean = false): JSONObject {
         responded = true
         val value =
@@ -129,6 +140,7 @@ internal class UiRun(
         }
         return withActionFacts(value)
     }
+            "wake", "apps" -> "Request budget exhausted before the $command receipt"
 
     companion object {
         fun selection(

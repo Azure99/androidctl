@@ -2,6 +2,7 @@ package com.rainng.androidctl
 
 import android.annotation.SuppressLint
 import android.app.UiAutomation
+import android.content.Context
 import android.content.Intent
 import android.os.Bundle
 import android.os.IBinder
@@ -14,13 +15,67 @@ import java.lang.reflect.Field
 import java.lang.reflect.Method
 import java.util.concurrent.ConcurrentHashMap
 
+/*
+ * Reflected platform interfaces. Versions below identify inspected declarations, not device,
+ * permission or OEM guarantees. Java public does not imply an ordinary SDK API.
+ * A14/15/16 observation sources: AOSP 6e47c707/cc8bb195/99b01a65; SDK36: base API36 rev1.
+ * Other AOSP versions are stated per group; implementations outside this object stay with callers.
+ * IASC = android.accessibilityservice.IAccessibilityServiceConnection;
+ * Callback = android.view.accessibility.IAccessibilityInteractionConnectionCallback.
+ *
+ * Non-SDK members (static members are marked):
+ * - android.app.ActivityTaskManager: static supportsMultiWindow(Context): boolean and
+ *   getService(): IActivityTaskManager. WorkDisplay preflight; ActivityLaunch/ActivityTasks/
+ *   DisplayTasks inspect, launch and return tasks. [AOSP14 r1]
+ * - android.app.UiAutomationConnection(); UiAutomation(Looper,IUiAutomationConnection);
+ *   UiAutomation.getConnectionId(): int, connectWithTimeout(int,long): void, disconnect(): void,
+ *   private mRemoteCallbackThread: HandlerThread. UiBackend/AccessibilityConnection lifecycle.
+ *   [AOSP14/15/16] UiAutomation.getCache(): AccessibilityCache is present only in inspected
+ *   A15/16; the API34 branch uses the client cache instead.
+ * - android.app.IActivityTaskManager.getTasks(int,boolean,boolean,int): List<ActivityManager.RunningTaskInfo>;
+ *   startActivityAsUser(IApplicationThread,String,String,Intent,String,IBinder,String,int,int,
+ *   ProfilerInfo,Bundle,int): int. ActivityTasks/ActivityLaunch/DisplayTasks. [AOSP14 r1;
+ *   startActivityAsUser also inspected in A17]
+ * - android.app.TaskInfo.userId/displayId: int, isVisible: boolean, realActivity: ComponentName,
+ *   topActivityInfo: ActivityInfo. ActivityTasks reads these; DisplayTasks reads recent userId.
+ *   [SDK36; public fields separately below]
+ * - android.app.AppGlobals: static getPackageManager(): IPackageManager [SDK36];
+ *   android.content.pm.IPackageManager.resolveIntent(Intent,String,long,int): ResolveInfo,
+ *   queryIntentActivities(Intent,String,long,int): ParceledListSlice [AOSP14 AIDL];
+ *   PackageManager.getPermissionControllerPackageName(): String [SDK36 SystemApi/TestApi].
+ *   ActivityLaunch resolves handlers and permission prompts.
+ * - android.content.pm.BaseParceledListSlice.getList(): List<T>, inherited by ParceledListSlice.
+ *   ActivityLaunch candidates and NotificationAccess notifications share this metadata. [SDK36]
  * - android.os.ServiceManager: static getService(String): IBinder [SDK36]; IWindowManager.Stub
  *   and android.app.trust.ITrustManager.Stub: static asInterface(IBinder) returns their interface.
  *   Services for input/clipboard/notifications/capture; WorkerService monitors activity.
  *   android.app.ActivityManager: static getCurrentUser(): int. DeviceFacts/UiBackend. [AOSP14, SDK36]
+ * - android.view.IWindowManager.isKeyguardLocked(): boolean, isKeyguardSecure(int): boolean
+ *   [AOSP14 r1]; ITrustManager.isDeviceLocked(int,int): boolean [AOSP14/15/16; second argument
+ *   changes from displayId to deviceId, callers pass 0]. DeviceFacts/ClipboardAccess read lock state.
+ * - IWindowManager.captureDisplay(int,CaptureArgs,ScreenCaptureListener): void;
+ *   capture owner: static createSyncCaptureListener(): SynchronousScreenCaptureListener;
+ *   listener.getBuffer(): ScreenshotHardwareBuffer; buffer.getHardwareBuffer(): HardwareBuffer,
+ *   asBitmap(): Bitmap. WorkDisplay capture. [AOSP14/15/16 android.window.ScreenCapture;
+ *   A17 r1 ScreenCaptureInternal; CaptureArgs.declaringClass selects the actual owner]
+ * - android.hardware.display.DisplayManager: static final int VIRTUAL_DISPLAY_FLAG_ prefixes
+ *   SUPPORTS_TOUCH/DESTROY_CONTENT_ON_REMOVAL/TRUSTED/OWN_FOCUS/STEAL_TOP_FOCUS_DISABLED
+ *   [AOSP14 r1, SDK36]; android.view.Display: static final int FLAG_ prefixes
+ *   TRUSTED/OWN_FOCUS/STEAL_TOP_FOCUS_DISABLED [AOSP14/15, SDK36]. WorkDisplay requests/checks flags.
+ *
+ * Ordinary public SDK members accessed reflectively [SDK36 source and public android.jar]:
+ * - TaskInfo.taskId: int, baseActivity/topActivity/origActivity: ComponentName, baseIntent: Intent.
+ *   ActivityTasks; the separate public isVisible() method does not expose the isVisible field.
+ * - DisplayManager: static final int VIRTUAL_DISPLAY_FLAG_PUBLIC and _OWN_CONTENT_ONLY. WorkDisplay.
+ */
+
 // Resolve metadata on demand; callers still acquire thread-bound clients and live services.
 @SuppressLint("PrivateApi", "SoonBlockedPrivateApi", "BlockedPrivateApi")
 internal object HiddenApi {
+    val supportsMultiWindow: Method by lazy {
+        Class.forName("android.app.ActivityTaskManager").getMethod("supportsMultiWindow", Context::class.java)
+    }
+    val parceledListContents: Method by lazy { Class.forName("android.content.pm.ParceledListSlice").getMethod("getList") }
     const val CALLBACK_DESCRIPTOR = "android.view.accessibility.IAccessibilityInteractionConnectionCallback"
 
     private val node = AccessibilityNodeInfo::class.java
@@ -61,9 +116,7 @@ internal object HiddenApi {
     val connectWithTimeout: Method by lazy {
         UiAutomation::class.java.getMethod("connectWithTimeout", Int::class.javaPrimitiveType, Long::class.javaPrimitiveType)
     }
-    val connect: Method by lazy { UiAutomation::class.java.getMethod("connect", Int::class.javaPrimitiveType) }
     val disconnect: Method by lazy { UiAutomation::class.java.getMethod("disconnect") }
-    val disconnectConnection: Method by lazy { automationConnection.getMethod("disconnect") }
     val remoteCallbackThread: Field by lazy {
         UiAutomation::class.java
             .getDeclaredField(
@@ -105,6 +158,35 @@ internal object HiddenApi {
         )
     }
     val activityService: Method by lazy { Class.forName("android.app.ActivityTaskManager").getMethod("getService") }
+    val liveTasks: Method by lazy {
+        Class.forName("android.app.IActivityTaskManager").getMethod(
+            "getTasks",
+            Int::class.javaPrimitiveType,
+            Boolean::class.javaPrimitiveType,
+            Boolean::class.javaPrimitiveType,
+            Int::class.javaPrimitiveType,
+        )
+    }
+    val packageService: Method by lazy { Class.forName("android.app.AppGlobals").getMethod("getPackageManager") }
+    private val packageManager: Class<*> by lazy { Class.forName("android.content.pm.IPackageManager") }
+    val resolveIntent: Method by lazy {
+        packageManager.getMethod(
+            "resolveIntent",
+            Intent::class.java,
+            String::class.java,
+            Long::class.javaPrimitiveType,
+            Int::class.javaPrimitiveType,
+        )
+    }
+    val queryActivities: Method by lazy {
+        packageManager.getMethod(
+            "queryIntentActivities",
+            Intent::class.java,
+            String::class.java,
+            Long::class.javaPrimitiveType,
+            Int::class.javaPrimitiveType,
+        )
+    }
     val startActivity: Method by lazy {
         Class.forName("android.app.IActivityTaskManager").getMethod(
             "startActivityAsUser",
@@ -125,6 +207,16 @@ internal object HiddenApi {
     val currentUser: Method by lazy { Class.forName("android.app.ActivityManager").getMethod("getCurrentUser") }
     val serviceBinder: Method by lazy { Class.forName("android.os.ServiceManager").getMethod("getService", String::class.java) }
     val windowInterface: Method by lazy { Class.forName("android.view.IWindowManager\$Stub").getMethod("asInterface", IBinder::class.java) }
+    val captureDisplay: Method by lazy { windowManager.methods.single { it.name == "captureDisplay" } }
+
+    // CaptureArgs remains nested in the platform capture owner across Android 14–17.
+    val createSyncCaptureListener: Method by lazy {
+        captureDisplay.parameterTypes[1].declaringClass.getMethod("createSyncCaptureListener")
+    }
+
+    val captureBuffer: Method by lazy { createSyncCaptureListener.returnType.getMethod("getBuffer") }
+    val captureHardwareBuffer: Method by lazy { captureBuffer.returnType.getMethod("getHardwareBuffer") }
+    val captureBitmap: Method by lazy { captureBuffer.returnType.getMethod("asBitmap") }
     val trustInterface: Method by lazy {
         Class
             .forName(
@@ -133,8 +225,7 @@ internal object HiddenApi {
     }
     val keyguardLocked: Method by lazy { windowManager.getMethod("isKeyguardLocked") }
     val keyguardSecure: Method by lazy { windowManager.getMethod("isKeyguardSecure", Int::class.javaPrimitiveType) }
-    val deviceLocked: Method by lazy { trustManager.getMethod("isDeviceLocked", Int::class.javaPrimitiveType) }
-    val deviceLockedOnDisplay: Method by lazy {
+    val deviceLocked: Method by lazy {
         trustManager.getMethod(
             "isDeviceLocked",
             Int::class.javaPrimitiveType,

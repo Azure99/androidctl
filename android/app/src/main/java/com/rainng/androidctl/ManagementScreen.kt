@@ -216,6 +216,9 @@ private fun SessionSummary(session: SessionStatus) {
     if (session.leaseId != null) {
         Text("${displayName(session.pairingName.orEmpty())} / ${displayName(session.name.orEmpty())}")
         Text(stringResource(R.string.session_idle, session.idleSeconds))
+        if (session.targetKind != null && session.targetDisplayId != null) {
+            Text(stringResource(R.string.session_target, session.targetKind, session.targetDisplayId))
+        }
     }
     Text(stringResource(R.string.session_resources, session.ui, session.shell, session.file))
 }

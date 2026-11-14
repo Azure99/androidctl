@@ -33,18 +33,6 @@ root parsing; the selected command still parses its own options.
 
 ## Local Package Files
 
-One device has
-one owner; different devices can run concurrently. Opening clears old refs/images.
-Use `session open`, `session close` or `session takeover`; inspect state with `status`.
-Bare `session` shows command help and exits with 2 without contacting the daemon.
-The default idle limit is ten minutes; `session open --idle DURATION` accepts
-whole seconds from `1s` to `24h` (for example `10m`); fractional seconds are rejected.
-`busy` identifies the current holder. Explicit `session takeover` can take a
-session of the same pairing only when no foreground resources remain. Unfinished
-UI cleanup also blocks takeover. It is not permission to interrupt another task.
-Device-side **Release current session** clears refs but does not kill active work;
-the released caller must explicitly reopen before new work.
-
 `apk --out NEW_PATH` exports the bundled matching APK with path/hash/version;
 a source install may report apkUnavailable. `skill --out NEW_DIRECTORY` exports
 all top-level Markdown files, reporting path/version and files with per-file
@@ -489,12 +477,6 @@ Its predicate keeps `baseline=published`, `baselineCapture`, `baselineSequence`,
 Without a new sample, only the admitted baseline facts are known. A changed tree
 can precede business readiness; verify the result needed for the next action.
 
-`apps [QUERY]` filters launchable names/packages by case-insensitive substring.
-`open PACKAGE` or `open --url URL` navigates. Notifications reports dispatch,
-recents toggles, and wake checks interactive state without unlocking credentials.
-Already interactive wake sends no input. Without a current pre-action observation,
-system actions do not infer changed/unchanged from an old cached page.
-
 ## Images And Delivery
 
 Observation bodies, including action/rejection and cached/find/REF results,
@@ -570,18 +552,3 @@ Attempted touch failure tries one CANCEL and remains UNKNOWN, because cancellati
 does not erase earlier effects. Equal endpoints and `--duration` provide long press.
 Swipe duration accepts `50ms`–`5s` and defaults to `400ms`.
 
-Both modes supervise descendants, including `&`, `nohup` and `setsid`; work
-delegated to apps or system services is outside that supervision. Background
-execution releases only this shell's session foreground resource after permission
-to execute. The device's four helper slots are separate: releasing this foreground
-resource does not release a live helper's capacity, which remains occupied until
-that helper exits.
-Same-session read-only snapshots remain available during ordinary shell. No
-screen observation is attached to shell output.
-
-On the device, transfer permission precedes opening files; the host may already
-hold a source or temporary destination. A begun transfer may finish after
-session release by its original ID; queued work may not begin after release.
-Without active I/O, a device transfer expires after about 120 seconds without an
-owner query/step; blocked kernel I/O is not forcibly interrupted. Local `t...` queries
-return host facts for the original pairing/session without contacting the device.

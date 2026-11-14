@@ -26,6 +26,7 @@
     <string name="current_session">当前会话</string>
     <string name="session_idle">空闲 %1$d 秒</string>
     <string name="session_resources">UI: %1$d / Shell: %2$d / 文件: %3$d</string>
+    <string name="session_target">目标：%1$s / 显示屏 %2$d</string>
     <string name="release_session">释放当前会话</string>
     <string name="no_session">无当前会话</string>
     <string name="session_unavailable">会话状态不可用</string>

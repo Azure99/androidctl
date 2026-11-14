@@ -83,9 +83,9 @@ class UiConditionTest {
 
     @Test fun publishedChangeRequiresACompleteChangedSampleAndComparesSelectionPolicy() {
         for (selection in listOf(JSONObject(), json("package" to "fixture"), json("window" to 1))) {
-            val sessions = Sessions({ 0L }, {})
+            val sessions = Sessions({ 0L }) { }
             val delivery = UiDelivery(sessions, "worker")
-            val lease = sessions.acquire(SessionOwner("pair", "task", "host"))
+            val lease = sessions.openForTest(SessionOwner("pair", "task", "host"))
             val before =
                 tree(
                     node("e1", "Before"),
@@ -159,8 +159,8 @@ class UiConditionTest {
     }
 
     @Test fun waitOwnsPublishedBaselineRejections() {
-        val sessions = Sessions({ 0L }, {})
-        val lease = sessions.acquire(SessionOwner("pair", "task", "host"))
+        val sessions = Sessions({ 0L }) { }
+        val lease = sessions.openForTest(SessionOwner("pair", "task", "host"))
         val delivery = UiDelivery(sessions, "worker")
         val args = json("screenChange" to true)
         val missing = UiWait(args).start(delivery, lease, null)

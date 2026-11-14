@@ -86,8 +86,8 @@ class UiOutcomeTest {
     }
 
     @Test fun publishedWaitKeepsKnownBaselineAtExpiryBeforeTheFirstSample() {
-        val sessions = Sessions({ 0L }, {})
-        val lease = sessions.acquire(SessionOwner("pair", "task", "host"))
+        val sessions = Sessions({ 0L }) { }
+        val lease = sessions.openForTest(SessionOwner("pair", "task", "host"))
         val delivery = UiDelivery(sessions, "worker")
         val before = tree("Before").put("sequence", 1).put("selectionScope", JSONObject())
         val capture = delivery.createCapture(lease, UiDelivery.prepareTree(before), false)
@@ -211,6 +211,48 @@ class UiOutcomeTest {
                 assertTrue(data.has("imageError"))
             }
         }
+    @Test fun wakeExpiryPreservesDispatchAndKnownResultsWithoutSnapshotErrors() {
+        for (started in listOf(false, true)) {
+            val run = UiRun("wake", null, json(), UiBudget(5000) { 0 })
+            if (started) run.begin(null)
+            val response = run.response(expired = true)
+            assertEquals(if (started) Outcome.UNKNOWN else Outcome.NOT_SENT, response.getString("result"))
+            assertEquals("Request budget exhausted before the wake receipt", response.getString("reason"))
+            val data = response.getJSONObject("data")
+            assertEquals(started, data.getBoolean("dispatchStarted"))
+            assertFalse(data.has("snapshotError"))
+            assertFalse(data.has("imageError"))
+        }
+        for (state in listOf(Outcome.DONE, Outcome.FAILED)) {
+            val known = UiRun("wake", null, json(), UiBudget(5000) { 0 })
+            known.begin(null)
+            known.remember(outcome("wake", state, "Known platform result", json("display" to json("interactive" to true))))
+            val response = known.response(expired = true)
+            assertEquals(state, response.getString("result"))
+            assertEquals("Known platform result", response.getString("reason"))
+            val data = response.getJSONObject("data")
+            assertTrue(data.getBoolean("dispatchStarted"))
+            assertTrue(data.getJSONObject("display").getBoolean("interactive"))
+            assertFalse(data.has("snapshotError"))
+            assertFalse(data.has("imageError"))
+        }
+    }
+
+    @Test fun appsExpiryReturnsItsReadReceiptWithoutSnapshotErrors() {
+        val lease = Lease(1, SessionOwner("pair", "task", "host"), 0, Sessions.DEFAULT_IDLE_MS)
+        val missing = UiRun("apps", lease, json(), UiBudget(5000) { 0 }).response(expired = true)
+        assertEquals(Outcome.NOT_SENT, missing.getString("result"))
+        assertEquals("Request budget exhausted before the apps receipt", missing.getString("reason"))
+        assertFalse(missing.getJSONObject("data").has("snapshotError"))
+        val known = UiRun("apps", lease, json(), UiBudget(5000) { 0 })
+        known.remember(outcome("apps", data = json("apps" to JSONArray())))
+        val response = known.response(expired = true)
+        assertEquals(Outcome.DONE, response.getString("result"))
+        val data = response.getJSONObject("data")
+        assertEquals(0, data.getJSONArray("apps").length())
+        assertFalse(data.has("dispatchStarted"))
+        assertFalse(data.has("snapshotError"))
+        assertFalse(data.has("imageError"))
     }
 
     @Test fun expiryPreservesPublishedTreeAndKnownActionWhileImageIsPending() {

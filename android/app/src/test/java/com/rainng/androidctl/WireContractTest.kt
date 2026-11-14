@@ -1,5 +1,6 @@
 package com.rainng.androidctl
 
+import android.content.ContextWrapper
 import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.assertArrayEquals
@@ -83,6 +84,9 @@ class WireContractTest {
             "captures" to captures(projected),
             "compoundResults" to compoundResults(),
             "actionResults" to actionResults(),
+            "sessionResults" to sessionResults(),
+            "sessionManagementResults" to sessionManagementResults(),
+            "wakeResults" to wakeContractSamples(),
             "waitResults" to waitResults(),
             "output" to outputChunks(),
             "shellCleanupFailure" to shellCleanupFailure(),
@@ -91,6 +95,7 @@ class WireContractTest {
             "entityForms" to entityForms,
             "limits" to limits,
             "queryMethods" to JSONArray(RpcMethods.QUERY_METHODS.sorted()),
+            "sessionKinds" to JSONArray(DisplayKind.entries.map { it.wire }),
         )
     }
 
@@ -119,6 +124,9 @@ class WireContractTest {
         for (section in listOf(
             "compoundResults",
             "actionResults",
+            "sessionResults",
+            "sessionManagementResults",
+            "wakeResults",
         )) {
             compareNamedSamples(section, fixture.getJSONArray(section), produced.getJSONArray(section))
         }
@@ -144,6 +152,11 @@ class WireContractTest {
             "Query methods differ from the reviewed contract",
             structure(fixture.getJSONArray("queryMethods")),
             structure(produced.getJSONArray("queryMethods")),
+        )
+        assertEquals(
+            "Session kinds differ from the reviewed contract",
+            structure(fixture.getJSONArray("sessionKinds")),
+            structure(produced.getJSONArray("sessionKinds")),
         )
     }
 
@@ -543,6 +556,189 @@ class WireContractTest {
                 sample("coordinate-pending-at-expiry", tap, expired = true),
                 rowResult(),
                 scrollResult(),
+                permissionPromptResults() + permissionPromptFailureResults() + displayReleaseResults(),
+    private fun displayReleaseResults(): List<JSONObject> =
+        listOf("discard", "returned", "partial", "inspectionFailed").map { state ->
+            val fixture = ActivityFixture(DisplayTarget(DisplayKind.VIRTUAL, 7))
+            val lease = fixture.run.lease
+            requireNotNull(lease.taskHistory).moved.add(9)
+            val external = fixture.live()
+            val unknown = fixture.live().copy(taskId = 12)
+            var returned = false
+            val args = if (state == "discard") json("discardTasks" to true) else JSONObject()
+            val mode = TaskReleaseMode.requested(args)
+            val result =
+                try {
+                    val tasks =
+                        releaseDisplayTasks("session close", lease, mode, {
+                            if (state == "inspectionFailed") error("Task inspection unavailable")
+                            listOf(external.copy(displayId = if (returned) 0 else 7), unknown)
+                        }, {
+                            if (state == "partial") throw SecurityException("Task entry is not exported")
+                            returned = true
+                            0
+                        }, {})
+                    attachTaskDisposition(sessionCloseReceipt("task", UiCleanupStatus(true, null)), tasks, true)
+                } catch (error: TaskReleaseRefused) {
+                    error.receipt
+                }
+            json("name" to "session-close-$state", "request" to json("command" to "session.close", "args" to args), "response" to result)
+        }
+
+    private fun activityResults(): List<JSONObject> =
+        listOf(
+            "open-alias",
+            "open-video",
+            "open-resolver",
+            "open-delivered",
+            "open-landing-error",
+            "open-virtual",
+            "open-multiple-match",
+            "open-unmatched",
+            "open-pending",
+            "open-move-existing",
+            "open-unexpected-task-move",
+        ).map { name ->
+            val fixture =
+                ActivityFixture(
+                    if (name in
+                        setOf("open-virtual", "open-move-existing", "open-unexpected-task-move")
+                    ) {
+                        DisplayTarget(DisplayKind.VIRTUAL, 7)
+                    } else {
+                        DisplayTarget.MAIN
+                    },
+                )
+            var early: JSONObject? = null
+            val typed =
+                json(
+                    "action" to "android.intent.action.INSERT",
+                    "data" to "content://contacts/Task 😀中文",
+                    "mimeType" to "vnd.android.cursor.dir/contact",
+                )
+            fixture.run.args.put("intent", typed)
+            fixture.prepared = fixture.prepared.copy(resolvedType = typed.getString("mimeType"))
+            fixture.run.select("open")
+            when (name) {
+                "open-video" -> {
+                    fixture.run.args.put("url", "content://task/video/1")
+                    typed.remove("action")
+                    typed.remove("data")
+                    typed.put("mimeType", "video/mp4")
+                    typed.put("grantReadUriPermission", true)
+                    typed.put("package", "video.app")
+                    fixture.code = 2
+                    val handler = ActivityInfoFact("video.app", "video.app.Player", uid = 10002)
+                    fixture.prepared = fixture.prepared.copy(resolvedType = "video/mp4", resolved = handler, candidates = listOf(handler))
+                    fixture.afterLive = listOf(fixture.live(uid = 10002).copy(topActivityInfo = handler))
+                }
+                "open-resolver" -> {
+                    fixture.run.args.remove("intent")
+                    fixture.run.args.put("url", "https://example.org")
+                    fixture.prepared =
+                        fixture.prepared.copy(
+                            resolved = ActivityInfoFact("android", "com.android.internal.app.ResolverActivity"),
+                            resolvedType = null,
+                        )
+                }
+                "open-delivered" -> {
+                    fixture.code = 3
+                    fixture.beforeLive = fixture.afterLive
+                }
+                "open-landing-error" ->
+                    fixture.afterStart =
+                        { fixture.taskError = IllegalStateException("Task service unavailable") }
+                "open-multiple-match" -> fixture.afterLive = (1..3).map { fixture.live().copy(taskId = it) }
+                "open-unmatched" ->
+                    fixture.afterLive =
+                        listOf(fixture.live().copy(topActivityInfo = fixture.handler.copy(packageName = "other.app")))
+                "open-pending" -> fixture.duringLandingRead = { early = fixture.run.response(expired = true) }
+                "open-move-existing" -> {
+                    fixture.run.args.put("moveExisting", true)
+                    fixture.beforeLive = listOf(fixture.live(displayId = 0))
+                }
+                "open-unexpected-task-move" -> {
+                    val browser =
+                        fixture
+                            .live(
+                                displayId = 0,
+                            ).copy(
+                                taskId = 30,
+                                baseActivity = "browser.app/Browser",
+                                realActivity = "browser.app/Browser",
+                                origActivity = null,
+                                baseIntentComponent = "browser.app/Browser",
+                                topActivity = "browser.app/Browser",
+                                topActivityInfo = ActivityInfoFact("browser.app", "browser.app.Browser", uid = 10002),
+                            )
+                    fixture.beforeLive = listOf(browser)
+                    fixture.afterLive = fixture.afterLive + browser.copy(displayId = 7)
+                }
+            }
+            val parsed = ActivityIntent.request(fixture.run.args)
+            assertEquals(fixture.prepared.resolvedType, parsed?.mimeType)
+            fixture.run.remember(fixture.execute())
+            json(
+                "name" to name,
+                "request" to json("command" to "open", "args" to fixture.run.args),
+                "response" to (early ?: fixture.run.response()),
+            )
+        }
+
+    private fun permissionPromptResults(): List<JSONObject> =
+        listOf(DisplayTarget.MAIN, DisplayTarget(DisplayKind.VIRTUAL, 7)).map { display ->
+            val fixture = ActivityFixture(display)
+            fixture.prepared = fixture.prepared.copy(resolvedType = null)
+            fixture.run.args.put("package", fixture.handler.packageName)
+            fixture.run.select("open")
+            fixture.afterLive = listOf(fixture.live().copy(topActivityInfo = fixture.permissionPrompt))
+            fixture.run.remember(fixture.execute())
+            json(
+                "name" to if (display.kind == DisplayKind.VIRTUAL) "open-permission-prompt-virtual" else "open-permission-prompt",
+                "request" to json("command" to "open", "args" to fixture.run.args),
+                "response" to fixture.run.response(),
+            )
+        }
+
+    private fun permissionPromptFailureResults(): List<JSONObject> =
+        listOf(
+            Triple("open-permission-error-recovered", DisplayTarget.MAIN, false),
+            Triple("open-permission-error-recovered-virtual", DisplayTarget(DisplayKind.VIRTUAL, 7), false),
+            Triple("open-permission-error-unexpected-task-move", DisplayTarget(DisplayKind.VIRTUAL, 7), true),
+        ).map { (name, display, moved) ->
+            val fixture = ActivityFixture(display)
+            fixture.prepared = fixture.prepared.copy(resolvedType = null)
+            fixture.run.args.put("package", fixture.handler.packageName)
+            fixture.run.select("open")
+            fixture.promptError = IllegalStateException("Permission controller unavailable")
+            fixture.afterLive = listOf(fixture.live().copy(topActivityInfo = fixture.permissionPrompt))
+            if (moved) {
+                val external =
+                    fixture.live(displayId = 0).copy(
+                        taskId = 30,
+                        baseActivity = "other.app/Other",
+                        realActivity = null,
+                        origActivity = null,
+                        baseIntentComponent = null,
+                        topActivity = "other.app/other.app.Other",
+                        topActivityInfo = ActivityInfoFact("other.app", "other.app.Other", uid = 10030),
+                    )
+                fixture.beforeLive = listOf(external)
+                fixture.afterLive = fixture.afterLive + external
+                fixture.duringObservation = { fixture.afterLive = listOf(fixture.live(), external.copy(displayId = 7)) }
+            } else {
+                val cover = ActivityInfoFact("other.app", "other.app.Cover", uid = 10030)
+                fixture.afterLive = listOf(fixture.live().copy(topActivityInfo = cover))
+                fixture.duringObservation = { fixture.afterLive = listOf(fixture.live()) }
+            }
+            fixture.run.remember(fixture.execute())
+            json(
+                "name" to name,
+                "request" to json("command" to "open", "args" to fixture.run.args),
+                "response" to fixture.run.response(),
+            )
+        }
+
             ),
         )
     }
@@ -614,6 +810,70 @@ class WireContractTest {
             "response" to run.response(),
         )
     }
+    private fun sessionManagementResults(): JSONArray {
+        val owner = SessionOwner("pair", "task", "host")
+        val sessions = Sessions({ 0L }) { }
+        val context =
+            object : ContextWrapper(null) {
+                override fun getPackageName(): String = "androidctl"
+            }
+        val backend = UiBackend(context, sessions, "contract-worker")
+        val targets = TargetManagement(backend, sessions, java.util.concurrent.Executor { it.run() })
+
+        fun sample(
+            name: String,
+            caller: SessionOwner,
+            command: String,
+            args: JSONObject,
+        ): JSONObject =
+            json(
+                "name" to name,
+                "request" to json("command" to command, "args" to args),
+                "response" to targets.execute(caller, command, args, SystemClock.elapsedRealtime() + 5000),
+            )
+        return JSONArray(
+            listOf(
+                sample("main-created", owner, "session.open", json("replace" to false, "idleSeconds" to 600)),
+                sample("main-reused", owner, "session.open", json("replace" to false, "idleSeconds" to 2)),
+                sample("main-taken-over", owner.copy(name = "next"), "session.takeover", json("displayKind" to "main")),
+                expiredCallerStatus(),
+            ),
+        )
+    }
+
+    private fun expiredCallerStatus(): JSONObject {
+        var now = 0L
+        val sessions = Sessions({ now }) { }
+        val owner = SessionOwner("pair", "task", "host")
+        sessions.openForTest(owner, idleMs = 10)
+        now = 10L
+        return json("name" to "caller-expired", "callerStatus" to sessions.callerStatus(owner))
+    }
+
+    private fun sessionResults(): JSONArray =
+        JSONArray(
+            listOf(
+                json("name" to "session-closed", "response" to sessionCloseReceipt("task", UiCleanupStatus(true, null))),
+                json(
+                    "name" to "cleanup-unconfirmed",
+                    "response" to sessionCloseReceipt("task", UiCleanupStatus(false, "UiAutomation registration release is unconfirmed")),
+                ),
+                json("name" to "cleanup-retried", "response" to sessionCloseReceipt(null, UiCleanupStatus(true, null))),
+                json(
+                    "name" to "cleanup-queued-timeout",
+                    "response" to
+                        sessionCloseReceipt(
+                            "task",
+                            UiCleanupStatus(false, null),
+                            Rejected("timeout", "Request budget exhausted before session close execution finished"),
+                        ),
+                ),
+                json(
+                    "name" to "close-timeout-clean",
+                    "response" to sessionCloseReceipt("task", UiCleanupStatus(true, null), Rejected("timeout", "Request budget exhausted")),
+                ),
+            ),
+        )
 
     private fun outputChunks(): JSONObject {
         val store = OutputStore { 0L }

@@ -12,6 +12,7 @@ import android.util.SparseArray
 import android.view.accessibility.AccessibilityManager
 import android.view.accessibility.AccessibilityNodeInfo
 import android.view.accessibility.AccessibilityWindowInfo
+import androidx.core.util.size
 import org.json.JSONArray
 import org.json.JSONObject
 import java.util.concurrent.CountDownLatch
@@ -20,6 +21,7 @@ import java.util.concurrent.TimeUnit
 internal class AccessibilityConnection(
     automation: UiAutomation,
     private val context: Context,
+    private val displayId: Int,
 ) {
     private val connection =
         HiddenApi.clientConnection.invoke(null, HiddenApi.automationConnectionId.invoke(automation))
@@ -42,13 +44,21 @@ internal class AccessibilityConnection(
         val all =
             HiddenApi.windows.invoke(connection) as? SparseArray<*>
                 ?: throw Rejected("windowsUnavailable", "Fresh window enumeration failed")
-        val values = all[0] ?: return emptyList()
-        return (values as List<*>).map { it as AccessibilityWindowInfo }
+        var selected = emptyList<AccessibilityWindowInfo>()
+        for (index in 0 until all.size) {
+            val windows = (all.valueAt(index) as List<*>).map { it as AccessibilityWindowInfo }
+            if (all.keyAt(index) == displayId) {
+                selected = windows
+            } else {
+                windows.forEach { it.recycle() }
+            }
+        }
+        return selected
     }
 
     fun magnification(): JSONObject {
         val config =
-            HiddenApi.magnificationConfig.invoke(connection, 0)
+            HiddenApi.magnificationConfig.invoke(connection, displayId)
                 ?: throw Rejected("mappingUnknown", "Magnification state is unavailable")
         val configType = config.javaClass
         return json(

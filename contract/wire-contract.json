@@ -251,6 +251,113 @@
       }],
       "multiple": false,
       "name": "minimal-tree"
+  "wakeResults": [
+    {
+      "request": {
+        "args": {"timeoutMs": 1000},
+        "command": "wake"
+      },
+      "response": {
+        "result": "done",
+        "reason": "Main display is interactive and ON; user unlock required",
+        "data": {
+          "dispatchStarted": false,
+          "display": {
+            "displayState": 2,
+            "interactive": true,
+            "keyguardShowing": true,
+            "userId": 0
+          },
+          "selected": {
+            "action": "wake",
+            "target": null
+          }
+        },
+        "command": "wake"
+      },
+      "name": "already-interactive"
+    },
+    {
+      "request": {
+        "args": {"timeoutMs": 1000},
+        "command": "wake"
+      },
+      "response": {
+        "result": "UNKNOWN",
+        "reason": "Wake input returned; display state was not confirmed",
+        "data": {
+          "dispatchStarted": true,
+          "keys": {
+            "lastReturned": {
+              "downTime": 100,
+              "mode": 1,
+              "keyCode": 224,
+              "metaState": 0,
+              "pending": false,
+              "eventTime": 100,
+              "index": 1,
+              "action": 1,
+              "returnedAt": 100,
+              "attempted": true,
+              "returned": true,
+              "callTime": 100
+            },
+            "stop": "completed",
+            "possibleDown": [],
+            "cleanup": [],
+            "failure": null,
+            "plannedEvents": 2,
+            "omitted": {
+              "through": 0,
+              "count": 1,
+              "from": 0
+            },
+            "inFlight": null,
+            "attempted": 2,
+            "successfulPrefix": [
+              0,
+              1
+            ],
+            "returned": 2
+          },
+          "display": {
+            "interactive": false,
+            "keyguardShowing": true,
+            "displayId": 0,
+            "userId": 0
+          },
+          "selected": {
+            "action": "wake",
+            "target": null
+          }
+        },
+        "command": "wake"
+      },
+      "name": "wake-unconfirmed"
+    },
+    {
+      "request": {
+        "args": {"timeoutMs": 1000},
+        "command": "wake"
+      },
+      "response": {
+        "result": "UNKNOWN",
+        "reason": "Main display ON state was not confirmed",
+        "data": {
+          "dispatchStarted": false,
+          "display": {
+            "displayState": 1,
+            "interactive": true,
+            "userId": 0
+          },
+          "selected": {
+            "action": "wake",
+            "target": null
+          }
+        },
+        "command": "wake"
+      },
+      "name": "interactive-off"
     }
   ],
   "raw": {
@@ -1007,6 +1114,1248 @@
         "command": "scroll"
       },
       "name": "scroll-page-not-sent"
+    {
+      "request": {
+        "args": {"intent": {
+          "data": "content://contacts/Task 😀中文",
+          "action": "android.intent.action.INSERT",
+          "mimeType": "vnd.android.cursor.dir/contact"
+        }},
+        "command": "open"
+      },
+      "response": {
+        "result": "done",
+        "reason": "The target package and UID are visible on the target display; App outcome is not verified",
+        "data": {
+          "launchCodeName": "START_SUCCESS",
+          "handler": {
+            "uid": 10001,
+            "component": "contacts.app/contacts.app.EditorAlias",
+            "targetActivity": "contacts.app.Editor",
+            "launchMode": 0,
+            "documentLaunchMode": 0,
+            "source": "IPackageManager.resolveIntent"
+          },
+          "grantReadUriPermission": false,
+          "dispatchStarted": true,
+          "resolvedType": "vnd.android.cursor.dir/contact",
+          "landing": {
+            "visibleTasksOmitted": 0,
+            "matchingTasks": [{
+              "uid": 10001,
+              "package": "contacts.app",
+              "activity": "contacts.app/contacts.app.Editor",
+              "displayId": 0,
+              "userId": 0,
+              "taskId": 9
+            }],
+            "visibleTasks": [],
+            "state": "observed",
+            "source": "getTasks",
+            "matchingTaskCount": 1
+          },
+          "launchCode": 0,
+          "selected": {
+            "action": "open",
+            "target": null
+          }
+        },
+        "command": "open"
+      },
+      "name": "open-alias"
+    },
+    {
+      "request": {
+        "args": {
+          "intent": {
+            "grantReadUriPermission": true,
+            "package": "video.app",
+            "mimeType": "video/mp4"
+          },
+          "url": "content://task/video/1"
+        },
+        "command": "open"
+      },
+      "response": {
+        "result": "done",
+        "reason": "The target package and UID are visible on the target display; App outcome is not verified",
+        "data": {
+          "launchCodeName": "START_TASK_TO_FRONT",
+          "handler": {
+            "uid": 10002,
+            "component": "video.app/video.app.Player",
+            "targetActivity": null,
+            "source": "IPackageManager.resolveIntent"
+          },
+          "grantReadUriPermission": true,
+          "dispatchStarted": true,
+          "resolvedType": "video/mp4",
+          "landing": {
+            "visibleTasksOmitted": 0,
+            "matchingTasks": [{
+              "uid": 10002,
+              "package": "video.app",
+              "activity": "video.app/video.app.Player",
+              "displayId": 0,
+              "userId": 0,
+              "taskId": 9
+            }],
+            "visibleTasks": [],
+            "state": "observed",
+            "source": "getTasks",
+            "matchingTaskCount": 1
+          },
+          "launchCode": 2,
+          "selected": {
+            "action": "open",
+            "target": null
+          }
+        },
+        "command": "open"
+      },
+      "name": "open-video"
+    },
+    {
+      "request": {
+        "args": {"url": "https://example.org"},
+        "command": "open"
+      },
+      "response": {
+        "result": "not sent",
+        "reason": "No concrete handler resolved; specify --component or --package",
+        "data": {
+          "handler": {
+            "uid": null,
+            "component": "android/com.android.internal.app.ResolverActivity",
+            "targetActivity": null,
+            "source": "IPackageManager.resolveIntent"
+          },
+          "candidates": [{
+            "uid": 10001,
+            "component": "contacts.app/contacts.app.EditorAlias",
+            "targetActivity": "contacts.app.Editor",
+            "launchMode": 0,
+            "documentLaunchMode": 0,
+            "source": "IPackageManager.queryIntentActivities"
+          }],
+          "grantReadUriPermission": false,
+          "dispatchStarted": false,
+          "resolvedType": null,
+          "handlerError": "No concrete platform handler",
+          "candidatesOmitted": 0,
+          "candidateCount": 1,
+          "selected": {
+            "action": "open",
+            "target": null
+          }
+        },
+        "command": "open"
+      },
+      "name": "open-resolver"
+    },
+    {
+      "request": {
+        "args": {"intent": {
+          "data": "content://contacts/Task 😀中文",
+          "action": "android.intent.action.INSERT",
+          "mimeType": "vnd.android.cursor.dir/contact"
+        }},
+        "command": "open"
+      },
+      "response": {
+        "result": "done",
+        "reason": "The target package and UID are visible on the target display; App outcome is not verified",
+        "data": {
+          "launchCodeName": "START_DELIVERED_TO_TOP",
+          "handler": {
+            "uid": 10001,
+            "component": "contacts.app/contacts.app.EditorAlias",
+            "targetActivity": "contacts.app.Editor",
+            "launchMode": 0,
+            "documentLaunchMode": 0,
+            "source": "IPackageManager.resolveIntent"
+          },
+          "grantReadUriPermission": false,
+          "dispatchStarted": true,
+          "resolvedType": "vnd.android.cursor.dir/contact",
+          "landing": {
+            "visibleTasksOmitted": 0,
+            "matchingTasks": [{
+              "uid": 10001,
+              "package": "contacts.app",
+              "activity": "contacts.app/contacts.app.Editor",
+              "displayId": 0,
+              "userId": 0,
+              "taskId": 9
+            }],
+            "visibleTasks": [],
+            "state": "observed",
+            "source": "getTasks",
+            "matchingTaskCount": 1
+          },
+          "launchCode": 3,
+          "selected": {
+            "action": "open",
+            "target": null
+          }
+        },
+        "command": "open"
+      },
+      "name": "open-delivered"
+    },
+    {
+      "request": {
+        "args": {"intent": {
+          "data": "content://contacts/Task 😀中文",
+          "action": "android.intent.action.INSERT",
+          "mimeType": "vnd.android.cursor.dir/contact"
+        }},
+        "command": "open"
+      },
+      "response": {
+        "result": "UNKNOWN",
+        "reason": "Activity launch returned; target visibility has not been confirmed",
+        "data": {
+          "launchCodeName": "START_SUCCESS",
+          "landingError": {
+            "code": "workerFailure",
+            "message": "Task service unavailable"
+          },
+          "handler": {
+            "uid": 10001,
+            "component": "contacts.app/contacts.app.EditorAlias",
+            "targetActivity": "contacts.app.Editor",
+            "launchMode": 0,
+            "documentLaunchMode": 0,
+            "source": "IPackageManager.resolveIntent"
+          },
+          "grantReadUriPermission": false,
+          "dispatchStarted": true,
+          "resolvedType": "vnd.android.cursor.dir/contact",
+          "landing": {
+            "reason": "Live task inspection could not confirm target visibility",
+            "state": "unknown"
+          },
+          "launchCode": 0,
+          "selected": {
+            "action": "open",
+            "target": null
+          }
+        },
+        "command": "open"
+      },
+      "name": "open-landing-error"
+    },
+    {
+      "request": {
+        "args": {"intent": {
+          "data": "content://contacts/Task 😀中文",
+          "action": "android.intent.action.INSERT",
+          "mimeType": "vnd.android.cursor.dir/contact"
+        }},
+        "command": "open"
+      },
+      "response": {
+        "result": "done",
+        "reason": "The target package and UID are visible on the target display; App outcome is not verified",
+        "data": {
+          "launchCodeName": "START_SUCCESS",
+          "handler": {
+            "uid": 10001,
+            "component": "contacts.app/contacts.app.EditorAlias",
+            "targetActivity": "contacts.app.Editor",
+            "launchMode": 0,
+            "documentLaunchMode": 0,
+            "source": "IPackageManager.resolveIntent"
+          },
+          "grantReadUriPermission": false,
+          "dispatchStarted": true,
+          "resolvedType": "vnd.android.cursor.dir/contact",
+          "landing": {
+            "visibleTasksOmitted": 0,
+            "matchingTasks": [{
+              "uid": 10001,
+              "package": "contacts.app",
+              "activity": "contacts.app/contacts.app.Editor",
+              "displayId": 7,
+              "userId": 0,
+              "taskId": 9
+            }],
+            "visibleTasks": [],
+            "state": "observed",
+            "source": "getTasks",
+            "matchingTaskCount": 1
+          },
+          "launchCode": 0,
+          "preflight": {
+            "liveCount": 0,
+            "conflicts": [],
+            "state": "clear",
+            "source": "getTasks",
+            "conflictsOmitted": 0
+          },
+          "selected": {
+            "action": "open",
+            "target": null
+          }
+        },
+        "command": "open"
+      },
+      "name": "open-virtual"
+    },
+    {
+      "request": {
+        "args": {"intent": {
+          "data": "content://contacts/Task 😀中文",
+          "action": "android.intent.action.INSERT",
+          "mimeType": "vnd.android.cursor.dir/contact"
+        }},
+        "command": "open"
+      },
+      "response": {
+        "result": "done",
+        "reason": "The target package and UID are visible on the target display; App outcome is not verified",
+        "data": {
+          "launchCodeName": "START_SUCCESS",
+          "handler": {
+            "uid": 10001,
+            "component": "contacts.app/contacts.app.EditorAlias",
+            "targetActivity": "contacts.app.Editor",
+            "launchMode": 0,
+            "documentLaunchMode": 0,
+            "source": "IPackageManager.resolveIntent"
+          },
+          "grantReadUriPermission": false,
+          "dispatchStarted": true,
+          "resolvedType": "vnd.android.cursor.dir/contact",
+          "landing": {
+            "visibleTasksOmitted": 0,
+            "matchingTasks": [
+              {
+                "uid": 10001,
+                "package": "contacts.app",
+                "activity": "contacts.app/contacts.app.Editor",
+                "displayId": 0,
+                "userId": 0,
+                "taskId": 1
+              },
+              {
+                "uid": 10001,
+                "package": "contacts.app",
+                "activity": "contacts.app/contacts.app.Editor",
+                "displayId": 0,
+                "userId": 0,
+                "taskId": 2
+              },
+              {
+                "uid": 10001,
+                "package": "contacts.app",
+                "activity": "contacts.app/contacts.app.Editor",
+                "displayId": 0,
+                "userId": 0,
+                "taskId": 3
+              }
+            ],
+            "visibleTasks": [],
+            "state": "observed",
+            "source": "getTasks",
+            "matchingTaskCount": 3
+          },
+          "launchCode": 0,
+          "selected": {
+            "action": "open",
+            "target": null
+          }
+        },
+        "command": "open"
+      },
+      "name": "open-multiple-match"
+    },
+    {
+      "request": {
+        "args": {"intent": {
+          "data": "content://contacts/Task 😀中文",
+          "action": "android.intent.action.INSERT",
+          "mimeType": "vnd.android.cursor.dir/contact"
+        }},
+        "command": "open"
+      },
+      "response": {
+        "result": "UNKNOWN",
+        "reason": "Activity launch was sent; target visibility was not confirmed",
+        "data": {
+          "launchCodeName": "START_SUCCESS",
+          "handler": {
+            "uid": 10001,
+            "component": "contacts.app/contacts.app.EditorAlias",
+            "targetActivity": "contacts.app.Editor",
+            "launchMode": 0,
+            "documentLaunchMode": 0,
+            "source": "IPackageManager.resolveIntent"
+          },
+          "grantReadUriPermission": false,
+          "dispatchStarted": true,
+          "resolvedType": "vnd.android.cursor.dir/contact",
+          "landing": {
+            "visibleTasksOmitted": 0,
+            "matchingTasks": [],
+            "visibleTasks": [{
+              "uid": 10001,
+              "package": "other.app",
+              "activity": "other.app/contacts.app.Editor",
+              "displayId": 0,
+              "userId": 0,
+              "taskId": 9
+            }],
+            "state": "unknown",
+            "source": "getTasks",
+            "matchingTaskCount": 0
+          },
+          "launchCode": 0,
+          "selected": {
+            "action": "open",
+            "target": null
+          }
+        },
+        "command": "open"
+      },
+      "name": "open-unmatched"
+    },
+    {
+      "request": {
+        "args": {"intent": {
+          "data": "content://contacts/Task 😀中文",
+          "action": "android.intent.action.INSERT",
+          "mimeType": "vnd.android.cursor.dir/contact"
+        }},
+        "command": "open"
+      },
+      "response": {
+        "result": "UNKNOWN",
+        "reason": "Activity launch returned; target visibility has not been confirmed",
+        "data": {
+          "launchCodeName": "START_SUCCESS",
+          "handler": {
+            "uid": 10001,
+            "component": "contacts.app/contacts.app.EditorAlias",
+            "targetActivity": "contacts.app.Editor",
+            "launchMode": 0,
+            "documentLaunchMode": 0,
+            "source": "IPackageManager.resolveIntent"
+          },
+          "grantReadUriPermission": false,
+          "dispatchStarted": true,
+          "resolvedType": "vnd.android.cursor.dir/contact",
+          "landing": {
+            "reason": "Launch landing awaits post-action observation",
+            "state": "pending"
+          },
+          "launchCode": 0,
+          "snapshotError": "Request budget exhausted before snapshot delivery",
+          "selected": {
+            "action": "open",
+            "target": null
+          }
+        },
+        "command": "open"
+      },
+      "name": "open-pending"
+    },
+    {
+      "request": {
+        "args": {
+          "moveExisting": true,
+          "intent": {
+            "data": "content://contacts/Task 😀中文",
+            "action": "android.intent.action.INSERT",
+            "mimeType": "vnd.android.cursor.dir/contact"
+          }
+        },
+        "command": "open"
+      },
+      "response": {
+        "result": "done",
+        "reason": "The target package and UID are visible on the target display; App outcome is not verified",
+        "data": {
+          "launchCodeName": "START_SUCCESS",
+          "handler": {
+            "uid": 10001,
+            "component": "contacts.app/contacts.app.EditorAlias",
+            "targetActivity": "contacts.app.Editor",
+            "launchMode": 0,
+            "documentLaunchMode": 0,
+            "source": "IPackageManager.resolveIntent"
+          },
+          "grantReadUriPermission": false,
+          "dispatchStarted": true,
+          "resolvedType": "vnd.android.cursor.dir/contact",
+          "landing": {
+            "visibleTasksOmitted": 0,
+            "matchingTasks": [{
+              "uid": 10001,
+              "package": "contacts.app",
+              "activity": "contacts.app/contacts.app.Editor",
+              "displayId": 7,
+              "userId": 0,
+              "taskId": 9
+            }],
+            "visibleTasks": [],
+            "state": "observed",
+            "source": "getTasks",
+            "matchingTaskCount": 1
+          },
+          "launchCode": 0,
+          "preflight": {
+            "bypassedWithMoveExisting": true,
+            "liveCount": 1,
+            "conflicts": [{
+              "realActivity": "contacts.app/contacts.app.Editor",
+              "visible": true,
+              "topActivityInfo": {
+                "uid": 10001,
+                "component": "contacts.app/contacts.app.EditorAlias",
+                "targetActivity": "contacts.app.Editor",
+                "launchMode": 0,
+                "documentLaunchMode": 0,
+                "source": "live.topActivityInfo"
+              },
+              "topActivity": "contacts.app/contacts.app.EditorAlias",
+              "baseIntentComponent": "contacts.app/contacts.app.EditorAlias",
+              "displayId": 0,
+              "baseActivity": "contacts.app/contacts.app.EditorAlias",
+              "origActivity": "contacts.app/contacts.app.EditorAlias",
+              "userId": 0,
+              "taskId": 9
+            }],
+            "state": "conflict",
+            "source": "getTasks",
+            "conflictsOmitted": 0
+          },
+          "selected": {
+            "action": "open",
+            "target": null
+          },
+          "taskMovement": {
+            "unexpectedTasks": [],
+            "movedTasks": [{
+              "realActivity": "contacts.app/contacts.app.Editor",
+              "visible": true,
+              "topActivityInfo": {
+                "uid": 10001,
+                "component": "contacts.app/contacts.app.EditorAlias",
+                "targetActivity": "contacts.app.Editor",
+                "launchMode": 0,
+                "documentLaunchMode": 0,
+                "source": "live.topActivityInfo"
+              },
+              "topActivity": "contacts.app/contacts.app.EditorAlias",
+              "baseIntentComponent": "contacts.app/contacts.app.EditorAlias",
+              "displayId": 7,
+              "baseActivity": "contacts.app/contacts.app.EditorAlias",
+              "origActivity": "contacts.app/contacts.app.EditorAlias",
+              "userId": 0,
+              "taskId": 9
+            }]
+          }
+        },
+        "command": "open"
+      },
+      "name": "open-move-existing"
+    },
+    {
+      "request": {
+        "args": {"intent": {
+          "data": "content://contacts/Task 😀中文",
+          "action": "android.intent.action.INSERT",
+          "mimeType": "vnd.android.cursor.dir/contact"
+        }},
+        "command": "open"
+      },
+      "response": {
+        "result": "UNKNOWN",
+        "reason": "Activity launch already happened and moved external tasks to the work display; do not repeat it; tell the user which Apps moved",
+        "data": {
+          "launchCodeName": "START_SUCCESS",
+          "handler": {
+            "uid": 10001,
+            "component": "contacts.app/contacts.app.EditorAlias",
+            "targetActivity": "contacts.app.Editor",
+            "launchMode": 0,
+            "documentLaunchMode": 0,
+            "source": "IPackageManager.resolveIntent"
+          },
+          "grantReadUriPermission": false,
+          "dispatchStarted": true,
+          "resolvedType": "vnd.android.cursor.dir/contact",
+          "landing": {
+            "reason": "External task movement takes priority over landing confirmation",
+            "state": "unknown"
+          },
+          "launchCode": 0,
+          "preflight": {
+            "liveCount": 1,
+            "conflicts": [],
+            "state": "clear",
+            "source": "getTasks",
+            "conflictsOmitted": 0
+          },
+          "selected": {
+            "action": "open",
+            "target": null
+          },
+          "taskMovement": {
+            "unexpectedTasks": [{
+              "realActivity": "browser.app/Browser",
+              "visible": true,
+              "topActivityInfo": {
+                "uid": 10002,
+                "component": "browser.app/browser.app.Browser",
+                "targetActivity": null,
+                "source": "live.topActivityInfo"
+              },
+              "topActivity": "browser.app/Browser",
+              "baseIntentComponent": "browser.app/Browser",
+              "displayId": 7,
+              "baseActivity": "browser.app/Browser",
+              "origActivity": null,
+              "userId": 0,
+              "taskId": 30
+            }],
+            "movedTasks": []
+          }
+        },
+        "error": {
+          "code": "unexpectedTaskMove",
+          "message": "External tasks moved during this open; the launch must not be repeated"
+        },
+        "command": "open"
+      },
+      "name": "open-unexpected-task-move"
+    },
+    {
+      "request": {
+        "args": {"package": "contacts.app"},
+        "command": "open"
+      },
+      "response": {
+        "result": "done",
+        "reason": "The target task is visible on the target display under a system permission prompt; App outcome is not verified",
+        "data": {
+          "launchCodeName": "START_SUCCESS",
+          "handler": {
+            "uid": 10001,
+            "component": "contacts.app/contacts.app.EditorAlias",
+            "targetActivity": "contacts.app.Editor",
+            "launchMode": 0,
+            "documentLaunchMode": 0,
+            "source": "IPackageManager.resolveIntent"
+          },
+          "grantReadUriPermission": false,
+          "dispatchStarted": true,
+          "resolvedType": null,
+          "landing": {
+            "visibleTasksOmitted": 0,
+            "matchingTasks": [{
+              "uid": 10020,
+              "package": "permission.controller",
+              "activity": "permission.controller/permission.controller.Grant",
+              "confirmation": "permissionPrompt",
+              "taskIdentityComponent": "contacts.app/contacts.app.EditorAlias",
+              "displayId": 0,
+              "userId": 0,
+              "taskId": 9
+            }],
+            "visibleTasks": [],
+            "state": "observed",
+            "source": "getTasks",
+            "matchingTaskCount": 1
+          },
+          "launchCode": 0,
+          "selected": {
+            "action": "open",
+            "target": null
+          }
+        },
+        "command": "open"
+      },
+      "name": "open-permission-prompt"
+    },
+    {
+      "request": {
+        "args": {"package": "contacts.app"},
+        "command": "open"
+      },
+      "response": {
+        "result": "done",
+        "reason": "The target task is visible on the target display under a system permission prompt; App outcome is not verified",
+        "data": {
+          "launchCodeName": "START_SUCCESS",
+          "handler": {
+            "uid": 10001,
+            "component": "contacts.app/contacts.app.EditorAlias",
+            "targetActivity": "contacts.app.Editor",
+            "launchMode": 0,
+            "documentLaunchMode": 0,
+            "source": "IPackageManager.resolveIntent"
+          },
+          "grantReadUriPermission": false,
+          "dispatchStarted": true,
+          "resolvedType": null,
+          "landing": {
+            "visibleTasksOmitted": 0,
+            "matchingTasks": [{
+              "uid": 10020,
+              "package": "permission.controller",
+              "activity": "permission.controller/permission.controller.Grant",
+              "confirmation": "permissionPrompt",
+              "taskIdentityComponent": "contacts.app/contacts.app.EditorAlias",
+              "displayId": 7,
+              "userId": 0,
+              "taskId": 9
+            }],
+            "visibleTasks": [],
+            "state": "observed",
+            "source": "getTasks",
+            "matchingTaskCount": 1
+          },
+          "launchCode": 0,
+          "preflight": {
+            "liveCount": 0,
+            "conflicts": [],
+            "state": "clear",
+            "source": "getTasks",
+            "conflictsOmitted": 0
+          },
+          "selected": {
+            "action": "open",
+            "target": null
+          }
+        },
+        "command": "open"
+      },
+      "name": "open-permission-prompt-virtual"
+    },
+    {
+      "request": {
+        "args": {"package": "contacts.app"},
+        "command": "open"
+      },
+      "response": {
+        "result": "done",
+        "reason": "The target package and UID are visible on the target display; App outcome is not verified",
+        "data": {
+          "launchCodeName": "START_SUCCESS",
+          "handler": {
+            "uid": 10001,
+            "component": "contacts.app/contacts.app.EditorAlias",
+            "targetActivity": "contacts.app.Editor",
+            "launchMode": 0,
+            "documentLaunchMode": 0,
+            "source": "IPackageManager.resolveIntent"
+          },
+          "grantReadUriPermission": false,
+          "dispatchStarted": true,
+          "resolvedType": null,
+          "landing": {
+            "visibleTasksOmitted": 0,
+            "matchingTasks": [{
+              "uid": 10001,
+              "package": "contacts.app",
+              "activity": "contacts.app/contacts.app.Editor",
+              "displayId": 0,
+              "userId": 0,
+              "taskId": 9
+            }],
+            "visibleTasks": [],
+            "state": "observed",
+            "source": "getTasks",
+            "matchingTaskCount": 1
+          },
+          "launchCode": 0,
+          "permissionPromptError": {
+            "code": "workerFailure",
+            "message": "Permission controller unavailable"
+          },
+          "selected": {
+            "action": "open",
+            "target": null
+          }
+        },
+        "command": "open"
+      },
+      "name": "open-permission-error-recovered"
+    },
+    {
+      "request": {
+        "args": {"package": "contacts.app"},
+        "command": "open"
+      },
+      "response": {
+        "result": "done",
+        "reason": "The target package and UID are visible on the target display; App outcome is not verified",
+        "data": {
+          "launchCodeName": "START_SUCCESS",
+          "handler": {
+            "uid": 10001,
+            "component": "contacts.app/contacts.app.EditorAlias",
+            "targetActivity": "contacts.app.Editor",
+            "launchMode": 0,
+            "documentLaunchMode": 0,
+            "source": "IPackageManager.resolveIntent"
+          },
+          "grantReadUriPermission": false,
+          "dispatchStarted": true,
+          "resolvedType": null,
+          "landing": {
+            "visibleTasksOmitted": 0,
+            "matchingTasks": [{
+              "uid": 10001,
+              "package": "contacts.app",
+              "activity": "contacts.app/contacts.app.Editor",
+              "displayId": 7,
+              "userId": 0,
+              "taskId": 9
+            }],
+            "visibleTasks": [],
+            "state": "observed",
+            "source": "getTasks",
+            "matchingTaskCount": 1
+          },
+          "launchCode": 0,
+          "permissionPromptError": {
+            "code": "workerFailure",
+            "message": "Permission controller unavailable"
+          },
+          "preflight": {
+            "liveCount": 0,
+            "conflicts": [],
+            "state": "clear",
+            "source": "getTasks",
+            "conflictsOmitted": 0
+          },
+          "selected": {
+            "action": "open",
+            "target": null
+          }
+        },
+        "command": "open"
+      },
+      "name": "open-permission-error-recovered-virtual"
+    },
+    {
+      "request": {
+        "args": {"package": "contacts.app"},
+        "command": "open"
+      },
+      "response": {
+        "result": "UNKNOWN",
+        "reason": "Activity launch already happened and moved external tasks to the work display; do not repeat it; tell the user which Apps moved",
+        "data": {
+          "launchCodeName": "START_SUCCESS",
+          "handler": {
+            "uid": 10001,
+            "component": "contacts.app/contacts.app.EditorAlias",
+            "targetActivity": "contacts.app.Editor",
+            "launchMode": 0,
+            "documentLaunchMode": 0,
+            "source": "IPackageManager.resolveIntent"
+          },
+          "grantReadUriPermission": false,
+          "dispatchStarted": true,
+          "resolvedType": null,
+          "landing": {
+            "reason": "External task movement takes priority over landing confirmation",
+            "state": "unknown"
+          },
+          "launchCode": 0,
+          "permissionPromptError": {
+            "code": "workerFailure",
+            "message": "Permission controller unavailable"
+          },
+          "preflight": {
+            "liveCount": 1,
+            "conflicts": [],
+            "state": "clear",
+            "source": "getTasks",
+            "conflictsOmitted": 0
+          },
+          "selected": {
+            "action": "open",
+            "target": null
+          },
+          "taskMovement": {
+            "unexpectedTasks": [{
+              "realActivity": null,
+              "visible": true,
+              "topActivityInfo": {
+                "uid": 10030,
+                "component": "other.app/other.app.Other",
+                "targetActivity": null,
+                "source": "live.topActivityInfo"
+              },
+              "topActivity": "other.app/other.app.Other",
+              "baseIntentComponent": null,
+              "displayId": 7,
+              "baseActivity": "other.app/Other",
+              "origActivity": null,
+              "userId": 0,
+              "taskId": 30
+            }],
+            "movedTasks": []
+          }
+        },
+        "error": {
+          "code": "unexpectedTaskMove",
+          "message": "External tasks moved during this open; the launch must not be repeated"
+        },
+        "command": "open"
+      },
+      "name": "open-permission-error-unexpected-task-move"
+    },
+    {
+      "request": {
+        "args": {"discardTasks": true},
+        "command": "session.close"
+      },
+      "response": {
+        "result": "done",
+        "reason": "Session ended; UI cleanup confirmed",
+        "data": {
+          "taskDisposition": {
+            "unreturnedTasks": [],
+            "destroyed": true,
+            "rescueTasks": [{
+              "realActivity": "contacts.app/contacts.app.Editor",
+              "visible": true,
+              "topActivityInfo": {
+                "uid": 10001,
+                "component": "contacts.app/contacts.app.EditorAlias",
+                "targetActivity": "contacts.app.Editor",
+                "launchMode": 0,
+                "documentLaunchMode": 0,
+                "source": "live.topActivityInfo"
+              },
+              "topActivity": "contacts.app/contacts.app.EditorAlias",
+              "baseIntentComponent": "contacts.app/contacts.app.EditorAlias",
+              "source": "moved",
+              "displayId": 7,
+              "baseActivity": "contacts.app/contacts.app.EditorAlias",
+              "origActivity": "contacts.app/contacts.app.EditorAlias",
+              "userId": 0,
+              "taskId": 9
+            }],
+            "state": "discard",
+            "displayId": 7,
+            "disposableTasks": [{
+              "realActivity": "contacts.app/contacts.app.Editor",
+              "visible": true,
+              "topActivityInfo": {
+                "uid": 10001,
+                "component": "contacts.app/contacts.app.EditorAlias",
+                "targetActivity": "contacts.app.Editor",
+                "launchMode": 0,
+                "documentLaunchMode": 0,
+                "source": "live.topActivityInfo"
+              },
+              "topActivity": "contacts.app/contacts.app.EditorAlias",
+              "baseIntentComponent": "contacts.app/contacts.app.EditorAlias",
+              "displayId": 7,
+              "baseActivity": "contacts.app/contacts.app.EditorAlias",
+              "origActivity": "contacts.app/contacts.app.EditorAlias",
+              "userId": 0,
+              "taskId": 12
+            }],
+            "returnedTasks": []
+          },
+          "previousSession": "task",
+          "target": null
+        },
+        "command": "session close"
+      },
+      "name": "session-close-discard"
+    },
+    {
+      "request": {
+        "args": {},
+        "command": "session.close"
+      },
+      "response": {
+        "result": "done",
+        "reason": "Session ended; UI cleanup confirmed",
+        "data": {
+          "taskDisposition": {
+            "unreturnedTasks": [],
+            "destroyed": true,
+            "rescueTasks": [{
+              "realActivity": "contacts.app/contacts.app.Editor",
+              "visible": true,
+              "topActivityInfo": {
+                "uid": 10001,
+                "component": "contacts.app/contacts.app.EditorAlias",
+                "targetActivity": "contacts.app.Editor",
+                "launchMode": 0,
+                "documentLaunchMode": 0,
+                "source": "live.topActivityInfo"
+              },
+              "topActivity": "contacts.app/contacts.app.EditorAlias",
+              "baseIntentComponent": "contacts.app/contacts.app.EditorAlias",
+              "source": "moved",
+              "displayId": 7,
+              "baseActivity": "contacts.app/contacts.app.EditorAlias",
+              "origActivity": "contacts.app/contacts.app.EditorAlias",
+              "userId": 0,
+              "taskId": 9
+            }],
+            "state": "returned",
+            "displayId": 7,
+            "disposableTasks": [{
+              "realActivity": "contacts.app/contacts.app.Editor",
+              "visible": true,
+              "topActivityInfo": {
+                "uid": 10001,
+                "component": "contacts.app/contacts.app.EditorAlias",
+                "targetActivity": "contacts.app.Editor",
+                "launchMode": 0,
+                "documentLaunchMode": 0,
+                "source": "live.topActivityInfo"
+              },
+              "topActivity": "contacts.app/contacts.app.EditorAlias",
+              "baseIntentComponent": "contacts.app/contacts.app.EditorAlias",
+              "displayId": 7,
+              "baseActivity": "contacts.app/contacts.app.EditorAlias",
+              "origActivity": "contacts.app/contacts.app.EditorAlias",
+              "userId": 0,
+              "taskId": 12
+            }],
+            "returnedTasks": [{
+              "realActivity": "contacts.app/contacts.app.Editor",
+              "visible": true,
+              "topActivityInfo": {
+                "uid": 10001,
+                "component": "contacts.app/contacts.app.EditorAlias",
+                "targetActivity": "contacts.app.Editor",
+                "launchMode": 0,
+                "documentLaunchMode": 0,
+                "source": "live.topActivityInfo"
+              },
+              "topActivity": "contacts.app/contacts.app.EditorAlias",
+              "baseIntentComponent": "contacts.app/contacts.app.EditorAlias",
+              "source": "moved",
+              "displayId": 0,
+              "baseActivity": "contacts.app/contacts.app.EditorAlias",
+              "origActivity": "contacts.app/contacts.app.EditorAlias",
+              "userId": 0,
+              "taskId": 9
+            }]
+          },
+          "previousSession": "task",
+          "target": null
+        },
+        "command": "session close"
+      },
+      "name": "session-close-returned"
+    },
+    {
+      "request": {
+        "args": {},
+        "command": "session.close"
+      },
+      "response": {
+        "result": "failed",
+        "reason": "Some tasks were not returned; the session and work display are retained",
+        "data": {
+          "taskDisposition": {
+            "unreturnedTasks": [{
+              "realActivity": "contacts.app/contacts.app.Editor",
+              "returnError": {
+                "code": "workerFailure",
+                "message": "Task entry is not exported"
+              },
+              "visible": true,
+              "topActivityInfo": {
+                "uid": 10001,
+                "component": "contacts.app/contacts.app.EditorAlias",
+                "targetActivity": "contacts.app.Editor",
+                "launchMode": 0,
+                "documentLaunchMode": 0,
+                "source": "live.topActivityInfo"
+              },
+              "topActivity": "contacts.app/contacts.app.EditorAlias",
+              "baseIntentComponent": "contacts.app/contacts.app.EditorAlias",
+              "source": "moved",
+              "displayId": 7,
+              "baseActivity": "contacts.app/contacts.app.EditorAlias",
+              "origActivity": "contacts.app/contacts.app.EditorAlias",
+              "userId": 0,
+              "taskId": 9
+            }],
+            "destroyed": false,
+            "rescueTasks": [{
+              "realActivity": "contacts.app/contacts.app.Editor",
+              "visible": true,
+              "topActivityInfo": {
+                "uid": 10001,
+                "component": "contacts.app/contacts.app.EditorAlias",
+                "targetActivity": "contacts.app.Editor",
+                "launchMode": 0,
+                "documentLaunchMode": 0,
+                "source": "live.topActivityInfo"
+              },
+              "topActivity": "contacts.app/contacts.app.EditorAlias",
+              "baseIntentComponent": "contacts.app/contacts.app.EditorAlias",
+              "source": "moved",
+              "displayId": 7,
+              "baseActivity": "contacts.app/contacts.app.EditorAlias",
+              "origActivity": "contacts.app/contacts.app.EditorAlias",
+              "userId": 0,
+              "taskId": 9
+            }],
+            "state": "partial",
+            "displayId": 7,
+            "disposableTasks": [{
+              "realActivity": "contacts.app/contacts.app.Editor",
+              "visible": true,
+              "topActivityInfo": {
+                "uid": 10001,
+                "component": "contacts.app/contacts.app.EditorAlias",
+                "targetActivity": "contacts.app.Editor",
+                "launchMode": 0,
+                "documentLaunchMode": 0,
+                "source": "live.topActivityInfo"
+              },
+              "topActivity": "contacts.app/contacts.app.EditorAlias",
+              "baseIntentComponent": "contacts.app/contacts.app.EditorAlias",
+              "displayId": 7,
+              "baseActivity": "contacts.app/contacts.app.EditorAlias",
+              "origActivity": "contacts.app/contacts.app.EditorAlias",
+              "userId": 0,
+              "taskId": 12
+            }],
+            "returnedTasks": []
+          },
+          "target": {
+            "kind": "virtual",
+            "displayId": 7
+          }
+        },
+        "error": {
+          "code": "workerFailure",
+          "message": "Task entry is not exported"
+        },
+        "command": "session close"
+      },
+      "name": "session-close-partial"
+    },
+    {
+      "request": {
+        "args": {},
+        "command": "session.close"
+      },
+      "response": {
+        "result": "not sent",
+        "reason": "Task inspection failed; keep the work display or use --discard-tasks",
+        "data": {
+          "taskDisposition": {
+            "unreturnedTasks": [],
+            "destroyed": false,
+            "rescueTasks": [],
+            "state": "inspectionFailed",
+            "displayId": 7,
+            "disposableTasks": [],
+            "returnedTasks": [],
+            "inspectionError": {
+              "code": "workerFailure",
+              "message": "Task inspection unavailable"
+            }
+          },
+          "target": {
+            "kind": "virtual",
+            "displayId": 7
+          }
+        },
+        "error": {
+          "code": "workerFailure",
+          "message": "Task inspection unavailable"
+        },
+        "command": "session close"
+      },
+      "name": "session-close-inspectionFailed"
+    }
+  "sessionResults": [
+    {
+      "response": {
+        "result": "done",
+        "reason": "Session ended; UI cleanup confirmed",
+        "data": {
+          "previousSession": "task",
+          "target": null
+        },
+        "command": "session close"
+      },
+      "name": "session-closed"
+    },
+    {
+      "response": {
+        "result": "done",
+        "reason": "UI cleanup unconfirmed; ask the user to use Stop idle executor, then Refresh status on the device: UiAutomation registration release is unconfirmed; Session ended",
+        "exit": 3,
+        "data": {
+          "cleanupError": {
+            "code": "uiCleanup",
+            "message": "UiAutomation registration release is unconfirmed"
+          },
+          "previousSession": "task",
+          "target": null
+        },
+        "command": "session close"
+      },
+      "name": "cleanup-unconfirmed"
+    },
+    {
+      "response": {
+        "result": "done",
+        "reason": "No current session; UI cleanup confirmed",
+        "data": {
+          "previousSession": null,
+          "target": null
+        },
+        "command": "session close"
+      },
+      "name": "cleanup-retried"
+    },
+    {
+      "response": {
+        "result": "done",
+        "reason": "Session ended; UI cleanup execution has not finished; Request budget exhausted before session close execution finished",
+        "exit": 3,
+        "data": {
+          "previousSession": "task",
+          "target": null
+        },
+        "error": {
+          "code": "timeout",
+          "message": "Request budget exhausted before session close execution finished"
+        },
+        "command": "session close"
+      },
+      "name": "cleanup-queued-timeout"
+    },
+    {
+      "response": {
+        "result": "done",
+        "reason": "Session ended; UI cleanup confirmed; Request budget exhausted",
+        "exit": 3,
+        "data": {
+          "previousSession": "task",
+          "target": null
+        },
+        "error": {
+          "code": "timeout",
+          "message": "Request budget exhausted"
+        },
+        "command": "session close"
+      },
+      "name": "close-timeout-clean"
     }
   ],
   "entityForms": [
@@ -1389,6 +2738,10 @@
       "name": "publication-rejected"
     }
   ],
+  "sessionKinds": [
+    "main",
+    "virtual"
+  ],
   "projected": {
     "sequence": 7,
     "keyboard": "hidden",
@@ -1667,6 +3020,85 @@
     "pair.register",
     "status",
     "ui.read"
+  ],
+  "sessionManagementResults": [
+    {
+      "request": {
+        "args": {
+          "idleSeconds": 600,
+          "replace": false
+        },
+        "command": "session.open"
+      },
+      "response": {
+        "result": "done",
+        "reason": "Target established",
+        "data": {
+          "previousSession": null,
+          "target": {
+            "kind": "main",
+            "displayId": 0
+          }
+        },
+        "command": "session open"
+      },
+      "name": "main-created"
+    },
+    {
+      "request": {
+        "args": {
+          "idleSeconds": 2,
+          "replace": false
+        },
+        "command": "session.open"
+      },
+      "response": {
+        "result": "done",
+        "reason": "Target reused; idle configuration unchanged",
+        "data": {
+          "previousSession": "task",
+          "target": {
+            "kind": "main",
+            "displayId": 0
+          }
+        },
+        "command": "session open"
+      },
+      "name": "main-reused"
+    },
+    {
+      "request": {
+        "args": {"displayKind": "main"},
+        "command": "session.takeover"
+      },
+      "response": {
+        "result": "done",
+        "reason": "Target established",
+        "data": {
+          "previousSession": "task",
+          "target": {
+            "kind": "main",
+            "displayId": 0
+          }
+        },
+        "command": "session takeover"
+      },
+      "name": "main-taken-over"
+    },
+    {
+      "name": "caller-expired",
+      "callerStatus": {
+        "idleSeconds": 0,
+        "file": 0,
+        "ui": 0,
+        "shell": 0,
+        "name": null,
+        "idleRemainingSeconds": null,
+        "pairingName": null,
+        "callerState": "expired",
+        "target": null
+      }
+    }
   ],
   "shellCleanupFailure": {
     "result": "failed",

@@ -28,7 +28,8 @@ class WorkerService(
     private val appUid = context.applicationInfo.uid
     private val workerLock = WorkerLock()
     private val workerId = token()
-    private val sessions: Sessions = Sessions(SystemClock::elapsedRealtime) { lease -> ui.clear(lease) }
+    private val sessions: Sessions =
+        Sessions(SystemClock::elapsedRealtime, { ui.cleanupFailure }) { lease -> ui.clear(lease) }
     private val ui: UiBackend = UiBackend(context, sessions, workerId)
     private val shell = ShellJobs(context, sessions, workerLock.directory, workerLock::check)
     private val files = FileJobs(sessions)
@@ -71,46 +72,28 @@ class WorkerService(
                 outcome(method, data = status(sessions.callerStatus(owner), owner))
             } else {
                 if (method !in RpcMethods.ALLOWED_WHILE_STOPPING) accepting()
-                when (method) {
-                    "file.begin" -> files.start(owner, body.getJSONObject("args"))
-                    "file.get", "file.cancel", "file.chunk", "file.finish" -> files.call(owner, method, body.getJSONObject("args"))
-                    "shell.start" -> shell.start(owner, body.getJSONObject("args"))
-                    "job.get" -> shell.get(owner, body.getJSONObject("args"))
-                    "job.cancel" -> shell.cancel(owner, body.getJSONObject("args"))
-                    "output.read" -> shell.output(owner, body.getJSONObject("args"))
-                    "session.open", "session.close", "session.takeover" ->
-                        sessionCommand(
-                            method,
-                            owner,
-                            body.getJSONObject("args"),
-                        )
-                    "ui.read" -> ui.delivery.read(owner, body.getJSONObject("args"))
-                    in RpcMethods.UI_COMMANDS -> ui.execute(owner, method, body.getJSONObject("args"), deadline)
-                    else -> throw Rejected("method", "Unsupported worker method")
-                }
+                dispatch(owner, method, body.getJSONObject("args"), deadline)
             }
         }
 
-    private fun sessionCommand(
-        method: String,
+    private fun dispatch(
         owner: SessionOwner,
+        method: String,
         args: JSONObject,
+        deadline: Long,
     ): JSONObject =
         when (method) {
-            "session.open" -> {
-                val seconds = args.getLong("idleSeconds")
-                if (seconds !in 1L..MAX_IDLE_SECONDS) throw Rejected("idle", "Idle timeout must be 1 to $MAX_IDLE_SECONDS seconds")
-                sessions.open(owner, idleMs = TimeUnit.SECONDS.toMillis(seconds))
-                outcome("session open", reason = "${displayName(owner.name)}; refs and images cleared")
-            }
-            "session.close" -> {
-                sessions.close(owner)
-                outcome("session close", reason = "refs and images cleared")
-            }
-            else -> {
-                val previous = sessions.takeover(owner)
-                outcome("session", reason = "took over ${previous?.let(::displayName) ?: "idle device"}; refs and images cleared")
-            }
+            "file.begin" -> files.start(owner, args)
+            "file.get", "file.cancel", "file.chunk", "file.finish" -> files.call(owner, method, args)
+            "shell.start" -> shell.start(owner, args)
+            "job.get" -> shell.get(owner, args)
+            "job.cancel" -> shell.cancel(owner, args)
+            "output.read" -> shell.output(owner, args)
+            in RpcMethods.SESSION_COMMANDS -> ui.targets.execute(owner, method, args, deadline)
+            "ui.read" -> ui.delivery.read(owner, args)
+            in RpcMethods.DEVICE_UI_COMMANDS -> ui.wake(owner, args, deadline)
+            in RpcMethods.UI_COMMANDS -> ui.execute(owner, method, args, deadline)
+            else -> throw Rejected("method", "Unsupported worker method")
         }
 
     override fun release(
@@ -196,8 +179,4 @@ class WorkerService(
         } catch (error: Exception) {
             json("error" to problem(error), "uncertain" to uncertain(error)).toString()
         }
-
-    private companion object {
-        const val MAX_IDLE_SECONDS = 86400L
-    }
 }

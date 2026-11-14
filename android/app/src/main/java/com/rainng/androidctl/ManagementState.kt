@@ -108,6 +108,8 @@ internal data class SessionStatus(
     val shell: Int,
     val file: Int,
     val leaseId: Long?,
+    val targetKind: String? = null,
+    val targetDisplayId: Int? = null,
 ) {
     companion object {
         fun fromJson(value: JSONObject): SessionStatus =
@@ -119,6 +121,8 @@ internal data class SessionStatus(
                 value.getInt("shell"),
                 value.getInt("file"),
                 if (value.isNull("leaseId")) null else value.getLong("leaseId"),
+                value.optJSONObject("target")?.getString("kind"),
+                value.optJSONObject("target")?.getInt("displayId"),
             )
     }
 }

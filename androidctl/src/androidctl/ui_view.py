@@ -284,6 +284,13 @@ def screen(tree: dict[str, Any], elements: list[ET.Element]) -> ET.Element:
         cleaned["unreadable"] = "true"
     root = ET.Element("screen", cleaned)
     for value in tree["windows"]:
+    display = (tree or {}).get("display") or {}
+    if display.get("keyguardShowing") is True or display.get("deviceLocked") is True:
+        attrs["mainLocked"] = True
+    if display.get("interactive") is False:
+        attrs["mainInteractive"] = False
+    if display.get("displayState") == 1 and display.get("displayId") is not None:
+        attrs["displayOff"] = f"display{display['displayId']}"
         facts = {
             key: clean(value[key])
             for key in ("id", "type", "layer", "title", "packageName")

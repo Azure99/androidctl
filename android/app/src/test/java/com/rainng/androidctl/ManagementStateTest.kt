@@ -26,6 +26,22 @@ class ManagementStateTest {
         assertEquals("known-worker", stopping.toJson(null).getString("workerId"))
     }
 
+    @Test fun noLeaseRetainsBusyResourcesAndConfirmedCleanupDiagnostic() {
+        val source =
+            worker().apply {
+                getJSONObject("session").put("name", JSONObject.NULL).put("leaseId", JSONObject.NULL).put("ui", 2)
+                getJSONObject("diagnostics")
+                    .put("uiCleanup", "UiAutomation disconnect failed")
+            }
+        val worker = WorkerStatus.fromJson(source)
+        val state = ManagementState(executor = AttachedWorker("worker", worker))
+        val observed = state.toJson(null).getJSONObject("executor")
+        assertTrue(observed.getJSONObject("session").isNull("leaseId"))
+        assertEquals(2, observed.getJSONObject("session").getInt("ui"))
+        assertEquals("UiAutomation disconnect failed", observed.getJSONObject("diagnostics").getString("uiCleanup"))
+        assertTrue(state.executorControlsEnabled)
+    }
+
     @Test fun workerSnapshotRetainsManagementFactsWithoutSharingMutableJson() {
         val source = worker()
         val value = WorkerStatus.fromJson(source)
