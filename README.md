@@ -9,6 +9,7 @@
 AndroidCtl lets your agent operate apps on an Android phone or emulator. The agent
 reads the screen as compact XML, acts on its elements, waits for results and takes
 screenshots; it can also run shell scripts and transfer files.
+
 Several steps can run sequentially in the same host call; stop the remaining
 commands if any command exits nonzero.
 
@@ -64,7 +65,9 @@ androidctl skill --out ~/.claude/skills/androidctl
 
 That is the location for Claude Code. For Codex, use `~/.agents/skills` instead;
 OpenCode reads both. The export contains `SKILL.md`, the agent's workflow, and
-`reference.md`, the full command reference.
+`reference.md`, the topic index, plus the detailed Markdown topics.
+Run `androidctl help` to list the installed topics or `androidctl help actions`
+to read one without exporting the skill.
 
 ### 3. Pair
 
@@ -78,8 +81,9 @@ androidctl pair 192.168.1.20:18843 000042 --name phone
 
 The first pairing trusts the certificate the phone presents, so pair on a network
 you trust. For an emulator or a phone without a network route, use an
-[ADB route](skills/androidctl/reference.md#device-setup-and-adb-route). After the
+[ADB route](skills/androidctl/connection.md#device-setup-and-adb-route). After the
 phone restarts, start Shizuku and turn on **Gateway** again.
+
 
 ## Ask Your Agent
 
@@ -117,8 +121,10 @@ androidctl session close
 Replace example refs with those returned for the current targets. Their digits
 do not identify screen order, business objects or how long a ref remains valid.
 
-Run `androidctl COMMAND --help` for options, or read the skill for the complete
-workflow.
+The [reference](skills/androidctl/reference.md) links node actions, text input,
+notification operations and jobs/files. Run
+`androidctl help TOPIC` for the installed topic and `androidctl COMMAND --help`
+for parameters. The [SKILL](skills/androidctl/SKILL.md) supplies the task loop.
 
 ## Upgrading
 

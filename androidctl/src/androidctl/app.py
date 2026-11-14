@@ -501,10 +501,63 @@ def apk(
 
 @app.command(
     cls=CliCommand,
+    name="help",
+    help="Read a bundled Markdown topic, or list available topics. Works offline.",
+)
+def topic_help(
+    ctx: typer.Context,
+    topic: Annotated[str | None, typer.Argument(metavar="TOPIC")] = None,
+) -> None:
+    try:
+        entries = skill_markdown()
+        names = [entry.name.removesuffix(".md") for entry in entries]
+        if topic is None:
+            payload = ("\n".join(names) + "\n").encode("utf-8")
+        else:
+            entry = next(
+                (entry for entry in entries if entry.name == topic + ".md"), None
+            )
+            if entry is None:
+                emit(
+                    rejected(
+                        "help",
+                        Fault(
+                            "arguments",
+                            f"Unknown help topic {topic!r}. "
+                            f"Available topics: {', '.join(names)}; "
+                            "list them with androidctl help",
+                        ),
+                    ),
+                    as_json=options(ctx).as_json,
+                )
+            payload = entry.read_bytes()
+    except OSError as error:
+        emit(
+            Result(command="help", result="failed", reason=str(error)),
+            as_json=options(ctx).as_json,
+        )
+    output = Output()
+    output.echo(payload, nl=False)
+    result = completed("help")
+    if output.errors:
+        result.result = "failed"
+    output.finish(result)
+    raise typer.Exit(result.exit_code())
 
 
+def skill_markdown() -> list[Traversable]:
+    return sorted(
+        (
+            entry
+            for entry in files("androidctl.agent_skill").iterdir()
+            if entry.is_file() and entry.name.endswith(".md")
+        ),
+        key=lambda entry: entry.name,
+    )
 
 
+@app.command(
+    cls=CliCommand,
     help="Extract this package's top-level skill Markdown files to a new directory.",
 )
 def skill(
@@ -520,21 +573,12 @@ def skill(
     ],
 ) -> None:
     out = out.absolute()
-    resource = files("androidctl.agent_skill")
     created = False
     try:
         out.mkdir()
         created = True
         exported = []
-        entries = sorted(
-            (
-                entry
-                for entry in resource.iterdir()
-                if entry.is_file() and entry.name.endswith(".md")
-            ),
-            key=lambda entry: entry.name,
-        )
-        for entry in entries:
+        for entry in skill_markdown():
             name = entry.name
             payload = entry.read_bytes()
             path = out / name

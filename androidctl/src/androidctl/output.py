@@ -84,7 +84,9 @@ class Output:
         if result.result == "UNKNOWN":
             self.echo(message)
 
-    def echo(self, value: str = "", *, err: bool = False, nl: bool = True) -> None:
+    def echo(
+        self, value: str | bytes = "", *, err: bool = False, nl: bool = True
+    ) -> None:
         channel = "stderr" if err else "stdout"
         if channel in self.errors:
             return

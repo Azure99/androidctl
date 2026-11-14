@@ -1,23 +1,24 @@
-# AndroidCtl Command Reference
+# AndroidCtl Reference
 
-This page defines externally observable behavior for the CLI that exports it.
-Use the accompanying [SKILL](SKILL.md) for an agent's task workflow and
-[device setup](#device-setup-and-adb-route) for connection prerequisites.
-`androidctl COMMAND --help` gives accepted parameters.
+Start with [SKILL](SKILL.md). `androidctl help` lists installed topics;
+`help TOPIC` reads the exact exported Markdown offline, even with --json.
+Use filename stems, including SKILL. `COMMAND --help` lists accepted parameters.
 
+## Commands And Topics
 
-## Command Index
+| Topic | Commands |
+| --- | --- |
+| [connection](connection.md) | pair, devices, device select/address/trust/forget, use, status, daemon status/stop |
+| [displays](displays.md) | session open/close/takeover |
+| [observations](observations.md) | snapshot, find, locate, wait |
+| [actions](actions.md) | click, long-click, focus, check, uncheck, fill, expand, collapse, dismiss, action, range, reveal, scroll, scroll-until, apps, open, back, home, recents, wake |
+| [input](input.md) | ime, key, type, select |
+| [images](images.md) | screenshot, tap, swipe, drag, pinch, timeline |
+| [notifications](notifications.md) | notifications, notifications list/get |
+| [clipboard](clipboard.md) | clipboard get/set/clear |
+| [jobs-files](jobs-files.md) | shell, job get/cancel/output, push, pull |
+| reference | help, skill, apk |
 
-| Purpose | Commands | Details |
-| --- | --- | --- |
-| Installed resources | `apk`, `skill` | [Local files](#local-package-files) |
-| Device access | `pair`, `devices`, `device select/address/trust/forget`, `status` | [Connections](#connection-and-sessions) |
-| Ownership and host | `use`, `session open/close/takeover`, `daemon status/stop` | [Sessions](#connection-and-sessions) |
-| Observe and target | `snapshot`, `find`, `locate`, `wait` | [Observations](#observations-and-targets) |
-| Semantic input | `click`, `long-click`, `expand`, `collapse`, `dismiss`, `fill`, `check`, `uncheck`, `focus`, `scroll`, `ime`, `key` | [Targets](#observations-and-targets) |
-| Navigate | `apps`, `open`, `back`, `home`, `recents`, `notifications`, `wake` | [Navigation](#observations-and-targets) |
-| Images and coordinates | `screenshot`, `tap`, `swipe` | [Images](#images-and-delivery) |
-| Jobs and transfers | `shell`, `job get/cancel/output`, `push`, `pull` | [Jobs](#jobs-and-files) |
 ## Global Options
 
 --device, -s/--session, --workspace-root and --json work before/after commands,
@@ -32,21 +33,6 @@ root parsing; the selected command still parses its own options.
 
 ## Local Package Files
 
-`apk --out NEW_PATH` copies the installed package's APK to one new file and reports
-`data.path`, `data.sha256` and `data.version`. A source installation without the APK
-reports `apkUnavailable`.
-
-`skill --out NEW_DIRECTORY` exports all top-level `.md` files from the installed
-skill, sorted by filename. Start with `SKILL.md`, which links to `reference.md`.
-JSON reports `data.path`, `data.version` and `data.files`, a list of
-`{name, path, sha256}` for the exported files; there is no top-level skill `sha256`.
-
-These commands require an existing parent and refuse an existing target unchanged.
-They do not start the daemon or contact a device. Failure before target creation
-is `not sent`; a read/write failure after creation is `failed` with partial output
-retained. Skill export is not an atomic directory transaction: inspect a failed
-target before removing it or choosing a new path.
-
 One device has
 one owner; different devices can run concurrently. Opening clears old refs/images.
 Use `session open`, `session close` or `session takeover`; inspect state with `status`.
@@ -59,6 +45,12 @@ UI cleanup also blocks takeover. It is not permission to interrupt another task.
 Device-side **Release current session** clears refs but does not kill active work;
 the released caller must explicitly reopen before new work.
 
+`apk --out NEW_PATH` exports the bundled matching APK with path/hash/version;
+a source install may report apkUnavailable. `skill --out NEW_DIRECTORY` exports
+all top-level Markdown files, reporting path/version and files with per-file
+hashes. Both need an existing parent, refuse existing targets and run offline.
+A failure after creation can leave partial output; inspect it before removal or
+choosing another path. Skill export is not an atomic directory transaction.
 
 ## Results And Budgets
 
@@ -134,7 +126,6 @@ image, selection or container.
 | `data.verificationTarget`, `verification` | The object checked by a value operation, and matches/differs/unobservable. Combined steps keep their own fields; naming an object does not prove successful verification. |
 | `data.platform` | For semantic input receipts, `accepted` is the synchronous platform call's return value, `callback` is the platform action-completion callback value (null when unavailable), and `acceptedError` is an exception while obtaining acceptance. A positive receipt does not prove App business completion. |
 | `data.segments[]`, `cancel` | Coordinate input has no `data.platform`. Each event reports `returned` or `error` in `segments[]`; after UNKNOWN, the CANCEL attempt reports `accepted` or `error` in `cancel`. |
-| `data.path`, `sha256`, `version`, `files` | Local resource paths, hashes and package version. [Package files](#local-package-files) |
 | command/result/reason/error/exit | Fixed command path, primary outcome and explicit exit. |
 | requested/resolved/selected/dispatchStarted/platform | Resolution, actual selected route and dispatch/receipt facts. |
 | context | Actual device/session selection sources; [connection](connection.md). |

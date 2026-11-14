@@ -1,17 +1,11 @@
 ---
 name: androidctl
-description: Use when operating or inspecting apps on an Android phone, tablet, or emulator through the AndroidCtl CLI, including UI actions, screenshots, device shell scripts, and file transfers.
+description: Use when operating or inspecting Android apps through the AndroidCtl CLI, including UI actions, screenshots, device shell scripts, and file transfers.
 ---
 
 # AndroidCtl
 
-Use the installed `androidctl` CLI. The user prepares shell-UID Shizuku, enables
-Gateway and supplies a reachable address and current pairing code. Host and App
-versions must match. `androidctl apk --out NEW_PATH` extracts the matching APK;
-the user installs it. Export these instructions and their [reference](reference.md)
-with `androidctl skill --out NEW_DIRECTORY`. Follow the [upgrade guidance](reference.md#connection-and-sessions)
-before replacing either package.
-
+`androidctl help` lists offline topics; `androidctl COMMAND --help` lists parameters.
 
 ## Start A Task
 
@@ -212,12 +206,17 @@ see [results and budgets](reference.md#results-and-budgets).
 
 With the named session open, collect and read the form. Replace the placeholders
 with the actual package, current field ref, value and business-ready text.
+## Topics
 
 ```sh
 androidctl --device DEVICE -s task snapshot --in PACKAGE --screenshot
 androidctl --device DEVICE -s task fill FIELD_REF "VALUE" --submit --in PACKAGE
 androidctl --device DEVICE -s task wait --contains "BUSINESS_READY_TEXT" --in PACKAGE
 ```
+Read [observations](observations.md) and [actions](actions.md) for nodes, scope and waits.
+Read [input](input.md), [images](images.md), [clipboard](clipboard.md) or [notifications](notifications.md) for those interfaces.
+Read [jobs/files](jobs-files.md) for background work and [reference](reference.md) for results and budgets.
+Read [connection](connection.md) for setup/recovery.
 
 Run each command only after reading the preceding result. View the PNG when the
 decision needs it. After fill, check each step and the business result; handle

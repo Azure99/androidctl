@@ -12,6 +12,98 @@ from androidctl.protocol import (
 )
 
 
+def test_help_lists_real_topics_and_reads_exported_bytes_without_workspace(
+    tmp_path, monkeypatch
+):
+    resource = tmp_path / "resources"
+    resource.mkdir()
+    payload = b"# Exact\r\n\xe4\xb8\xad\xe6\x96\x87\n\x1b[31mraw\x1b[0m\x00\xff"
+    (resource / "topic.md").write_bytes(payload)
+    (resource / "SKILL.md").write_bytes(b"workflow")
+    (resource / "private.txt").write_bytes(b"not a topic")
+    (resource / "nested").mkdir()
+    (resource / "nested/hidden.md").write_bytes(b"not a topic")
+    monkeypatch.setattr(cli, "files", lambda _: resource)
+    monkeypatch.setattr(
+        cli.LocalCall, "request", lambda *a, **k: pytest.fail("Help contacted daemon")
+    )
+    monkeypatch.setattr(
+        cli.workspace, "read", lambda *a: pytest.fail("Help read workspace config")
+    )
+    workspace = tmp_path / "absent-workspace"
+    arguments = ["--workspace-root", str(workspace)]
+    listing = CliRunner().invoke(cli.app, [*arguments, "help"])
+    assert listing.exit_code == 0, listing.output
+    assert listing.stdout_bytes == b"SKILL\ntopic\n"
+    for flags in ([], ["--json"]):
+        response = CliRunner().invoke(cli.app, [*arguments, "help", "topic", *flags])
+        assert response.exit_code == 0, response.output
+        assert response.stdout_bytes == payload
+        assert response.stderr_bytes == b""
+    destination = tmp_path / "exported"
+    exported = CliRunner().invoke(
+        cli.app, [*arguments, "skill", "--out", str(destination)]
+    )
+    assert exported.exit_code == 0, exported.output
+    assert (destination / "topic.md").read_bytes() == payload
+    assert not workspace.exists()
+
+
+@pytest.mark.parametrize("topic", ["missing", "nested/hidden", "../SKILL"])
+def test_help_unknown_topic_is_an_argument_error_without_connection(
+    tmp_path, monkeypatch, topic
+):
+    monkeypatch.setattr(
+        cli.LocalCall, "request", lambda *a, **k: pytest.fail("Help contacted daemon")
+    )
+    workspace = tmp_path / "absent-workspace"
+    response = CliRunner().invoke(
+        cli.app, ["help", topic, "--json", "--workspace-root", str(workspace)]
+    )
+    assert response.exit_code == 2, response.output
+    result = json.loads(response.stdout)
+    assert result["command"] == "help"
+    assert result["result"] == "not sent"
+    assert result["error"]["code"] == "arguments"
+    assert topic in result["reason"]
+    assert "Available topics:" in result["reason"]
+    assert not workspace.exists()
+
+
+def test_help_reports_resource_read_and_binary_stdout_failures(tmp_path, monkeypatch):
+    resource = tmp_path / "resources"
+    resource.mkdir()
+    topic = resource / "topic.md"
+    topic.write_bytes(b"# Topic\n")
+    monkeypatch.setattr(cli, "files", lambda _: resource)
+    read_bytes = Path.read_bytes
+
+    def denied(path):
+        if path == topic:
+            raise PermissionError("Topic cannot be read")
+        return read_bytes(path)
+
+    with monkeypatch.context() as scoped:
+        scoped.setattr(Path, "read_bytes", denied)
+        response = CliRunner().invoke(cli.app, ["--json", "help", "topic"])
+    assert response.exit_code == 1, response.output
+    assert json.loads(response.stdout)["result"] == "failed"
+    assert "Topic cannot be read" in response.stdout
+
+    echo = cli.typer.echo
+
+    def broken(value=None, **kwargs):
+        if isinstance(value, bytes):
+            raise BrokenPipeError("Help pipe is closed")
+        return echo(value, **kwargs)
+
+    monkeypatch.setattr(cli.typer, "echo", broken)
+    response = CliRunner().invoke(cli.app, ["help", "topic"])
+    assert response.exit_code == 1, response.output
+    assert response.stdout_bytes == b""
+    assert "Help pipe is closed" in response.stderr
+
+
 @pytest.mark.parametrize("command", ["apk", "skill"])
 def test_bundled_resource_extracts_without_overwrite_or_daemon(
     tmp_path, monkeypatch, command

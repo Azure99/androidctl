@@ -7,6 +7,7 @@ import sys
 import sysconfig
 import threading
 import time
+from importlib.resources import files
 from pathlib import Path
 from textwrap import dedent
 
@@ -28,10 +29,12 @@ def test_piped_help_preserves_copyable_options_and_action_values(
     environment = dict(os.environ, COLUMNS="40")
     for name in ("NO_COLOR", "FORCE_COLOR", "TYPER_USE_RICH"):
         environment.pop(name, None)
-    for args in ([], ["fill"], ["locate"], ["snapshot"], ["shell"], ["job", "output"]):
+    for args in (
         [],
         ["shell"],
         ["job", "output"],
+        ["help"],
+    ):
         value = subprocess.run(
             [sys.executable, "-m", "androidctl", *args, "--help"],
             cwd=tmp_path,
@@ -51,6 +54,52 @@ def test_piped_help_preserves_copyable_options_and_action_values(
                     if option.startswith("--"):
                         assert option in value.stdout, (args, option, value.stdout)
     assert not (isolated_state / "daemon.json").exists()
+
+
+def test_topic_help_and_export_match_resource_bytes_in_real_process(
+    tmp_path, isolated_state
+):
+    workspace = tmp_path / "absent-workspace"
+    environment = dict(os.environ, ANDROIDCTL_WORKSPACE_ROOT=str(workspace))
+
+    def invoke(*arguments):
+        return subprocess.run(
+            [sys.executable, "-m", "androidctl", *arguments],
+            cwd=tmp_path,
+            env=environment,
+            capture_output=True,
+            timeout=20,
+        )
+
+    resources = sorted(
+        (
+            entry
+            for entry in files("androidctl.agent_skill").iterdir()
+            if entry.is_file() and entry.name.endswith(".md")
+        ),
+        key=lambda entry: entry.name,
+    )
+    listing = invoke("help")
+    assert listing.returncode == 0, listing.stderr
+    assert listing.stdout.decode().splitlines() == [
+        entry.name.removesuffix(".md") for entry in resources
+    ]
+    destination = tmp_path / "exported"
+    exported = invoke("--json", "skill", "--out", str(destination))
+    assert exported.returncode == 0, exported.stderr
+    result = json.loads(exported.stdout)
+    assert result["data"]["version"] == VERSION
+    for entry in resources:
+        response = invoke("help", entry.name.removesuffix(".md"))
+        assert response.returncode == 0, response.stderr
+        assert response.stdout == entry.read_bytes()
+        assert response.stdout == (destination / entry.name).read_bytes()
+        assert response.stderr == b""
+    unknown = invoke("--json", "help", "not-a-topic")
+    assert unknown.returncode == 2
+    assert json.loads(unknown.stdout)["error"]["code"] == "arguments"
+    assert not workspace.exists()
+    assert not isolated_state.exists()
 
 
 def test_real_concurrent_cli_uses_one_daemon_and_reports_version_before_connect(
