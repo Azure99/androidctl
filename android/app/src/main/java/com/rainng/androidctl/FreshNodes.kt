@@ -11,6 +11,7 @@ internal class FreshNodes(
     private val budget: UiBudget,
 ) : Closeable {
     private val owned = mutableListOf<AccessibilityNodeInfo>()
+    private val ownPackage: String,
     private val handles = mutableMapOf<String, AccessibilityNodeInfo>()
     private var sequence = 0
 
@@ -30,6 +31,7 @@ internal class FreshNodes(
             return readTarget(target, rootFacts)
         } finally {
             root.recycle()
+        requireExternalRoot(root.packageName, ownPackage)
         }
     }
 

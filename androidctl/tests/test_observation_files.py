@@ -39,6 +39,58 @@ def deliver_snapshot(result, source, view, *, as_json=False, session="default"):
     )
 
 
+@pytest.mark.parametrize("state", ["protected", "rootUnavailable", "sourceUnknown"])
+def test_directory_only_text_reports_content_state_and_raw_preserves_source(
+    tmp_path, capsys, state
+):
+    observed = observation(tree())
+    directory_source = {
+        "target": {"displayId": 0},
+        "connection": 7,
+        "sequence": 18,
+        "startedMs": 200,
+        "finishedMs": 220,
+    }
+    observed["windows"]["source"] = directory_source
+    observed["windows"]["windows"][0]["content"] = {"state": state}
+    observed["tree"] = None
+    observed["artifacts"]["tree"] = {"state": "unavailable", "code": state}
+    result = Result(
+        command="snapshot",
+        result="failed",
+        reason=state,
+        data={"capture": "c18", "artifacts": observed["artifacts"]},
+    )
+    deliver_and_print(
+        result,
+        observed,
+        deadline=time.monotonic() + 5,
+        command="snapshot",
+        context=CliOptions(None, "default", True, workspace_root=tmp_path),
+    )
+    capsys.readouterr()
+    body = read_body(Path(result.data["snapshotPath"]))
+    metadata = body_metadata(body)
+    assert metadata["source"]["capture"] == "c18"
+    assert "windowsSource" not in metadata
+    raw_rendered = ui_client.render_observation(
+        observed,
+        View(raw=True),
+        {},
+        source={"capture": "c18"},
+        image=None,
+    )
+    assert json.loads(raw_rendered.body)["windows"]["source"] == directory_source
+    assert (
+        not {"connection", "sequence", "startedMs", "finishedMs", "target"}
+        & metadata["snapshotFacts"].keys()
+    )
+    assert "image" not in metadata
+    assert one_line(body, "screen").get("content") == state
+    assert not any(kind == "window" for kind, _ in body_lines(body))
+    assert result.result == "failed"
+
+
 @pytest.mark.parametrize("as_json", [False, True])
 def test_observation_files_preserve_body_source_and_missing_facts(
     monkeypatch, tmp_path, capsys, as_json

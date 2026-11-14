@@ -556,6 +556,7 @@ class WireContractTest {
                 sample("coordinate-pending-at-expiry", tap, expired = true),
                 rowResult(),
                 scrollResult(),
+                coordinateAdmissionResults() +
                 permissionPromptResults() + permissionPromptFailureResults() + displayReleaseResults(),
     private fun displayReleaseResults(): List<JSONObject> =
         listOf("discard", "returned", "partial", "inspectionFailed").map { state ->
@@ -683,6 +684,39 @@ class WireContractTest {
                 "request" to json("command" to "open", "args" to fixture.run.args),
                 "response" to (early ?: fixture.run.response()),
             )
+        }
+
+    private fun coordinateAdmissionResults(): List<JSONObject> =
+        listOf("coordinate-protected", "coordinate-inspection-failed", "node-touch-protected").map { name ->
+            val command = if (name == "node-touch-protected") "click" else "tap"
+            val args = if (command == "click") json("ref" to "e7", "touch" to true) else json("point" to JSONArray(listOf(10, 20)))
+            val run = contractRun(command, args)
+            run.select(if (command == "click") "touch" else command)
+            val failure =
+                try {
+                    coordinateTarget("controller.app", 0, 0) {
+                        if (name == "coordinate-inspection-failed") error("Task query failed")
+                        listOf(
+                            LiveTaskFact(
+                                3,
+                                0,
+                                0,
+                                true,
+                                "controller.app/Management",
+                                "settings.app/Accessibility",
+                                null,
+                                null,
+                                null,
+                                null,
+                            ),
+                        )
+                    }
+                    error("Self-protection must refuse this coordinate request")
+                } catch (error: Exception) {
+                    error
+                }
+            run.remember(run.failure(failure))
+            json("name" to name, "request" to json("command" to command, "args" to args), "response" to run.response())
         }
 
     private fun permissionPromptResults(): List<JSONObject> =

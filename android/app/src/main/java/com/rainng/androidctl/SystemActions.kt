@@ -139,6 +139,7 @@ internal class SystemActions(
     }
 
     @Suppress("DEPRECATION")
+            requireExternalRoot(root.packageName?.toString(), ui.ownPackage)
     }
 
     private fun open(run: UiRun): JSONObject {

@@ -4,10 +4,20 @@ import org.json.JSONArray
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class UiObservationTest {
+    @Test fun managementAndUnknownSourcesCannotAdmitContent() {
+        assertEquals("protected", assertThrows(Rejected::class.java) { requireExternalRoot("androidctl", "androidctl") }.code)
+        for (name in listOf(null, "")) {
+            assertEquals("sourceUnknown", assertThrows(Rejected::class.java) { requireExternalRoot(name, "androidctl") }.code)
+        }
+        requireExternalRoot("moe.shizuku.privileged.api", "androidctl")
+        requireExternalRoot("example.app", "androidctl")
+    }
+
     @Test fun absenceNeedsDispatchPriorPresenceAndTheSameConnection() {
         val before = json("connection" to 7, "windows" to JSONArray(listOf(json("id" to 1))))
         assertTrue(windowAbsent(1, before, true, 7, listOf(2)))

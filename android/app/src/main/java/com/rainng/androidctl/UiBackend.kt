@@ -29,6 +29,7 @@ internal class UiBackend(
     private var generation = 0
     val snapshots = UiSnapshot()
     val delivery = UiDelivery(sessions, workerId)
+    val ownPackage: String = context.packageName
     val shellContext by lazy { context.createPackageContext("com.android.shell", 0) }
     val packages get() = shellContext.packageManager
 

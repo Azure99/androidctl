@@ -18,6 +18,7 @@ internal class TreeCollector(
     deadline: Long = budget.deadline,
 ) : Closeable {
     val tree = json("startedMs" to SystemClock.elapsedRealtime())
+    private val ownPackage: String,
     val targets = LinkedHashMap<String, AccessibilityNodeInfo>()
     private val nodes = mutableListOf<CollectedNode>()
     private val missing = JSONArray()
@@ -151,6 +152,17 @@ internal class TreeCollector(
             return selected to root
         } finally {
             roots.filterKeys { it != retained }.values.forEach { it?.recycle() }
+            val name = root?.packageName?.toString()
+            content.put("packageName", name ?: JSONObject.NULL)
+            content.put(
+                "state",
+                when {
+                    root == null -> "rootUnavailable"
+                    name.isNullOrEmpty() -> "sourceUnknown"
+                    name == ownPackage -> "protected"
+                    else -> "notRead"
+                },
+            )
         }
     }
 

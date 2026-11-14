@@ -26,6 +26,7 @@ internal class AccessibilityConnection(
     private val connection =
         HiddenApi.clientConnection.invoke(null, HiddenApi.automationConnectionId.invoke(automation))
             ?: throw Rejected("backendConnection", "The UI service connection is unavailable")
+    val signals = UiSignals(generation, context.packageName)
 
     init {
         // App events and late prefetch callbacks must not supply a previous observation.

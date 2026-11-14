@@ -192,6 +192,28 @@ class UiDeliveryTest {
         assertEquals("none", sessions.callerStatus(owner).getString("callerState"))
     }
 
+    @Test fun protectedObservationPublishesDirectoryWithoutACompleteEmptyTreeOrBaseline() {
+        val request = Request()
+        request.delivery.createCapture(request.lease, sampledTree(), false, request.budget)
+        val protected =
+            sampledTree(2).apply {
+                remove("nodes")
+                put("treeProblem", json("code" to "protected", "message" to "Management UI"))
+                getJSONArray("scope").getJSONObject(0).put("state", "protected")
+                getJSONArray("windows").getJSONObject(0).getJSONObject("content").put("state", "protected")
+            }
+        val capture = request.delivery.createCapture(request.lease, protected, false, request.budget)
+        assertEquals("available", request.read(capture, "windows").getString("state"))
+        assertEquals("protected", request.read(capture).getString("code"))
+        assertFalse(request.read(capture).has("bytes"))
+        assertEquals(
+            "noSnapshot",
+            assertThrows(Rejected::class.java) {
+                request.delivery.publishedBaseline(request.lease, protected)
+            }.code,
+        )
+    }
+
     @Test fun unavailableArtifactDescriptorsKeepArgumentAndSubject() {
         for (error in listOf(
             Rejected("arguments", "Invalid region", argument = "region"),

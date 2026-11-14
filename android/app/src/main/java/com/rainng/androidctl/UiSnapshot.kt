@@ -49,6 +49,8 @@ internal class UiSnapshot : Closeable {
         collector = assembled.collector
         tree = assembled.tree
         sequence = assembled.tree.getLong("sequence")
+        val windows = signals?.let { protectedWindows(assembled.tree, it.connection) }.orEmpty()
+        if (signals == null) change() else signals.sampleChanged(windows, change)
     }
 
     fun deliveryTree(): UiDelivery.PreparedTree? =
@@ -86,6 +88,7 @@ internal class UiSnapshot : Closeable {
         prepared = null
         collector?.close()
         collector = null
+        if (signals == null) change() else signals.sampleChanged(emptySet(), change)
     }
 
     companion object {

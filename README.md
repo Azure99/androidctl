@@ -89,6 +89,10 @@ UI/Shell/File resource counts, including when the management page is in the
 background. Unavailable status is shown explicitly. Turning Gateway off removes
 the notification; the worker, lease and jobs may continue.
 
+AndroidCtl's management screen and dialogs are hidden from ordinary screenshots,
+screen recordings and screen sharing, including captures by other tools.
+AndroidCtl also withholds its own management UI's accessibility content and
+rejects node actions and App-directed keys into those windows.
 
 ## Ask Your Agent
 

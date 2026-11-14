@@ -249,6 +249,11 @@ ACTION_EXPECTED = {
             '"name":"Results","bounds":[0,0,100,100],"windowId":1}}',
         ],
     ),
+COORDINATE_ADMISSION_ACTIONS = {
+    "coordinate-protected": "protected",
+    "coordinate-inspection-failed": "workerFailure",
+    "node-touch-protected": "protected",
+}
 }
 
 WAIT_EXPECTED = {
@@ -334,6 +339,7 @@ FILE_FAILURE_EXPECTED = {
         (
             ACTION_RESULTS,
             ACTION_EXPECTED.keys()
+            | COORDINATE_ADMISSION_ACTIONS.keys()
             | OPEN_ACTIONS
             | SESSION_CLOSE_ACTIONS.keys()
             | {
@@ -533,6 +539,32 @@ def test_host_consumes_device_action_facts_including_pending_responses(name, cap
     assert result.exit_code() == expected_exit
     ui_client.result_line(result, result.command, Output())
     assert capsys.readouterr().out.splitlines() == expected_lines
+@pytest.mark.parametrize(("name", "code"), COORDINATE_ADMISSION_ACTIONS.items())
+def test_host_preserves_coordinate_admission_failure_before_dispatch(
+    name, code, capsys
+):
+    sample = ACTION_RESULTS[name]
+    result = Result.model_validate(sample["response"])
+    result.data["requested"] = ui_client.requested_action(
+        sample["request"]["command"], sample["request"]["args"]
+    )
+    original = result.wire()
+    assert result.result == "not sent"
+    assert result.exit_code() == 2
+    assert result.error.code == code
+    assert result.data["dispatchStarted"] is False
+    assert result.data["selected"]["action"] == (
+        "touch" if name == "node-touch-protected" else "tap"
+    )
+    assert "expect" not in result.data["requested"]
+    assert "inputTarget" not in result.data
+    assert "gesture" not in result.data
+    ui_output.result_line(result, result.command, Output())
+    receipt = parse_result_line(capsys.readouterr().out)
+    assert receipt["code"] == code
+    assert receipt["dispatchStarted"] is False
+    assert "inputTarget" not in receipt
+    assert "gesture" not in receipt
     assert_json(original, result.wire())
 
 

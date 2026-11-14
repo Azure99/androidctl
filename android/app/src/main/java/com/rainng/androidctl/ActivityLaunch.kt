@@ -188,6 +188,7 @@ internal fun prepareActivityStart(
 
 internal class ActivityLaunch(
     private val run: UiRun,
+    private val ownPackage: String,
     private val platform: ActivityPlatform,
     private val pause: () -> Unit = { run.budget.pause() },
     private val dispatch: (JSONObject) -> Unit,
@@ -212,6 +213,10 @@ internal class ActivityLaunch(
         val handler =
             concreteActivity(prepared.resolved, prepared.explicitComponent, prepared.candidates)
                 ?: return unresolved(prepared, data)
+        if (handler.packageName == ownPackage) {
+            val error = Rejected("protected", "AndroidCtl management UI cannot be launched through the UI controller")
+            return outcome("open", Outcome.NOT_SENT, error.message, data).put("error", problem(error))
+        }
         // Bind the resolved alias and prepare reflection before entering dispatch.
         val start =
             try {

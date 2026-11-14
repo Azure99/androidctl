@@ -284,6 +284,9 @@ def screen(tree: dict[str, Any], elements: list[ET.Element]) -> ET.Element:
         cleaned["unreadable"] = "true"
     root = ET.Element("screen", cleaned)
     for value in tree["windows"]:
+            content = directory["windows"][0].get("content", {}).get("state")
+            if content is not None and content not in {"full", "notRead"}:
+                attrs["content"] = content
     display = (tree or {}).get("display") or {}
     if display.get("keyguardShowing") is True or display.get("deviceLocked") is True:
         attrs["mainLocked"] = True
@@ -310,6 +313,10 @@ def screen(tree: dict[str, Any], elements: list[ET.Element]) -> ET.Element:
         ET.SubElement(root, "window", facts)
     root.extend(elements)
     return root
+        content = value["content"]
+        facts["content"] = content["state"]
+        if content.get("packageName") is not None:
+            facts["packageName"] = content["packageName"]
 
 
 def image_metadata(image: dict[str, Any]) -> dict[str, Any]:

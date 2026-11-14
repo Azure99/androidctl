@@ -149,6 +149,7 @@ internal class VisualInput(
 
     // One gesture owns its last point and failure cleanup.
     @Suppress("LoopWithTooManyJumpStatements", "CyclomaticComplexMethod", "NestedBlockDepth")
+        backend.appInput.requireExternalPackage(node.text("packageName"))
     private fun inject(
         run: UiRun,
         from: JSONArray,
@@ -182,6 +183,9 @@ internal class VisualInput(
                     result = Outcome.undelivered(run.dispatchStarted)
                     break
                 }
+        val target =
+            coordinateTarget(backend.ownPackage, shape.getInt("displayId"), shape.getInt("userId")) {
+                liveActivityTasks(backend.shellContext) { backend.current(run) }
             }
         } catch (error: Exception) {
             segments.put(json("error" to problem(error)))

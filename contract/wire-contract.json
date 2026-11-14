@@ -1116,6 +1116,84 @@
       "name": "scroll-page-not-sent"
     {
       "request": {
+        "args": {"point": [
+          10,
+          20
+        ]},
+        "command": "tap"
+      },
+      "response": {
+        "result": "not sent",
+        "reason": "Coordinate input is blocked while a visible target-display task identifies AndroidCtl",
+        "data": {
+          "dispatchStarted": false,
+          "selected": {
+            "action": "tap",
+            "target": null
+          }
+        },
+        "error": {
+          "code": "protected",
+          "message": "Coordinate input is blocked while a visible target-display task identifies AndroidCtl"
+        },
+        "command": "tap"
+      },
+      "name": "coordinate-protected"
+    },
+    {
+      "request": {
+        "args": {"point": [
+          10,
+          20
+        ]},
+        "command": "tap"
+      },
+      "response": {
+        "result": "not sent",
+        "reason": "Task query failed",
+        "data": {
+          "dispatchStarted": false,
+          "selected": {
+            "action": "tap",
+            "target": null
+          }
+        },
+        "error": {
+          "code": "workerFailure",
+          "message": "Task query failed"
+        },
+        "command": "tap"
+      },
+      "name": "coordinate-inspection-failed"
+    },
+    {
+      "request": {
+        "args": {
+          "ref": "e7",
+          "touch": true
+        },
+        "command": "click"
+      },
+      "response": {
+        "result": "not sent",
+        "reason": "Coordinate input is blocked while a visible target-display task identifies AndroidCtl",
+        "data": {
+          "dispatchStarted": false,
+          "selected": {
+            "action": "touch",
+            "target": null
+          }
+        },
+        "error": {
+          "code": "protected",
+          "message": "Coordinate input is blocked while a visible target-display task identifies AndroidCtl"
+        },
+        "command": "click"
+      },
+      "name": "node-touch-protected"
+    },
+    {
+      "request": {
         "args": {"intent": {
           "data": "content://contacts/Task 😀中文",
           "action": "android.intent.action.INSERT",
