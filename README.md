@@ -7,7 +7,7 @@
 **A Playwright-like CLI for Android automation, built for AI agents.**
 
 AndroidCtl lets your agent operate apps on an Android phone or emulator. The agent
-reads the screen as compact XML, acts on its elements, waits for results and takes
+reads the screen as compact lines, acts on its elements, waits for results and takes
 screenshots; it can also run shell scripts and transfer files.
 
 Several steps can run sequentially in the same host call; stop the remaining
@@ -25,8 +25,9 @@ commands.
 - **Built for agents.** Snapshots carry opaque refs such as `e583271406`. Commands
   report `done`, `failed`, `not sent` or `UNKNOWN`. Uncertain actions are never
   resent automatically.
-- **Light on context.** Snapshots and screenshots are saved as files and each
-  command prints a short result, so the agent reads only what it needs.
+- **Light on context.** Snapshots and screenshots are saved as files. Observation
+  text normally prints with the result; above 64 KiB it prints a summary and saved
+  path so the agent can search the full file.
 - **Everything in one package.** `pip install androidctl` includes the CLI, the
   matching Android app and the agent skill.
 
@@ -139,6 +140,10 @@ androidctl --device DEVICE -s task session close
 Replace example refs with those returned for the current targets. Their digits
 do not identify screen order, business objects or how long a ref remains valid.
 
+Use `snapshot --out before.txt` to save the printed observation body at a new path.
+Read that same file if the host tool truncates output; `snapshot --cached` can
+read the current sample with different reading options. `--raw` keeps the full
+received JSON facts. See [observation rules](skills/androidctl/observations.md).
 The [reference](skills/androidctl/reference.md) links node actions, text input,
 notification operations and jobs/files. Run
 `androidctl help TOPIC` for the installed topic and `androidctl COMMAND --help`

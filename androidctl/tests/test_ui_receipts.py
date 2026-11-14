@@ -8,6 +8,21 @@ from androidctl.protocol import Fault, Problem, Result
 from ui_test_support import parse_result_line
 
 
+def test_receipt_fields_keep_quoted_semicolons_and_separate_fresh_marker(capsys):
+    result = Result(
+        command="find",
+        result="failed",
+        reason="Cached sample had zero matches; fresh collection failed",
+        data={"predicate": {"matchedText": "name; fresh; code=timeout"}},
+    )
+    ui_output.result_line(result, "find", Output())
+    receipt = parse_result_line(capsys.readouterr().out)
+    assert receipt["result"] == "failed"
+    assert receipt["match"] == result.data["predicate"]
+    assert "fresh" not in receipt
+    assert "code" not in receipt
+
+
 @pytest.mark.parametrize(
     "issue",
     [

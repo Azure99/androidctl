@@ -551,7 +551,7 @@ def test_invalid_global_value_does_not_claim_misplaced_option(
 )
 def test_invalid_read_conditions_never_connect(monkeypatch, capsys, args):
     run_main(monkeypatch, args)
-    assert "not sent" in capsys.readouterr().out
+    assert parse_result_line(capsys.readouterr().out)["result"] == "not sent"
 
 
 @pytest.mark.parametrize(
@@ -632,6 +632,43 @@ def test_help_explains_globals_at_root_and_links_from_commands(command):
     assert "Print detailed JSON" in root.output
     assert "Print detailed JSON" not in leaf.output
     assert "Global options: androidctl --help" in leaf.output
+    for command in ("snapshot", "find"):
+        assert "oversized bodies print a summary by default" in help_text[command]
+        assert "extra fields" not in help_text[command]
+    assert "find: show" not in help_text["snapshot"]
+    assert "--all removes this limit" in help_text["find"]
+
+
+@pytest.mark.parametrize(
+    "scope_args",
+    [
+        ["--in", "com.x"],
+        ["--window", "987"],
+        ["--windows", "987", "--windows", "3"],
+        ["--all-windows"],
+    ],
+)
+def test_cached_scope_error_preserves_the_requested_scope(
+    monkeypatch, capsys, scope_args
+):
+    run_main(monkeypatch, ["snapshot", "--cached", *scope_args])
+    assert "androidctl snapshot " + " ".join(scope_args) in capsys.readouterr().out
+
+
+@pytest.mark.parametrize(
+    ("arguments", "raw_command"),
+    [
+        (["snapshot", "--window", "3", "--raw", "--all"], "snapshot --raw"),
+        (["snapshot", "--cached", "--raw", "--all"], "snapshot --cached --raw"),
+        (["find", "Ready", "--raw", "--all"], "snapshot --raw"),
+    ],
+)
+def test_raw_conflict_does_not_change_fresh_reading_into_a_cached_read(
+    monkeypatch, capsys, arguments, raw_command
+):
+    run_main(monkeypatch, arguments)
+    output = capsys.readouterr().out
+    assert f"; use androidctl {raw_command}," in output
 
 
 @pytest.mark.parametrize("command", ["open", "close", "takeover"])

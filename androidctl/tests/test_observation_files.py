@@ -5,7 +5,6 @@ import json
 import sys
 import threading
 import time
-import xml.etree.ElementTree as ET
 import zlib
 from copy import deepcopy
 from pathlib import Path
@@ -15,27 +14,94 @@ import pytest
 from typer.testing import CliRunner
 
 from androidctl import app as cli
-from androidctl import history, ui_client, ui_view
+from androidctl import history, ui_client, ui_output, ui_view
 from androidctl.cli_options import CliOptions, call_context
 from androidctl.local_call import BoundDevice
 from androidctl.output import Output
 from androidctl.private_files import private_directory
-from androidctl.protocol import CHUNK_BYTES, Fault, Result, completed
-from androidctl.ui_client import View, deliver
-from ui_test_support import BrokenStream, node, tree, xml_metadata
+from androidctl.protocol import UI_CHUNK_BYTES, Fault, Result, completed
+from androidctl.ui_client import View
+from ui_test_support import (
+    BrokenStream,
+    artifact_body,
+    body_lines,
+    body_metadata,
+    deliver_and_print,
+    node,
+    observation,
+    one_line,
+    parse_result_line,
+    read_body,
+    tree,
+)
+
+
+@pytest.mark.parametrize("loading", [None, False, True])
+def test_receipt_only_reports_positive_loading_facts(capsys, loading):
+    result = completed("snapshot", {} if loading is None else {"loading": loading})
+    ui_output.result_line(result, "snapshot", Output())
+    output = capsys.readouterr().out
+    receipt = parse_result_line(output)
+    assert ("loading detected" in receipt["notes"]) is (loading is True)
+    assert "loading" not in receipt
+    assert "ready" not in output
+
+
+@pytest.mark.parametrize(
+    ("command", "args", "view"),
+    [
+        ("snapshot", {}, View()),
+        ("snapshot", {}, View(all_nodes=True)),
+        ("snapshot", {}, View(boxes=True)),
+        ("snapshot", {"screenshot": True}, View()),
+    ],
+)
+def test_text_keeps_capture_and_shows_bounds_only_when_requested(command, args, view):
+    raw = tree()
+    raw.update(
+        startedMs=90,
+        display={"width": 1080, "height": 1920, "rotation": 0, "interactive": False},
+    )
+    raw["nodes"][0]["bounds"] = [10, 20, 30, 40]
+    raw["windows"][0]["bounds"] = [0, 0, 1080, 1920]
+    original = deepcopy(raw)
+    rendered = ui_client.render_observation(
+        observation(raw),
+        view,
+        {"command": command, "args": args},
+        source={"capture": "worker:7"},
+        image=None,
+    )
+    metadata = body_metadata(rendered.body)
+    assert metadata["source"]["capture"] == "worker:7"
+    assert "args" not in metadata
+    assert "command" not in metadata
+    facts = metadata["snapshotFacts"]
+    assert "startedMs" not in facts
+    assert "display" not in facts
+    assert one_line(rendered.body, "button").get("box") == (
+        [10, 20, 30, 40] if view.boxes else None
+    )
+    if view.boxes:
+        assert one_line(rendered.body, "window")["box"] == [0, 0, 1080, 1920]
+    raw_rendered = ui_client.render_observation(
+        observation(raw),
+        View(raw=True),
+        {"command": command},
+        source={"capture": "worker:7"},
+        image=None,
+    )
+    assert json.loads(raw_rendered.body) == observation(original)
+    assert raw == original
 
 
 def deliver_snapshot(result, source, view, *, as_json=False, session="default"):
-    ui_client.deliver(
+    deliver_and_print(
         result,
-        source,
-        None,
-        view,
-        time.monotonic() + 3,
+        observation(source),
+        view=view,
         command="snapshot",
-        invocation={"command": "snapshot", "args": {}},
         context=CliOptions(None, session, as_json, workspace_root=Path.cwd()),
-        paths=ui_client.DeliveryPaths(),
     )
 
 
@@ -91,6 +157,36 @@ def test_directory_only_text_reports_content_state_and_raw_preserves_source(
     assert result.result == "failed"
 
 
+def test_tree_lines_omits_title_when_directory_delivery_fails(tmp_path, capsys):
+    observed = observation(tree())
+    observed["windows"] = None
+    observed["artifacts"]["windows"] = {
+        "state": "unavailable",
+        "code": "captureMismatch",
+    }
+    result = completed(
+        "snapshot", {"capture": "c7", "artifacts": observed["artifacts"]}
+    )
+    deliver_and_print(
+        result,
+        observed,
+        deadline=time.monotonic() + 5,
+        command="snapshot",
+        context=CliOptions(None, "default", True, workspace_root=tmp_path),
+    )
+    capsys.readouterr()
+    body = read_body(Path(result.data["snapshotPath"]))
+    screen = body_lines(body)
+    assert "title" not in one_line(screen, "screen")
+    assert "windowsSource" not in body_metadata(body)
+    assert one_line(screen, "scope").get("window") == 12
+    assert one_line(screen, "button").get("ref") == "e15"
+    assert body_metadata(body)["source"]["capture"] == "c7"
+    assert result.data["snapshotConnection"] == observed["tree"]["source"]["connection"]
+    assert result.result == "failed"
+    assert result.exit_code() == 1
+
+
 @pytest.mark.parametrize("as_json", [False, True])
 def test_observation_files_preserve_body_source_and_missing_facts(
     monkeypatch, tmp_path, capsys, as_json
@@ -100,7 +196,6 @@ def test_observation_files_preserve_body_source_and_missing_facts(
         "capture": "worker:9",
         "snapshotSequence": 7,
         "snapshotSampleMs": 100,
-        "snapshotScope": {"window": 12, "package": "example.shop"},
         "snapshotBeforeAction": False,
         "snapshotCached": False,
         "snapshotAgeMs": 10,
@@ -110,52 +205,50 @@ def test_observation_files_preserve_body_source_and_missing_facts(
     raw = tree()
     raw.update(partial=True, missing=[{"reason": "budget", "window": 12}], connection=3)
     raw["nodes"][0]["unavailable"] = [{"field": "description", "reason": "truncated"}]
-    ui_client.deliver(
+    deliver_and_print(
         result,
-        raw,
-        None,
-        view,
-        time.monotonic() + 3,
+        observation(raw),
+        view=view,
         command="snapshot",
         invocation={"command": "snapshot", "args": {"window": 12}},
         context=CliOptions(None, "default", as_json, workspace_root=tmp_path),
-        paths=ui_client.DeliveryPaths(),
     )
     output = capsys.readouterr().out
-    assert "<screen" not in output
-    assert "<?androidctl" not in output
     assert result.result == "done"
     path = tmp_path / result.data["snapshotPath"]
-    saved = path.read_text(encoding="utf-8")
+    saved = read_body(path)
     if as_json:
+        assert "\nscreen " not in output
+        assert "\nandroidctl {" not in output
         wire = json.loads(output)
         assert "snapshot" not in wire["data"]
         assert "snapshotFacts" not in wire["data"]
     else:
-        assert len(output.splitlines()) == 1
-        assert 'observationWarning="partial; missing=1; unavailable=1"' in output
-    metadata = xml_metadata(saved)
-    assert metadata["args"] == {"window": 12}
-    assert ET.fromstring(saved).find("button").get("ref") == "e15"
-    assert path.suffix == ".xml"
-    assert metadata["source"] == {
-        "capture": "worker:9",
-        "snapshotAgeMs": 10,
-    }
+        printed_body = output.partition("\n")[2]
+        assert printed_body == saved
+        assert (
+            parse_result_line(output)["observationWarning"]
+            == "partial; missingRecords=1; unavailable=1"
+        )
+    metadata = body_metadata(saved)
+    assert one_line(saved, "button").get("ref") == "e15"
+    assert path.suffix == ".txt"
+    assert metadata["source"] == {"capture": "worker:9"}
     assert {key: result.data[key] for key in facts} == facts
     assert result.data["snapshotConnection"] == 3
-    assert metadata["snapshotFacts"]["connection"] == 3
-    assert metadata["snapshotFacts"]["sequence"] == 7
-    assert metadata["snapshotFacts"]["finishedMs"] == 100
-    assert metadata["snapshotFacts"]["scope"] == facts["snapshotScope"]
-    assert "missing" not in metadata["snapshotFacts"]
-    assert metadata["snapshotFacts"]["missingSummary"] == {
-        "entries": 1,
-        "reasons": {"budget": 1},
+    assert metadata["snapshotFacts"] == {
+        "partial": True,
+        "missingRecords": 1,
+        "unavailable": 1,
     }
-    assert metadata["snapshotFacts"]["nodeUnavailable"] == [
-        {"ref": "e15", "unavailable": raw["nodes"][0]["unavailable"]}
-    ]
+    raw_rendered = ui_client.render_observation(
+        observation(raw),
+        View(raw=True),
+        {},
+        source=facts,
+        image=None,
+    )
+    assert json.loads(raw_rendered.body) == observation(raw)
 
 
 def test_raw_observation_file_preserves_original_tree(monkeypatch, tmp_path, capsys):
@@ -170,10 +263,10 @@ def test_raw_observation_file_preserves_original_tree(monkeypatch, tmp_path, cap
     assert "snapshotFacts" not in output["data"]
     path = tmp_path / result.data["snapshotPath"]
     assert path.suffix == ".json"
-    assert json.loads(path.read_bytes()) == raw
+    assert json.loads(path.read_bytes()) == observation(raw)
 
 
-def test_xml_defaults_keep_raw_and_invocation_inputs_unchanged():
+def test_detailed_lines_keep_raw_and_invocation_inputs_unchanged():
     raw = tree()
     raw.update(
         startedMs=90,
@@ -218,56 +311,42 @@ def test_xml_defaults_keep_raw_and_invocation_inputs_unchanged():
     }
     original = deepcopy((raw, invocation, source))
     rendered = ui_client.render_observation(
-        raw, View(), invocation, source=source, image=None
+        observation(raw), View(all_nodes=True), invocation, source=source, image=None
     )
-    metadata = xml_metadata(rendered.body)
-    assert metadata["args"] == {
-        "cached": False,
-        "query": "Pay",
-        "renderRef": "e15",
-        "all": True,
-        "boxes": True,
-    }
-    assert metadata["source"] == {"capture": "worker:9", "snapshotAgeMs": 0}
-    assert metadata["snapshotFacts"] == {
-        "sequence": 7,
-        "finishedMs": 100,
-        "scope": {"window": 12, "package": "example.shop"},
-        "startedMs": 90,
-        "connection": 3,
-        "display": {"width": 1080, "height": 2400, "rotation": 0},
-    }
+    metadata = body_metadata(rendered.body)
+    assert metadata["source"] == {"capture": "worker:9"}
+    assert metadata["snapshotFacts"] == {}
     assert rendered.facts["snapshotCompleteness"] == {
         "partial": False,
-        "missingCount": 0,
+        "missingRecords": 0,
         "unavailableNodeCount": 0,
+        "incompleteParents": 0,
+        "offscreenIncompleteParents": 0,
     }
     raw_rendered = ui_client.render_observation(
-        raw, View(raw=True), invocation, source=source, image=None
+        observation(raw), View(raw=True), invocation, source=source, image=None
     )
-    assert json.loads(raw_rendered.body) == original[0]
+    assert json.loads(raw_rendered.body) == observation(original[0])
     assert (raw, invocation, source) == original
     no_args = ui_client.render_observation(
-        raw, View(), {"command": "snapshot"}, source=source, image=None
+        observation(raw), View(), {"command": "snapshot"}, source=source, image=None
     )
-    assert "args" not in xml_metadata(no_args.body)
+    assert "args" not in body_metadata(no_args.body)
 
 
 @pytest.mark.parametrize(
-    ("display", "finished", "expected"),
+    ("display", "finished"),
     [
-        ({"sampleMs": 99}, 100, {"sampleMs": 99}),
-        ({"sampleMs": 100}, None, {"sampleMs": 100}),
-        ({}, None, {}),
+        ({"sampleMs": 99}, 100),
+        ({"sampleMs": 100}, None),
+        ({}, None),
         (
             {"sampleMs": None, "interactive": None, "interactiveError": "failed"},
             100,
-            {"sampleMs": None, "interactive": None, "interactiveError": "failed"},
         ),
         (
             {"displayId": 0, "displayState": 2, "displayError": "unavailable"},
             100,
-            {"displayId": 0, "displayState": 2, "displayError": "unavailable"},
         ),
         (
             {
@@ -281,21 +360,11 @@ def test_xml_defaults_keep_raw_and_invocation_inputs_unchanged():
                 "deviceLocked": True,
             },
             100,
-            {
-                "interactive": False,
-                "deepIdle": True,
-                "userId": 10,
-                "displayId": 2,
-                "displayState": 1,
-                "keyguardShowing": True,
-                "keyguardSecure": True,
-                "deviceLocked": True,
-            },
         ),
     ],
 )
-def test_xml_defaults_preserve_nondefault_unavailable_and_unreported_facts(
-    display, finished, expected
+def test_short_text_leaves_nondefault_unavailable_and_unreported_facts_in_raw(
+    display, finished
 ):
     raw = tree()
     raw.update(display=display, selectionScope=None, partial=None)
@@ -314,17 +383,103 @@ def test_xml_defaults_preserve_nondefault_unavailable_and_unreported_facts(
     }
     source = {"snapshotCached": None, "snapshotBeforeAction": True}
     rendered = ui_client.render_observation(
-        raw, View(), invocation, source=source, image=None
+        observation(raw), View(all_nodes=True), invocation, source=source, image=None
     )
-    metadata = xml_metadata(rendered.body)
-    assert metadata["args"] == invocation["args"]
+    metadata = body_metadata(rendered.body)
     assert metadata["source"] == source
-    assert metadata["snapshotFacts"]["display"] == expected
-    assert metadata["snapshotFacts"]["selectionScope"] is None
-    assert metadata["snapshotFacts"]["partial"] is None
+    assert metadata["snapshotFacts"] == {}
+    raw_rendered = ui_client.render_observation(
+        observation(raw),
+        View(raw=True),
+        invocation,
+        source=source,
+        image=None,
+    )
+    assert json.loads(raw_rendered.body) == observation(raw)
+    assert json.loads(raw_rendered.body)["tree"]["display"] == display
 
 
-def test_xml_image_shape_keeps_its_own_facts_and_nonunit_transformations():
+@pytest.mark.parametrize("all_nodes", [False, True])
+@pytest.mark.parametrize(
+    ("display", "expected"),
+    [
+        ({}, {}),
+        (
+            {
+                "interactive": True,
+                "keyguardSecure": True,
+                "displayId": 0,
+                "displayState": 2,
+            },
+            {},
+        ),
+        ({"keyguardShowing": True}, {"mainLocked": True}),
+        (
+            {
+                "interactive": False,
+                "deviceLocked": True,
+                "displayId": 0,
+                "displayState": 1,
+            },
+            {"mainLocked": True, "mainInteractive": False, "displayOff": "display0"},
+        ),
+        (
+            {
+                "interactive": False,
+                "keyguardShowing": True,
+                "displayId": 7,
+                "displayState": 2,
+            },
+            {"mainLocked": True, "mainInteractive": False},
+        ),
+        (
+            {"interactive": True, "displayId": 7, "displayState": 1},
+            {"displayOff": "display7"},
+        ),
+        (
+            {
+                "interactive": None,
+                "keyguardShowing": None,
+                "displayId": None,
+                "displayState": 1,
+            },
+            {},
+        ),
+    ],
+)
+def test_screen_marks_only_known_main_lock_and_target_power_facts(
+    tmp_path, capsys, all_nodes, display, expected
+):
+    raw = tree()
+    raw["display"] = display
+    before = deepcopy(raw)
+    result = completed("snapshot")
+    execution = deliver_and_print(
+        result,
+        observation(raw),
+        view=View(all_nodes=all_nodes),
+        deadline=time.monotonic() + 5,
+        command="snapshot",
+        invocation={"command": "snapshot"},
+        context=CliOptions(None, "test", False, workspace_root=tmp_path),
+    )
+    screen = one_line(execution.body, "screen")
+    assert {
+        key: screen[key]
+        for key in ("mainLocked", "mainInteractive", "displayOff")
+        if key in screen
+    } == expected
+    assert "keyguardSecure" not in screen
+    assert execution.body in capsys.readouterr().out
+    assert read_body(Path(result.data["snapshotPath"])) == execution.body
+    raw_rendered = ui_client.render_observation(
+        observation(raw), View(raw=True), {}, source={}, image=None
+    )
+    assert json.loads(raw_rendered.body) == observation(before)
+    assert raw == before
+
+
+def test_text_omits_image_shape_and_raw_keeps_independent_geometry():
     identity = {
         "matrix": [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0],
         "magnification": [1.0, 0.0, 0.0],
@@ -360,22 +515,25 @@ def test_xml_image_shape_keeps_its_own_facts_and_nonunit_transformations():
     original = deepcopy(image)
     raw = tree()
     raw["display"] = {"width": 1080, "height": 2400, "rotation": 0}
+    observed = observation(raw, image=image)
     rendered = ui_client.render_observation(
-        raw, View(), {"command": "snapshot"}, source={}, image=image
+        observed, View(), {"command": "snapshot"}, source={}, image=image
     )
-    metadata = xml_metadata(rendered.body)
-    shape = metadata["image"]["shape"]
+    metadata = body_metadata(rendered.body)
     assert metadata["image"] == {
-        **original,
-        "shape": {
-            "width": 720,
-            "height": 1600,
-            "rotation": 1,
-            "magnification": original["shape"]["magnification"],
-            "windows": [{"id": 12}, *windows[1:]],
-        },
+        key: value for key, value in original.items() if key != "shape"
     }
-    assert shape["windows"][1]["transformation"] == translated
+    raw_rendered = ui_client.render_observation(
+        observed,
+        View(raw=True),
+        {},
+        source={},
+        image=image,
+    )
+    saved = json.loads(raw_rendered.body)
+    assert saved["image"] == original
+    assert saved["tree"]["display"] == raw["display"]
+    assert saved["image"]["shape"]["windows"][1]["transformation"] == translated
     assert image == original
 
 
@@ -394,71 +552,58 @@ def test_xml_image_shape_keeps_its_own_facts_and_nonunit_transformations():
         },
     ],
 )
-def test_xml_image_shape_preserves_null_error_and_nondefault_facts(shape):
+def test_text_omits_image_shape_without_changing_raw_null_and_error_facts(shape):
     image = {"shape": shape, "mappingKnown": False, "mappingError": "unavailable"}
+    observed = observation(tree(), image=image)
     rendered = ui_client.render_observation(
-        tree(), View(), {"command": "snapshot"}, source={}, image=image
+        observed, View(), {"command": "snapshot"}, source={}, image=image
     )
-    assert xml_metadata(rendered.body)["image"] == image
+    assert body_metadata(rendered.body)["image"] == {
+        "mappingKnown": False,
+        "mappingError": "unavailable",
+    }
+    raw_rendered = ui_client.render_observation(
+        observed,
+        View(raw=True),
+        {},
+        source={},
+        image=image,
+    )
+    assert json.loads(raw_rendered.body)["image"] == image
 
 
 @pytest.mark.parametrize(
-    ("view", "refs", "summary", "matches"),
+    ("view", "refs", "matches"),
     [
         (
             View(),
             {"e15", "e16"},
-            {
-                "entries": 5,
-                "unreadChildren": 10,
-                "unavailableChildren": 5,
-                "reasons": {"repeatedSource": 2, "collectionLimit": 2},
-            },
             None,
         ),
         (
             View(ref="e16"),
             {"e16"},
-            {
-                "entries": 6,
-                "unreadChildren": 10,
-                "unavailableChildren": 7,
-                "reasons": {"repeatedSource": 2, "collectionLimit": 2},
-            },
             None,
         ),
         (
             View(query="Branch"),
-            {"e15", "e16"},
-            {
-                "entries": 5,
-                "unreadChildren": 10,
-                "unavailableChildren": 5,
-                "reasons": {"repeatedSource": 2, "collectionLimit": 2},
-            },
+            {"e15"},
             1,
         ),
         (
             View(query="absent"),
             set(),
-            {
-                "entries": 7,
-                "unreadChildren": 13,
-                "unavailableChildren": 7,
-                "reasons": {"repeatedSource": 2, "collectionLimit": 2},
-            },
             0,
         ),
         (
             View(all_nodes=True),
-            {"e15", "e16", "e17", "e18"},
-            {"entries": 3, "unreadChildren": 6, "reasons": {"collectionLimit": 2}},
+            {"e15", "e16", "e18"},
             None,
         ),
     ],
 )
-def test_xml_missing_groups_by_final_public_refs_without_changing_capture(
-    view, refs, summary, matches
+def test_short_gap_count_and_complete_raw_are_independent_of_reading_refs(
+    view, refs, matches
 ):
     raw = tree()
     raw["nodes"] = [
@@ -482,50 +627,80 @@ def test_xml_missing_groups_by_final_public_refs_without_changing_capture(
     )
     original = deepcopy(raw)
     rendered = ui_client.render_observation(
-        raw, view, {"command": "snapshot"}, source={}, image=None
+        observation(raw), view, {"command": "snapshot"}, source={}, image=None
     )
-    metadata = xml_metadata(rendered.body)
-    screen = ET.fromstring(rendered.body)
+    metadata = body_metadata(rendered.body)
+    screen = body_lines(rendered.body)
     assert refs == {
-        element.attrib["ref"] for element in screen.iter() if "ref" in element.attrib
+        attrs["ref"] for kind, attrs in screen if kind != "omission" and "ref" in attrs
     }
     facts = metadata["snapshotFacts"]
-    expected_missing = [
-        {
-            key: value
-            for key, value in entry.items()
-            if key not in {"unreadChildren", "unavailableChildren"} or value != 0
-        }
-        for entry in raw["missing"]
-        if entry.get("ref") in refs
-    ]
-    assert facts.get("missing", []) == expected_missing
-    assert ("missing" in facts) is bool(expected_missing)
-    assert facts["missingSummary"] == summary
-    assert len(expected_missing) + summary["entries"] == 7
-    assert rendered.facts["snapshotCompleteness"]["missingCount"] == 7
+    assert facts == {"partial": True, "missingRecords": 7}
+    assert rendered.facts["snapshotCompleteness"]["missingRecords"] == 7
     assert rendered.facts.get("matches") == matches
-    assert screen.get("unreadable") == "true"
+    assert one_line(screen, "screen").get("unreadable") is True
     raw_rendered = ui_client.render_observation(
-        raw,
-        View(raw=True, ref=view.ref, query=view.query, all_nodes=view.all_nodes),
+        observation(raw),
+        View(raw=True, query=view.query),
         {"command": "snapshot"},
         source={},
         image=None,
     )
-    assert json.loads(raw_rendered.body) == original == raw
+    assert json.loads(raw_rendered.body) == observation(original)
+    assert original == raw
     assert raw_rendered.facts.get("matches") == matches
 
 
-def test_xml_missing_omits_summary_when_every_entry_has_a_public_ref():
+def test_short_gap_count_keeps_zero_child_counts_in_raw():
     raw = tree()
     raw["missing"] = [{"ref": "e15", "unreadChildren": 0, "unavailableChildren": 0}]
     rendered = ui_client.render_observation(
-        raw, View(), {"command": "snapshot"}, source={}, image=None
+        observation(raw), View(), {"command": "snapshot"}, source={}, image=None
     )
-    facts = xml_metadata(rendered.body)["snapshotFacts"]
-    assert facts["missing"] == [{"ref": "e15"}]
-    assert "missingSummary" not in facts
+    facts = body_metadata(rendered.body)["snapshotFacts"]
+    assert facts == {"missingRecords": 1}
+    raw_rendered = ui_client.render_observation(
+        observation(raw),
+        View(raw=True),
+        {},
+        source={},
+        image=None,
+    )
+    assert json.loads(raw_rendered.body)["tree"]["missing"] == [
+        {"ref": "e15", "unreadChildren": 0, "unavailableChildren": 0}
+    ]
+
+
+def test_parent_gap_counts_use_the_complete_raw_tree_even_for_a_ref_view():
+    raw = tree()
+    raw["nodes"] = [
+        node("e15", childrenIncomplete=True, missingChildIndex=0),
+        node("e16", parent="e15"),
+        node("e17", visible=False, childrenIncomplete=True, missingChildIndex=3),
+    ]
+    raw.update(
+        partial=True, missing=[{"ref": "e15"}, {"ref": "e17"}, {"reason": "budget"}]
+    )
+    observed = observation(raw)
+    original = deepcopy(observed)
+    rendered = ui_client.render_observation(
+        observed, View(ref="e15"), {"command": "snapshot"}, source={}, image=None
+    )
+    assert body_metadata(rendered.body)["snapshotFacts"] == {
+        "partial": True,
+        "missingRecords": 3,
+        "incompleteParents": 2,
+        "offscreenIncompleteParents": 1,
+    }
+    rows = [attrs for role, attrs in body_lines(rendered.body) if role == "button"]
+    assert rows[0]["childrenIncomplete"] is True
+    assert rows[0]["missingChildIndex"] == 0
+    assert not any(attrs.get("ref") == "e17" for attrs in rows)
+    saved_raw = ui_client.render_observation(
+        observed, View(raw=True), {}, source={}, image=None
+    )
+    assert json.loads(saved_raw.body) == original
+    assert observed == original
 
 
 def test_large_observation_body_is_saved_without_stdout_dump(
@@ -536,13 +711,57 @@ def test_large_observation_body_is_saved_without_stdout_dump(
     name = "Long title " * 1000
     raw["nodes"][0]["view"]["name"] = name
     result = completed("snapshot")
-    deliver_snapshot(result, raw, View())
+    deliver_snapshot(result, raw, View(print_body=False))
     output = capsys.readouterr().out
     assert result.result == "done"
     assert "Long title " not in output
-    saved = (tmp_path / result.data["snapshotPath"]).read_text(encoding="utf-8")
+    saved = read_body(tmp_path / result.data["snapshotPath"])
     assert name in saved
-    assert ET.fromstring(saved).find("button").get("name") == name
+    assert one_line(saved, "button").get("name") == name
+
+
+@pytest.mark.parametrize("save_fails", [False, True])
+def test_large_explicit_out_requires_its_file_when_stdout_is_a_summary(
+    monkeypatch, tmp_path, capsys, save_fails
+):
+    raw = tree()
+    raw["nodes"][0]["view"]["name"] = "显式输出正文" * 5000
+    destination = tmp_path / "large.txt"
+    if save_fails:
+
+        def failed_write(directory, name, body):
+            assert directory == destination.parent
+            assert name == destination.name
+            assert len(body) > ui_client.DEFAULT_BODY_BYTES
+            raise OSError("Explicit observation write failed")
+
+        monkeypatch.setattr(ui_client, "create", failed_write)
+    result = completed("snapshot", {"capture": "explicit:7"})
+    execution = deliver_and_print(
+        result,
+        observation(raw),
+        view=View(out=destination),
+        command="snapshot",
+        context=CliOptions(None, "task", False, workspace_root=tmp_path),
+        paths=ui_client.DeliveryPaths(snapshot=destination),
+    )
+    output = capsys.readouterr().out
+    assert len(execution.body.encode("utf-8")) > ui_client.DEFAULT_BODY_BYTES
+    assert execution.summary is not None
+    assert output.partition("\n")[2] == execution.summary
+    assert "Observation exceeds" in output
+    assert raw["nodes"][0]["view"]["name"] not in output
+    assert result.result == ("failed" if save_fails else "done")
+    assert result.exit_code() == (1 if save_fails else 0)
+    if save_fails:
+        assert result.reason == "Explicit observation write failed"
+        assert result.data["snapshotError"] == result.reason
+        assert "snapshotPath" not in result.data
+        assert not destination.exists()
+    else:
+        assert result.data["snapshotPath"] == str(destination)
+        assert destination.read_bytes() == execution.body.encode("utf-8")
+    assert not list(tmp_path.glob(".androidctl/snapshots/*"))
 
 
 def test_history_warning_keeps_delivered_observation(monkeypatch, tmp_path, capsys):
@@ -568,29 +787,124 @@ def test_history_warning_keeps_delivered_observation(monkeypatch, tmp_path, caps
     )
     deliver_snapshot(result, source, View(), session="task")
     assert result.result == "done"
-    saved = (tmp_path / result.data["snapshotPath"]).read_text(encoding="utf-8")
-    metadata = xml_metadata(saved)
-    assert metadata["snapshotFacts"]["sequence"] == 7
-    assert ET.fromstring(saved).find("button").get("ref") == "e15"
-    assert 'historyError="old history cleanup failed"' in capsys.readouterr().out
+    saved = read_body(tmp_path / result.data["snapshotPath"])
+    metadata = body_metadata(saved)
+    assert metadata["source"]["capture"] == "worker:8"
+    assert result.data["snapshotSequence"] == 7
+    assert one_line(saved, "button").get("ref") == "e15"
+    assert (
+        parse_result_line(capsys.readouterr().out)["historyCleanupError"]
+        == "old history cleanup failed"
+    )
 
 
-def test_history_failure_reports_missing_primary_file(monkeypatch, tmp_path, capsys):
+def test_printed_observation_survives_a_blocked_automatic_file(
+    monkeypatch, tmp_path, capsys
+):
     monkeypatch.chdir(tmp_path)
     blocker = tmp_path / ".androidctl"
     blocker.write_text("owned blocker")
     result = completed("snapshot")
     deliver_snapshot(result, tree(), View())
+    assert result.result == "done"
+    assert result.exit_code() == 0
+    assert "snapshotPath" not in result.data
+    assert "snapshotError" in parse_result_line(capsys.readouterr().out)
+    assert "Cache path is not a directory" in result.data["snapshotError"]
+    assert read_body(blocker) == "owned blocker"
+
+
+@pytest.mark.parametrize("command", ["snapshot", "find", "click", "wait"])
+@pytest.mark.parametrize("mode", ["text", "json", "no-print"])
+@pytest.mark.parametrize("failure", ["permissions", "directory", "quota"])
+def test_automatic_observation_save_failure_depends_only_on_delivery_mode(
+    tmp_path, monkeypatch, capsys, command, mode, failure
+):
+    directory = tmp_path / ".androidctl"
+    detail = f"Cannot tighten private directory {directory}: access denied"
+
+    def denied(*args, **kwargs):
+        raise Fault("privatePermissionsRepair", detail)
+
+    if failure == "permissions":
+        monkeypatch.setattr(history, "save", denied)
+    elif failure == "directory":
+        directory.write_text("owned blocker")
+        detail = "Cache path is not a directory"
+    else:
+        monkeypatch.setattr(history, "MAX_FILES", 0)
+        detail = "quota"
+    result = completed(command)
+    if command == "wait":
+        result.data["predicate"] = {
+            "condition": "selector",
+            "refs": ["e15"],
+            "sequence": 7,
+        }
+    deliver_and_print(
+        result,
+        observation(tree()),
+        view=View(print_body=False if mode == "no-print" else None),
+        command=command,
+        context=CliOptions(None, "task", mode == "json", workspace_root=tmp_path),
+    )
+    output = capsys.readouterr().out
+    assert "snapshotPath" not in result.data
+    assert detail in result.data["snapshotError"]
+    assert not {"historyError", "snapshotWarning"} & result.data.keys()
+    if mode == "text":
+        assert result.result == "done"
+        assert result.exit_code() == 0
+        assert "snapshotError" in parse_result_line(output)
+        assert "full observation follows in stdout" in output
+        assert one_line(output.partition("\n")[2], "button")["ref"] == "e15"
+    else:
+        assert result.result == (
+            "failed" if command in {"snapshot", "find"} else "done"
+        )
+        assert result.exit_code() == 1
+        assert "snapshotWarning" not in result.data
+        assert "Pay & finish" not in output
+        if mode == "json":
+            assert Result.model_validate(json.loads(output)).exit_code() == 1
+
+
+def test_printed_body_does_not_replace_failed_explicit_out(tmp_path, capsys):
+    blocker = tmp_path / "blocked"
+    blocker.write_bytes(b"preserve")
+    path = blocker / "observation.txt"
+    result = completed("snapshot")
+    deliver_and_print(
+        result,
+        observation(tree()),
+        view=View(out=path),
+        command="snapshot",
+        context=CliOptions(None, "task", False, workspace_root=tmp_path),
+        paths=ui_client.DeliveryPaths(snapshot=path),
+    )
+    assert "Pay & finish" in capsys.readouterr().out
     assert result.result == "failed"
     assert result.exit_code() == 1
     assert "snapshotPath" not in result.data
-    assert 'historyError="' in capsys.readouterr().out
-    assert blocker.read_text() == "owned blocker"
+    assert blocker.read_bytes() == b"preserve"
 
 
-@pytest.mark.parametrize("saved", [False, True])
-def test_before_action_timing_is_not_a_snapshot_path(
-    monkeypatch, tmp_path, capsys, saved
+@pytest.mark.parametrize("command", ["snapshot", "find"])
+def test_printed_raw_body_still_requires_its_file(tmp_path, monkeypatch, command):
+    monkeypatch.setattr(history, "MAX_FILES", 0)
+    result = completed(command)
+    deliver_and_print(
+        result,
+        observation(tree()),
+        view=View(raw=True),
+        command=command,
+        invocation={"command": command},
+        context=CliOptions(None, "task", False, workspace_root=tmp_path),
+    )
+    assert result.result == "failed"
+    assert result.exit_code() == 1
+    assert "snapshotPath" not in result.data
+    assert "snapshotWarning" not in result.data
 
 
 def test_permission_warning_does_not_hide_failed_stdout(tmp_path, monkeypatch):
@@ -632,7 +946,25 @@ def test_permission_warning_does_not_hide_failed_stdout(tmp_path, monkeypatch):
     )
     ui_client.deliver(
         result,
-        tree(),
+
+
+@pytest.mark.parametrize("cutoff", ["sampleLimit", "request", "observation"])
+def test_collection_cutoff_is_visible_in_text_and_preserved_in_raw(cutoff):
+    raw = tree()
+    raw.update(partial=True, collectionCutoff=cutoff)
+    raw["missing"] = [{"reason": "collectionLimit", "window": 12}]
+    original = deepcopy(raw)
+    observed = observation(raw)
+    rendered = ui_client.render_observation(
+        observed, View(), {"command": "snapshot"}, source={}, image=None
+    )
+    assert body_metadata(rendered.body)["snapshotFacts"]["collectionCutoff"] == cutoff
+    raw_rendered = ui_client.render_observation(
+        observed, View(raw=True), {"command": "snapshot"}, source={}, image=None
+    )
+    assert json.loads(raw_rendered.body) == observed
+    assert json.loads(raw_rendered.body)["tree"]["collectionCutoff"] == cutoff
+    assert raw == original
         None,
         ui_client.View(),
         time.monotonic() + 3,
@@ -669,7 +1001,7 @@ def test_only_undelivered_primary_snapshot_downgrades_done(
     assert result.result == expected
     assert (
         result.exit_code()
-        == {"done": 0, "failed": 1, "not sent": 2, "UNKNOWN": 3}[expected]
+        == {"done": 1, "failed": 1, "not sent": 2, "UNKNOWN": 3}[expected]
     )
     assert "deliveryError" in result.data
     assert bool(result.data.get("snapshotPath")) is saved
@@ -837,9 +1169,7 @@ def test_partial_wait_match_is_visible_beside_older_tree(capsys, tmp_path, monke
         ui_client.View(),
         time.monotonic() + 1,
         command="wait",
-        invocation={"command": "wait", "args": {}},
         context=CliOptions(None, "default", False, workspace_root=tmp_path),
-        paths=ui_client.DeliveryPaths(),
     )
     output = capsys.readouterr().out
     assert "cached; sequence=7" in output
@@ -851,42 +1181,45 @@ def test_partial_wait_match_is_visible_beside_older_tree(capsys, tmp_path, monke
     assert 'id="12"' in saved
 
 
-def test_raw_json_does_not_require_xml_projection(monkeypatch, capsys, tmp_path):
+def test_raw_json_does_not_require_reading_projection(monkeypatch, capsys, tmp_path):
     monkeypatch.chdir(tmp_path)
 
     def unavailable(*args, **kwargs):
-        raise Fault("snapshotInvalid", "controlled XML rendering failure")
+        raise Fault("snapshotInvalid", "controlled projection failure")
 
     monkeypatch.setattr(ui_client.ui_view, "project", unavailable)
     result = Result(command="snapshot", result="done")
-    ui_client.deliver(
+    deliver_and_print(
         result,
-        tree(),
-        None,
-        ui_client.View(raw=True),
-        time.monotonic() + 1,
+        observation(tree()),
+        view=ui_client.View(raw=True),
+        deadline=time.monotonic() + 1,
         command="snapshot",
-        invocation={"command": "snapshot", "args": {}},
         context=CliOptions(None, "default", True, workspace_root=tmp_path),
-        paths=ui_client.DeliveryPaths(),
     )
     output = json.loads(capsys.readouterr().out)
     assert output["result"] == "done"
     assert "snapshot" not in output["data"]
-    assert (
-        json.loads((tmp_path / output["data"]["snapshotPath"]).read_bytes()) == tree()
-    )
+    assert json.loads(
+        (tmp_path / output["data"]["snapshotPath"]).read_bytes()
+    ) == observation(tree())
 
 
 @pytest.mark.parametrize(("all_nodes", "boxes"), [(False, False), (True, True)])
-def test_xml_body_keeps_cached_source_with_json_stdout(
+def test_lines_body_keeps_cached_source_with_json_stdout(
     tmp_path, monkeypatch, capsys, all_nodes, boxes
 ):
     monkeypatch.chdir(tmp_path)
     source = tree()
     source["nodes"] += [node("e16", "text", "Details", clickable=False, parent="e15")]
     source["nodes"].append(
-        node("e17", "textbox", "Search", editable=True, actions=["focus", "fill"])
+        node(
+            "e17",
+            "textbox",
+            "Search",
+            editable=True,
+            actions=[1, 2097152],
+        )
     )
     source["nodes"][0]["bounds"] = [0, 1, 2, 3]
     facts = {
@@ -903,19 +1236,22 @@ def test_xml_body_keeps_cached_source_with_json_stdout(
         as_json=True,
     )
     output = json.loads(capsys.readouterr().out)
-    saved_xml = tmp_path / output["data"]["snapshotPath"]
-    saved = saved_xml.read_text(encoding="utf-8")
-    metadata = xml_metadata(saved)
-    assert metadata["snapshotFacts"]["sequence"] == 7
+    saved_body = tmp_path / output["data"]["snapshotPath"]
+    saved = read_body(saved_body)
+    metadata = body_metadata(saved)
+    assert "sequence" not in metadata["snapshotFacts"]
+    assert output["data"]["snapshotSequence"] == 7
+    assert output["data"]["snapshotSampleMs"] == 100
+    assert output["data"]["snapshotAgeMs"] == 30
     assert metadata["source"]["snapshotCached"] is True
-    screen = ET.fromstring(saved)
-    assert screen.find("textbox").get("actions") == "focus fill"
-    assert saved_xml.suffix == ".xml"
-    assert screen.find("button").get("ref") == "e15"
-    assert (screen.find("button").get("box") is not None) is boxes
+    screen = body_lines(saved)
+    assert one_line(screen, "textbox")["value"] == ""
+    assert saved_body.suffix == ".txt"
+    assert one_line(screen, "button").get("ref") == "e15"
+    assert (one_line(screen, "button").get("box") is not None) is boxes
 
 
-@pytest.mark.parametrize("format_name", ["xml", "raw-json"])
+@pytest.mark.parametrize("format_name", ["lines", "raw-json"])
 def test_depth_1024_preserves_complete_observation(
     capsys, tmp_path, monkeypatch, format_name
 ):
@@ -931,25 +1267,26 @@ def test_depth_1024_preserves_complete_observation(
         result,
         source,
         ui_client.View(raw=format_name == "raw-json"),
-        as_json=format_name != "xml",
+        as_json=format_name != "lines",
     )
     capsys.readouterr()
     assert result.result == "done"
     body = (tmp_path / result.data["snapshotPath"]).read_bytes()
     if format_name == "raw-json":
-        assert json.loads(body) == source
-    elif format_name == "xml":
-        screen = ET.fromstring(body)
-        assert screen.tag == "screen"
-        assert [child.tag for child in screen] == ["window", "text"]
-        children = screen.findall("text")
-        for index in range(1024):
-            assert len(children) == 1
-            element = children[0]
-            assert element.tag == "text"
-            assert element.attrib == {"ref": f"e{index}", "name": f"Node {index}"}
-            children = list(element)
-        assert children == []
+        assert json.loads(body) == observation(source)
+    else:
+        records = body_lines(body)
+        assert records[0][0] == "screen"
+        assert not any(kind == "window" for kind, _ in records)
+        assert not any(kind in {"events", "artifact"} for kind, _ in records)
+        nodes = [(kind, attrs) for kind, attrs in records if kind == "text"]
+        assert len(nodes) == 1024
+        for index, (kind, attrs) in enumerate(nodes):
+            assert kind == "text"
+            assert attrs["ref"] == f"e{index}"
+            assert attrs["name"] == f"Node {index}"
+            if index > ui_view.MAX_INDENT_SPACES:
+                assert attrs["depth"] == index
     assert (threading.stack_size(), sys.getrecursionlimit()) == settings
 
 
@@ -994,9 +1331,7 @@ def test_rejection_guidance_names_the_observation_actually_delivered(
         ui_client.View(),
         time.monotonic() + 2,
         command="click",
-        invocation={"command": "click", "args": {}},
         context=CliOptions(None, "default", False, workspace_root=tmp_path),
-        paths=ui_client.DeliveryPaths(),
     )
     output = capsys.readouterr().out
     if kind == "unavailable":
@@ -1041,9 +1376,7 @@ def test_unknown_action_with_undeliverable_tree_keeps_known_observation_facts(
         observation(source),
         deadline=time.monotonic() + 2,
         command="click",
-        invocation={"command": "click", "args": {}},
         context=CliOptions(None, "default", False, workspace_root=tmp_path),
-        paths=ui_client.DeliveryPaths(),
     )
     output = capsys.readouterr().out
     assert parse_result_line(output)["snapshotError"] == str(error)
@@ -1060,7 +1393,7 @@ def test_unknown_action_with_undeliverable_tree_keeps_known_observation_facts(
     assert value.result == "UNKNOWN"
 
 
-def test_bad_history_keeps_action_done_without_stdout_body(
+def test_bad_history_keeps_action_done_and_prints_received_body(
     tmp_path, monkeypatch, capsys
 ):
     monkeypatch.chdir(tmp_path)
@@ -1069,30 +1402,29 @@ def test_bad_history_keeps_action_done_without_stdout_body(
     blocker = root / "snapshots"
     blocker.write_bytes(b"directory blocker")
     tree = {
-        "scope": {"window": 12, "package": "example.shop"},
+        "scope": [{"window": 12, "package": "example.shop", "state": "full"}],
         "windows": [{"id": 12, "title": "Cart"}],
         "keyboard": "hidden",
         "nodes": [node("e15")],
     }
     result = Result(command="click", result="done", data={"settle": "unchanged"})
-    ui_client.deliver(
+    deliver_and_print(
         result,
-        tree,
-        None,
-        ui_client.View(print_body=True),
-        time.monotonic() + 5,
+        observation(tree),
+        view=ui_client.View(print_body=True),
+        deadline=time.monotonic() + 5,
         command="click",
-        invocation={"command": "click", "args": {}},
         context=CliOptions(None, "default", False, workspace_root=tmp_path),
-        paths=ui_client.DeliveryPaths(),
     )
     output = capsys.readouterr().out
-    assert output.startswith("click: done; settle=unchanged;")
-    assert "<button" not in output
-    assert 'historyError="' in output
-    assert json.dumps(str(blocker))[1:-1] in output
-    assert "snapshotPath=" not in output
-    assert "<?androidctl" not in output
+    receipt = parse_result_line(output)
+    assert receipt["command"] == "click"
+    assert receipt["result"] == "done"
+    assert receipt["change"] == "unchanged"
+    body = output.partition("\n")[2]
+    assert one_line(body, "button").get("ref") == "e15"
+    assert str(blocker) in receipt["snapshotError"]
+    assert "snapshotPath" not in receipt
     assert result.result == "done"
     assert result.exit_code() == 0
     assert blocker.read_bytes() == b"directory blocker"
@@ -1104,7 +1436,7 @@ def test_delivery_timing_counts_local_rendering_without_fabricating_other_stages
     tree = {
         "nodes": [],
         "windows": [],
-        "scope": {"window": 1, "package": "app"},
+        "scope": [{"window": 1, "package": "app", "state": "full"}],
         "keyboard": "hidden",
     }
     render = ui_view.render
@@ -1119,33 +1451,28 @@ def test_delivery_timing_counts_local_rendering_without_fabricating_other_stages
     monkeypatch.setattr(ui_client, "time", SimpleNamespace(monotonic=lambda: clock[0]))
     monkeypatch.setattr(ui_view, "render", delayed_render)
     result = completed("snapshot", {"deliveryMs": 30})
-    deliver(
+    started = clock[0]
+    deliver_and_print(
         result,
-        tree,
-        None,
-        View(),
-        time.monotonic() + 5,
+        observation(tree),
+        deadline=time.monotonic() + 5,
         command="snapshot",
-        invocation={"command": "snapshot", "args": {}},
         context=CliOptions(None, "default", True, workspace_root=tmp_path),
-        paths=ui_client.DeliveryPaths(),
     )
     wire = json.loads(capsys.readouterr().out)
-    assert wire["data"]["deliveryMs"] == 155
+    elapsed_ms = int((clock[0] - started) * 1000)
+    assert elapsed_ms > 0
+    assert wire["data"]["deliveryMs"] == 30 + elapsed_ms
     assert not any(
         name in wire["data"] for name in ("settleMs", "preWaitMs", "uiConnectMs")
     )
     untouched = completed("click")
-    deliver(
+    deliver_and_print(
         untouched,
         None,
-        None,
-        View(),
-        time.monotonic() + 5,
+        deadline=time.monotonic() + 5,
         command="click",
-        invocation={"command": "click", "args": {}},
         context=CliOptions(None, "default", True, workspace_root=tmp_path),
-        paths=ui_client.DeliveryPaths(),
     )
     assert json.loads(capsys.readouterr().out)["data"] == {}
 
@@ -1381,6 +1708,45 @@ async def test_attachment_cancellation_propagates_without_another_read(monkeypat
     with pytest.raises(asyncio.CancelledError):
         await client.blob("c1", "tree")
     assert offsets == [0]
+
+
+@pytest.mark.parametrize(
+    "view",
+    [
+        View(depth=0, interactive=True, max_chars=1),
+        View(ref="e15", depth=0, interactive=True, max_chars=1),
+        View(query="Second", depth=0, interactive=True, max_chars=1),
+        View(raw=True),
+        View(raw=True, query="Second"),
+    ],
+)
+def test_reading_budget_preserves_capture_gaps_sources_and_complete_raw(view):
+    facts = tree()
+    facts["nodes"].append(node("e16", name="Second", parent="e15"))
+    facts.update(partial=True, missing=[{"ref": "e16", "reason": "budget"}])
+    observed = observation(facts)
+    rendered = ui_client.render_observation(
+        observed,
+        view,
+        {"command": "snapshot"},
+        source={"capture": "c7"},
+        image=None,
+    )
+    assert rendered.facts["snapshotCompleteness"] == {
+        "partial": True,
+        "missingRecords": 1,
+        "unavailableNodeCount": 0,
+        "incompleteParents": 0,
+        "offscreenIncompleteParents": 0,
+    }
+    if view.raw:
+        assert json.loads(rendered.body) == observed
+    else:
+        metadata = body_metadata(rendered.body)
+        assert "windowsSource" not in metadata
+        assert metadata["snapshotFacts"] == {"partial": True, "missingRecords": 1}
+        assert one_line(rendered.body, "omission")["nodes"] == 2
+        assert "ref" not in one_line(rendered.body, "screen")
 
 
 @pytest.mark.parametrize("as_json", [False, True])

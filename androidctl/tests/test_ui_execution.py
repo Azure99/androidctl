@@ -44,6 +44,9 @@ def construct(argv, context):
 @pytest.mark.parametrize(
     "argv",
     [
+        ["snapshot", "--out", "body with spaces.xml", "--timeout", "2s"],
+        ["snapshot", "e1", "--all", "--boxes"],
+        ["find", "Pay"],
         *[[name] for name in ("back", "home", "recents", "notifications", "wake")],
         ["open", "--url", "https://example.test/a"],
     ],
@@ -58,12 +61,16 @@ def test_real_ui_callbacks_construct_requests_without_execution(
     request = construct(argv, CliOptions(None, "task", False, workspace_root=tmp_path))
     assert isinstance(request, UiInvocation)
     assert request.command == argv[0]
+    if argv[0] == "snapshot" and "--out" in argv:
+        assert request.view.out == Path("body with spaces.xml")
+        assert request.args["timeoutMs"] == 2000
     assert not list(tmp_path.iterdir())
 
 
 @pytest.mark.parametrize(
     "argv",
     [
+        ["snapshot", "--cached", "--window", "1"],
         ["open"],
     ],
 )
@@ -563,6 +570,52 @@ def test_second_artifact_interruption_keeps_the_first_saved_path(
     assert type(error).__name__ in result.data["deliveryError"]
 
 
+@pytest.mark.parametrize("image_first", [False, True])
+def test_explicit_artifacts_do_not_start_a_second_write_after_the_budget(
+    tmp_path, monkeypatch, image_first
+):
+    started = time.monotonic()
+    clock = [started]
+    writes = []
+    create = ui_client.create
+
+    def slow_create(directory, name, body):
+        writes.append(name)
+        create(directory, name, body)
+        clock[0] = started + 1
+
+    monkeypatch.setattr(ui_client, "time", SimpleNamespace(monotonic=lambda: clock[0]))
+    monkeypatch.setattr(ui_client, "create", slow_create)
+    result = completed(
+        "screenshot" if image_first else "fill", {"image": {"mimeType": "image/png"}}
+    )
+    paths = ui_client.DeliveryPaths(
+        snapshot=tmp_path / "page.txt", image=tmp_path / "image.png"
+    )
+    execution = ui_client.deliver(
+        result,
+        observation(tree()),
+        b"image",
+        View(out=paths.snapshot, image_out=paths.image),
+        started + 1,
+        command=result.command,
+        invocation={"args": {"screenshot": True}},
+        context=CliOptions(None, "task", False, workspace_root=tmp_path),
+        paths=paths,
+    )
+    first, second = ("image", "snapshot") if image_first else ("snapshot", "image")
+    assert writes == ["image.png" if image_first else "page.txt"]
+    assert Path(result.data[first + "Path"]).exists()
+    assert second + "Path" not in result.data
+    assert (
+        result.data[second + "Error"]
+        == f"Request budget exhausted before saving {second} file"
+    )
+    assert execution.result is result
+    assert result.result == "done"
+    assert result.exit_code() == 1
+
+
 def test_result_line_failure_reaches_the_existing_command_failure_boundary(
     tmp_path, monkeypatch
 ):
@@ -587,3 +640,57 @@ def test_result_line_failure_reaches_the_existing_command_failure_boundary(
     assert result.data["snapshotPath"] == str(tmp_path / "known.txt")
     assert "RuntimeError: text rendering failed" in result.data["deliveryError"]
     assert result.exit_code() == 1
+
+
+@pytest.mark.parametrize("command", ["fill", "snapshot"])
+def test_interrupted_stdout_cannot_replace_a_missing_automatic_file(
+    tmp_path, monkeypatch, command
+):
+    monkeypatch.setattr(history, "MAX_FILES", 0)
+    result = completed(command, {"dispatchStarted": True, "fill": {"result": "done"}})
+    execution = ui_client.deliver(
+        result,
+        observation(tree()),
+        None,
+        View(),
+        time.monotonic() + 5,
+        command=command,
+        invocation={"command": command},
+        context=CliOptions(None, "task", False, workspace_root=tmp_path),
+        paths=ui_client.DeliveryPaths(),
+    )
+    echo = Output.echo
+
+    def interrupt_body(output, value="", **kwargs):
+        if value == execution.body:
+            raise KeyboardInterrupt()
+        return echo(output, value, **kwargs)
+
+    monkeypatch.setattr(Output, "echo", interrupt_body)
+    with pytest.raises(CommandFailure) as caught:
+        ui_client.print_delivery(
+            execution, output=Output(), command=command, as_json=False
+        )
+    assert caught.value.result is result
+    assert result.result == ("failed" if command == "snapshot" else "done")
+    assert result.data["fill"]["result"] == "done"
+    assert "KeyboardInterrupt" in result.data["deliveryError"]
+    assert result.exit_code() == 1
+
+
+@pytest.mark.parametrize(
+    ("command", "options"),
+    [
+        ("snapshot", ["--depth", "0", "--interactive", "--max-chars", "20"]),
+        ("find", ["Pay", "--context", "2", "--depth", "1", "--max-chars", "20"]),
+    ],
+)
+def test_reading_options_are_built_by_the_real_callback(command, options):
+    leaf = get_command(cli.app).commands[command]
+    with leaf.make_context(command, options) as context:
+        request = context.invoke(leaf.callback, **context.params)
+    assert request.view.depth == (0 if command == "snapshot" else 1)
+    assert request.view.max_chars == 20
+    assert request.view.interactive is (command == "snapshot")
+    assert request.view.context == (2 if command == "find" else 0)
+    assert not {"depth", "interactive", "context", "maxChars"} & request.args.keys()

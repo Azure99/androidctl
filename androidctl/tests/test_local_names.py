@@ -18,7 +18,9 @@ def test_local_subtree_restores_names_consumed_outside_it():
         consumed("c", "Account", "b"),
     ]
     projected = ui_view.project(value, ref="b")
-    assert [e.get("name") for root in projected for e in root.iter()] == ["Account"]
+    assert [
+        element.attributes.get("name") for element, _ in ui_view.walk(projected)
+    ] == ["Account"]
 
 
 @pytest.mark.parametrize(
@@ -35,7 +37,12 @@ def test_action_subtree_keeps_aggregated_names_and_independent_action(
     action = node("a", name=name)
     action["view"]["detail"] = detail
     other = node(
-        "other", "text", name, clickable=False, actions=["dismiss"], parent="a"
+        "other",
+        "text",
+        name,
+        clickable=False,
+        actions=[1048576],
+        parent="a",
     )
     value["nodes"] = [
         action,
@@ -44,13 +51,12 @@ def test_action_subtree_keeps_aggregated_names_and_independent_action(
     ]
     whole = ui_view.project(value)
     local = ui_view.project(value, ref="a")
-    assert [ui_view.render(e) for e in local] == [ui_view.render(e) for e in whole]
+    assert ui_view.render(local) == ui_view.render(whole)
     assert [
-        (e.get("ref"), e.get("name"))
-        for root in local
-        for e in root.iter()
-        if e.get("ref")
+        (element.attributes.get("ref"), element.attributes.get("name"))
+        for element, _ in ui_view.walk(local)
+        if element.attributes.get("ref")
     ] == [
-        ("a", ui_view.clean(name)),
-        ("other", ui_view.clean(name)),
+        ("a", name),
+        ("other", name),
     ]

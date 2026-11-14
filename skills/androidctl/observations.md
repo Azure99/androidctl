@@ -1,3 +1,92 @@
+# Reading Observations
+
+## Observations And Targets
+
+`snapshot` collects a new sample. `snapshot --cached [REF]` and `snapshot REF`
+read the current sample; they do not refresh the page. A visible REF normally
+shows visible descendants; an offscreen REF includes its offscreen subtree.
+`--all` includes offscreen descendants for either. `find` normally reuses the sample.
+Zero cached matches also trigger one fresh collection in the same scope and
+request budget. The text marker `fresh` means a new tree was actually read.
+
+```sh
+androidctl snapshot
+androidctl snapshot --cached --interactive
+androidctl snapshot e15
+androidctl find "Destination" --context 1
+androidctl --json snapshot --cached --raw
+```
+
+Find searches collected name, editable value, detail, state description and ID
+suffix by normalized substring, including offscreen and consumed text. It returns
+the deepest matches with ancestors. The default shows 20. `matches`,
+`offscreenMatches` and shown counts are reading facts,
+not a count of distinct actionable targets. Find never scrolls or searches
+uncollected lazy content; use [scroll-until](actions.md#scroll-and-bounded-search).
+
+Visible nodes must be reported visible by accessibility and have positive area
+inside their owning window. A zero-area ancestor does not hide visible children.
+This does not establish pixel visibility or occlusion.
+`--all` includes reported invisible nodes as `offscreen=true` and removes find's
+20-match limit. Node attributes and action details use the same rules in both
+views. Window rows can retain more metadata in the all view. It does not collect
+more or establish occlusion. Use actual screenshots for visual questions.
+Names can include collected invisible descendants. A node's `clickable` or
+advertised action does not establish current readiness.
+
+Text saves the full observation body. Above 64 KiB (65,536 UTF-8 bytes), it prints
+a summary with capture, sampling gaps, full UTF-8 byte/line counts and file path.
+Its suggestions narrow the current page, find or REF view; the saved body is full.
+Explicit `--print` prints the full body;
+use it only when needed. Global `--json` instead prints the
+Result and file paths; it does not put the tree on stdout. `--raw` saves the
+full received processed sparse `{windows, tree, image, artifacts}` object,
+without printing it. Raw cannot combine with `--all`, `--depth`, `--max-chars`,
+`--interactive`, `--boxes`, or find's `--context`; `snapshot REF --raw` also rejects.
+Find's query text remains accepted. Use `snapshot --cached --raw`
+for all current facts, or omit raw for a projected view. `--raw --print` prints
+the whole JSON. It is not an additional system dump.
+See [files and delivery](images.md#files-and-delivery-failures).
+
+## Reading Options And Lines
+
+Snapshot, find and locate accept `--all`, `--boxes`, `--depth N`, `--interactive`
+and `--max-chars N`. Find also accepts `--context N` for adjacent sibling subtrees.
+Depth starts at zero; interactive retains action targets and their ancestors.
+These options change reading, not selectors or executable refs. Actions/wait use
+the default view and accept `--no-print`; re-read with snapshot --cached to change it.
+
+Max-chars limits complete rendered node lines, never splitting a string/line;
+metadata and omission records are outside it. Omission records give counts,
+reasons and same-sample continuation commands. They differ from collection gaps
+and host-tool truncation. Expand the same saved file for host truncation;
+collect again only for missing device facts or a changed state.
+
+The [common loop](SKILL.md#the-common-loop) shows the basic node line.
+Strings are JSON-quoted; attributes use `field=JSON`, and a bare field is true.
+`value=""`, `checked="mixed"` and unreadable facts remain distinct. Empty wrappers
+can fold; find keeps meaningful, clickable and nearby scroll ancestors and context.
+
+Standard advertisements use `+NAME`, or `+NAME="description"` when labeled;
+`+long-click="show tooltip"` still uses `long-click REF`. Custom advertisements
+outside the platform standard IDs show `action-label="Share"` when fully callable
+by that label; otherwise they show a short `action-name`.
+Use the corresponding option of `action REF`.
+Default text omits ordinary focus/selection/navigation advertisements, redundant
+click and unlabeled web context-click. Unnamed platform-standard actions are
+omitted; copy/paste/cut and dedicated fill/set-progress advertisements remain.
+Raw exposes the received facts, including fields omitted from the text view.
+
+The short `androidctl key=value` source line retains full capture identity and
+cache/before-action markers. A short `observation {JSON}` line reports sampling
+gaps. Events show only toast text. Window geometry requires `--boxes`.
+Single-window directories omit the redundant window row by
+default. Other defaults are compact; absence is not a general false/empty rule.
+Raw preserves received fields and their gaps.
+The screen line marks known main lock/non-interaction and target-display OFF
+states; unknown values add no marker. Main non-interaction does not mean a work
+display is OFF.
+
 ### Window Scopes
 
 Choose one scope: default operating window, `--in PACKAGE`, `--window ID`,
@@ -18,6 +107,22 @@ within the request budget. `partial`, `missing` and
 snapshot problems describe actual gaps. Reliable local refs/positive values can
 remain useful. Absence, complete-tree stability and ordinary selector uniqueness
 need their own evidence. Selector rejections report gaps that prevent uniqueness.
+
+### Line Defaults And Gaps
+
+Raw keeps the original missing list; compact lines keep relevant displayed-node
+gaps and summarize the rest. An empty missing list does not establish a complete
+page. `missingRecords` counts records in that list, not missing descendants.
+`incompleteParents` and `offscreenIncompleteParents` count collected parents
+marked with incomplete children. Node lines retain those child gaps in REF views.
+Optional role/tooltip/heading/URL facts can help reading but do not replace
+identity or prove business state. Unknown counts and unreadable values remain
+unknown, including collection dimensions reported as -1.
+
+For a gap or image/tree discrepancy, preserve the current sample before another
+fresh action/snapshot replaces it. Use `--json snapshot --cached --raw`, check its
+`data.capture` against the original capture, then inspect relevant nodes/ancestors. Keep the original
+image too. Later raw or images cannot recover an old sample's missing facts.
 
 ## Recent Event Facts
 

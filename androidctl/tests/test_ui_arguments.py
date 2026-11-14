@@ -2,7 +2,7 @@ import json
 import os
 import subprocess
 import sys
-import xml.etree.ElementTree as ET
+from pathlib import Path
 
 import pytest
 import typer
@@ -14,7 +14,17 @@ from androidctl import ui_client
 from androidctl.cli_options import CliOptions
 from androidctl.protocol import Fault, Result, completed
 from androidctl.ui_commands import DEFAULT_SETTLE_MS, DEFAULT_TIMEOUT_MS
-from ui_test_support import raw_read_data, tree, xml_metadata
+from ui_test_support import (
+    artifact_body,
+    artifact_states,
+    body_metadata,
+    observation,
+    one_line,
+    parse_result_line,
+    raw_read_data,
+    read_body,
+    tree,
+)
 
 
 @pytest.fixture
@@ -37,6 +47,11 @@ def captured_ui_calls(monkeypatch):
             ["snapshot", "--windows", "2147483648"],
             "--windows 1 --windows 2",
             ["snapshot", "--windows", "1", "--windows", "2"],
+        ),
+        (
+            ["snapshot", "--cached", "--screenshot"],
+            "androidctl snapshot --screenshot",
+            ["snapshot", "--screenshot"],
         ),
     ],
 )
@@ -67,6 +82,7 @@ def test_argument_rejections_offer_usable_cli_examples(
 @pytest.mark.parametrize(
     ("arguments", "field", "unchanged"),
     [
+        (["snapshot", "@e15"], "renderRef", {}),
     ],
 )
 def test_only_reference_parameters_drop_the_at_prefix(
@@ -119,6 +135,29 @@ def test_malformed_ref_is_rejected_before_connection(monkeypatch, capsys, comman
     assert "REF must be e followed by ASCII digits" in result["reason"]
 
 
+def test_cached_ref_rendering_normalizes_the_ref_without_normalizing_find_text():
+    raw = observation(tree())
+    raw["tree"]["nodes"][0]["view"]["name"] = "@Name"
+    rendered = ui_client.render_observation(
+        raw,
+        ui_client.View(ref="@e15"),
+        {"command": "snapshot"},
+        source={},
+        image=None,
+    )
+    assert rendered.facts.get("snapshotError") is None
+    assert one_line(rendered.body, "button")["ref"] == "e15"
+    found = ui_client.render_observation(
+        raw,
+        ui_client.View(query="@Name"),
+        {"command": "find"},
+        source={},
+        image=None,
+    )
+    assert one_line(found.body, "find")["query"] == "@Name"
+    assert one_line(found.body, "find")["matches"] == 1
+
+
 
 
 @pytest.mark.parametrize(
@@ -146,6 +185,40 @@ def test_device_wake_sends_only_its_request_budget(captured_ui_calls):
     response = CliRunner().invoke(cli.app, ["wake", "--timeout", "2s"])
     assert response.exit_code == 2, response.output
     assert captured_ui_calls == [("wake", {"timeoutMs": 2000})]
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        ["snapshot"],
+        ["find", "Ready"],
+        ["locate", "--text", "Ready"],
+    ],
+)
+def test_node_reading_options_do_not_change_device_requests(captured_ui_calls, command):
+    response = CliRunner().invoke(
+        cli.app,
+        [
+            *command,
+            "--all",
+            "--boxes",
+            "--depth",
+            "2",
+            "--interactive",
+            "--max-chars",
+            "100",
+        ],
+    )
+    assert response.exit_code == 2, response.output
+    assert len(captured_ui_calls) == 1, response.output
+    assert not {
+        "all",
+        "boxes",
+        "depth",
+        "interactive",
+        "maxChars",
+        "renderRef",
+    }.intersection(captured_ui_calls[0][1])
 
 
 @pytest.mark.parametrize(
@@ -259,15 +332,16 @@ def test_duration_error_in_real_cli_process():
 
 
 @pytest.mark.parametrize("parent_file", [False, True])
-def test_missing_or_nondirectory_image_parent_rejects_before_rpc(
-    monkeypatch, tmp_path, parent_file
+@pytest.mark.parametrize("artifact", ["snapshot", "image"])
+def test_missing_or_nondirectory_delivery_parent_rejects_before_rpc(
+    monkeypatch, tmp_path, parent_file, artifact
 ):
     parent = tmp_path / "parent"
     if parent_file:
         parent.write_text("ordinary file")
 
     async def call(*args):
-        pytest.fail("Invalid image path reached RPC")
+        pytest.fail("A destination without an existing parent reached RPC")
 
     monkeypatch.setattr(ui_client.UiClient, "call", call)
     context = typer.Context(
@@ -275,12 +349,17 @@ def test_missing_or_nondirectory_image_parent_rejects_before_rpc(
     )
     with pytest.raises(Fault) as rejected:
         ui_client.execute(
-            context,
-            "click",
-            {"ref": "e1", "screenshot": True, "timeoutMs": 5000},
-            ui_client.View(image_out=parent / "out.png"),
+            ui_client.UiInvocation(
+                "snapshot",
+                {"screenshot": True, "timeoutMs": 5000},
+                ui_client.View(
+                    out=parent / "out.txt" if artifact == "snapshot" else None,
+                    image_out=parent / "out.png" if artifact == "image" else None,
+                ),
+            ),
+            context.obj,
         )
-    assert rejected.value.problem.code == "imagePath"
+    assert rejected.value.problem.code == "fileParent"
 
 
 def test_print_and_json_reject_before_rpc(monkeypatch, tmp_path, capsys):
@@ -292,7 +371,7 @@ def test_print_and_json_reject_before_rpc(monkeypatch, tmp_path, capsys):
     args = [
         "androidctl",
         "--json",
-        "home",
+        "snapshot",
         "--image-out",
         str(destination),
         "--print",
@@ -303,10 +382,12 @@ def test_print_and_json_reject_before_rpc(monkeypatch, tmp_path, capsys):
     assert stopped.value.code == 2
     output = capsys.readouterr().out
     value = json.loads(output)
-    assert value["command"] == "home"
+    assert value["command"] == "snapshot"
     assert value["result"] == "not sent"
     assert value["error"]["code"] == "arguments"
-    assert value["reason"] == "--print and --json cannot be used together"
+    assert "--print and --json cannot be used together" in value["reason"]
+    assert "androidctl snapshot --print" in value["reason"]
+    assert "androidctl snapshot --json" in value["reason"]
     assert "imageError" not in value["data"]
     assert not destination.exists()
 
@@ -331,7 +412,6 @@ def test_collection_is_explicit_and_cache_is_identified(
 ):
     monkeypatch.chdir(tmp_path)
     calls = []
-    body = json.dumps(tree()).encode()
 
     async def call(self, command, parameters):
         calls.append((command, parameters))
@@ -339,18 +419,20 @@ def test_collection_is_explicit_and_cache_is_identified(
             return Result(
                 command=command,
                 result="done",
-                data=raw_read_data(body, "c7"),
+                data=raw_read_data(
+                    json.dumps(artifact_body(parameters["kind"], tree())).encode(), "c7"
+                ),
             )
         return Result(
             command=command,
             result="done",
             data={
                 "capture": "c7",
+                "artifacts": artifact_states(),
                 "snapshotCached": parameters["cached"],
                 "snapshotSequence": 7,
                 "snapshotSampleMs": 100,
                 "snapshotAgeMs": 10,
-                "snapshotScope": {"window": 12, "package": "example.shop"},
             },
         )
 
@@ -358,42 +440,41 @@ def test_collection_is_explicit_and_cache_is_identified(
     output = CliRunner().invoke(cli.app, args)
     assert output.exit_code == 0, output.output
     assert calls[0][1]["cached"] is cached
-    (saved,) = tmp_path.glob(".androidctl/snapshots/*.xml")
+    assert calls[0][1].get("find", False) is ("find" in args)
+    (saved,) = tmp_path.glob(".androidctl/snapshots/*")
     if cached and "--json" not in args:
         command = args[0]
-        assert output.output.startswith(
-            command + ": done; cached; sequence=7; sample=100ms; age=10ms;"
-        )
+        receipt = parse_result_line(output.output)
+        assert receipt["command"] == command
+        assert receipt["result"] == "done"
+        assert receipt["cached"] is True
     if "--json" in args:
         wire = json.loads(output.output)
         assert "snapshot" not in wire["data"]
         assert "snapshotFacts" not in wire["data"]
+        assert wire["data"]["snapshotSequence"] == 7
+        assert wire["data"]["snapshotSampleMs"] == 100
+        assert wire["data"]["snapshotAgeMs"] == 10
         if "find" in args:
             assert wire["data"]["matches"] == 1
     elif "find" in args:
-        assert "matches=1;" in output.output
-    contents = saved.read_text(encoding="utf-8")
-    metadata = xml_metadata(contents)
-    ET.fromstring(contents)
-    assert metadata["snapshotFacts"]["sequence"] == 7
-    render_args = metadata["args"]
-    assert render_args.get("query") == ("Pay" if "find" in args else None)
-    assert render_args.get("all") == (True if "--all" in args else None)
-    assert render_args.get("boxes") == (True if "--boxes" in args else None)
-    assert render_args.get("renderRef") == ("e15" if "e15" in args else None)
+        assert parse_result_line(output.output)["matches"] == 1
+    contents = read_body(saved)
+    metadata = body_metadata(contents)
+    assert one_line(contents, "screen")["app"] == "example.shop"
     assert not {"query", "all", "boxes"} & calls[0][1].keys()
     if "--json" not in args:
         assert "Sample:" not in output.output
-        assert "observationWarning=" not in output.output
+        assert "observationWarning" not in parse_result_line(output.output)
     assert metadata["source"] == {
         "capture": "c7",
-        "snapshotAgeMs": 10,
         **({"snapshotCached": True} if cached else {}),
     }
-    assert metadata["snapshotFacts"]["finishedMs"] == 100
-    assert metadata["snapshotFacts"]["scope"] == {
-        "window": 12,
-        "package": "example.shop",
+    assert "sequence" not in metadata["snapshotFacts"]
+    assert "finishedMs" not in metadata["snapshotFacts"]
+    assert calls[0][1].get("scope", {}) == (
+        {"window": 12} if "--window" in args else {}
+    )
     }
 
 

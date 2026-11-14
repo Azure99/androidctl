@@ -218,9 +218,34 @@ def check_private(path: Path) -> None:
             kernel.LocalFree(descriptor)
 
 
-def private_directory(path: Path) -> None:
+def private_directory(path: Path, *, repair_existing: bool = False) -> None:
+    """Create a private directory; optionally tighten an existing directory once."""
     if paths.exists(path):
-        check_private(path)
+        try:
+            check_private(path)
+        except Fault as error:
+            if not repair_existing or error.problem.code != "privatePermissions":
+                raise
+            try:
+                if sys.platform != "win32":
+                    path.chmod(0o700)
+                else:
+                    advapi, _ = _windows_libraries()
+                    with private_security(directory=True) as attributes:
+                        # This API leaves existing children's security unchanged.
+                        if not advapi.SetFileSecurityW(
+                            str(path),
+                            DACL_SECURITY_INFORMATION
+                            | PROTECTED_DACL_SECURITY_INFORMATION,
+                            attributes.descriptor,
+                        ):
+                            raise ctypes.WinError(ctypes.get_last_error())
+                check_private(path)
+            except (Fault, OSError) as repair_error:
+                raise Fault(
+                    "privatePermissionsRepair",
+                    f"Cannot tighten private directory {path}: {repair_error}",
+                ) from repair_error
         return
     path.parent.mkdir(parents=True, exist_ok=True)
     if sys.platform != "win32":

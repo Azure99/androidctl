@@ -112,9 +112,108 @@ class BrokenStream(io.StringIO):
         raise OSError("broken output")
 
 
-def xml_metadata(text):
-    header = text.partition("\n")[0]
-    return json.loads(header.removeprefix("<?androidctl command=").removesuffix("?>"))
+def read_body(path):
+    return path.read_text(encoding="utf-8")
+
+
+def body_metadata(text):
+    metadata = {"source": {}, "snapshotFacts": {}}
+    decoder = json.JSONDecoder()
+    for line in text.splitlines():
+        role, _, value = line.partition(" ")
+        if role == "androidctl":
+            while value:
+                key, _, remainder = value.partition("=")
+                decoded, end = decoder.raw_decode(remainder)
+                holder = (
+                    metadata["snapshotFacts"]
+                    if key in {"connection", "sequence", "finishedMs"}
+                    else metadata["source"]
+                )
+                holder[key] = decoded
+                value = remainder[end:].lstrip()
+        elif role == "observation":
+            metadata["snapshotFacts"].update(json.loads(value))
+        elif role == "image" and value.startswith("{"):
+            metadata["image"] = json.loads(value)
+    return metadata
+
+
+def body_lines(text):
+    if isinstance(text, bytes):
+        text = text.decode("utf-8")
+    records = []
+    decoder = json.JSONDecoder()
+    for line in text.splitlines():
+        role, _, value = line.lstrip().partition(" ")
+        if role in {"androidctl", "observation"} or (
+            role == "image" and value.startswith("{")
+        ):
+            continue
+        attrs = {}
+        token = value.partition(" ")[0]
+        if (
+            role
+            not in {
+                "screen",
+                "window",
+                "scope",
+                "content",
+                "omission",
+                "find",
+                "edge-windows",
+                "toast",
+                "artifact",
+            }
+            and token
+            and not token.startswith(('"', "+"))
+            and "=" not in token
+        ):
+            attrs["ref"], _, value = value.partition(" ")
+        while value:
+            if value.startswith("+"):
+                action = value.split("=", 1)[0].split(" ", 1)[0][1:]
+                value = value[len(action) + 1 :]
+                if value.startswith("="):
+                    label, end = decoder.raw_decode(value[1:])
+                    attrs.setdefault("actions", []).append(
+                        {"name": action, "label": label}
+                    )
+                    value = value[end + 1 :]
+                else:
+                    attrs.setdefault("actions", []).append(action)
+            elif value.startswith('"'):
+                attrs["name"], end = decoder.raw_decode(value)
+                value = value[end:]
+            else:
+                key = value.split("=", 1)[0].split(" ", 1)[0]
+                value = value[len(key) :]
+                if value.startswith("="):
+                    decoded, end = decoder.raw_decode(value[1:])
+                    if key in {"action-label", "action-name"}:
+                        attrs.setdefault("actions", []).append(
+                            {key.removeprefix("action-"): decoded}
+                        )
+                    else:
+                        attrs[key] = decoded
+                    value = value[end + 1 :]
+                else:
+                    attrs[key] = True
+            value = value.lstrip()
+        records.append((role, attrs))
+    return records
+
+
+def one_line(body, role, **fields):
+    records = body_lines(body) if isinstance(body, (str, bytes)) else body
+    matches = [
+        attrs
+        for kind, attrs in records
+        if kind == role
+        and all(attrs.get(key) == value for key, value in fields.items())
+    ]
+    assert len(matches) == 1, matches
+    return matches[0]
 
 
 def raw_read_data(body, capture):

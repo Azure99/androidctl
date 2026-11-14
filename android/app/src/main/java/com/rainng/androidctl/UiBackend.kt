@@ -179,11 +179,6 @@ internal class UiBackend(
         }
         val result =
             when (run.command) {
-                    if (run.args.has("renderRef") &&
-                        tree.getJSONArray("nodes").objects().none { it.getString("ref") == run.args.getString("renderRef") }
-                    ) {
-                        throw Rejected("staleRef", "Ref is not in the current snapshot; run snapshot")
-                    }
                 "screenshot" -> {
                     capture(run)
                     outcome("screenshot")
@@ -204,6 +199,15 @@ internal class UiBackend(
     }
             "snapshot" -> {
                 run.observation = tree
+                if (run.args.has("renderRef") &&
+                    tree
+                        .optJSONArray("nodes")
+                        ?.objects()
+                        .orEmpty()
+                        .none { it.getString("ref") == run.args.getString("renderRef") }
+                ) {
+                    throw Rejected("stale", "Ref is not in the current snapshot; run snapshot", subject = "ref")
+                }
                 outcome("snapshot")
             }
             in RpcMethods.SYSTEM_ACTIONS -> system.perform(run)

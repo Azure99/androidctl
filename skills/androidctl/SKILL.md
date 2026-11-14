@@ -33,42 +33,15 @@ Same-name callers share a lease, including `default`; respect `busy` and
   with its tasks, without returning them.
 - `status` reads idle time without renewal.
 
-## Read Observations
 See [connection](connection.md) for setup, saved defaults, ADB routes and recovery.
 
-When the next decision needs the observation, receive its body in the same host
-call: use `--print`, or, with global `--json` instead of `--print`, read
-`data.snapshotPath` when present, regardless of the CLI exit code, including
-failed, not sent and UNKNOWN results.
-Paths in text output are JSON-quoted; decode them as JSON strings before
-opening the files. XML is the default;
-`snapshot/find --raw` saves the entire collected tree as JSON. Global `--json`
-independently selects result JSON on stdout. See
-[XML defaults and gaps](reference.md#xml-defaults-and-gaps) and
-[delivery options](reference.md#images-and-delivery).
 ## The Common Loop
 
-Real App JSON result excerpts follow. Paths and image IDs use symbolic values;
-omitted fields remain in the original results.
 Read each result and observation before the next command; if any command in a batch
 exits nonzero, stop the remaining commands.
 Wait for the original CLI process; retain all output chunks and its actual exit code.
 In PowerShell save `$LASTEXITCODE` immediately and propagate it through wrappers.
 
-```json
-{
-  "command": "snapshot",
-  "result": "done",
-  "data": {
-    "snapshotPath": "SNAPSHOT_PATH",
-    "snapshotCached": false,
-    "snapshotCompleteness": {
-      "partial": true,
-      "missingCount": 1,
-      "unavailableNodeCount": 0
-    }
-  }
-}
 ```
 
 ```json
@@ -87,30 +60,24 @@ In PowerShell save `$LASTEXITCODE` immediately and propagate it through wrappers
 }
 Use `open --url URL` to open a URL, adding `--package BROWSER` to choose the browser.
 
+A line such as `button e15 "Pay & finish" clickable` gives role, ref, name and
+attributes; pass `e15` to commands, and read bare attributes as true.
+`find` searches collected content, including offscreen text, and returns deepest
+matches with ancestors. It never scrolls. For snapshot/REF views, `--all` includes
+reported hidden/offscreen nodes; for find, it removes the 20-match limit.
 ```
 
-Keep the App/window, sampling time, completeness, full values, relevant ancestors
-and all candidate matches. When host output is truncated, expand the same file
-before collecting again. A failed file read needs diagnosis, not another action.
 
-Reuse the returned observation when it answers the next decision. Collect again
-for transitions, changed targets or missing facts. Partial observations can
-establish reliable positive facts; gaps cannot prove absence or selector
-uniqueness. A complete sample does not establish business readiness.
+Reuse a sufficient observation. Cached/REF snapshots re-read the same sample.
+Collect a fresh `snapshot` for a transition, changed target or missing fact.
 
-`snapshot` collects a new sample. `snapshot --cached [REF]`, `snapshot REF` and
-`find TEXT` reuse the previous sample; check sequence and age. These cached reads
-cannot request a new screenshot. Use a fresh snapshot with screenshot when both
-are needed. Accessibility can report content visible when it has no visible
-pixels, or invisible while it is visible in the screen image. See
-[reported visibility](reference.md#observations-and-targets).
+Text results save the full body in `.txt`. Bodies over 64 KiB of UTF-8 text print
+a summary and file path; smaller bodies print in full.
+Search the saved file for the needed text after host-tool truncation instead of
+reading the whole file.
+See [observations](observations.md) for reading options and waits.
 
-For same-sample raw diagnostics of summarized gaps or image/tree differences,
-see [XML defaults and gaps](reference.md#xml-defaults-and-gaps).
 
-Automatic observations are temporary workspace files. Read them while available
-and copy lasting deliverables elsewhere; the cache can reclaim even edited files.
-See [artifact paths and retention](reference.md#images-and-delivery).
 ## Verify The Result
 
 ## Select And Act

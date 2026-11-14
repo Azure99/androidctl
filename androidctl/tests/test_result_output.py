@@ -1262,4 +1262,38 @@ def test_visible_result_exit(state, override, expected):
 def test_sampling_stop_is_visible_in_action_results(capsys):
     reason = "Estimated next sample exceeds the observation deadline"
     result = completed("click", {"samplingStopped": reason})
+
+
+def test_snapshot_delivery_error_is_printed_once_when_it_is_already_the_reason(capsys):
+    reason = "Saving the received observation was denied"
+    result = Result(
+        command="snapshot",
+        result="failed",
+        reason=reason,
+        data={"snapshotError": reason},
+    )
+    original = result.wire()
+    ui_output.result_line(result, "snapshot", Output())
     assert capsys.readouterr().out.count(reason) == 1
+    assert result.wire() == original
+
+
+def test_ui_paths_are_relative_only_in_text_output(tmp_path, monkeypatch, capsys):
+    monkeypatch.chdir(tmp_path)
+    saved = tmp_path / "page.txt"
+    saved.write_text("received observation", encoding="utf-8")
+    result = completed("snapshot", {"snapshotPath": str(saved)})
+    before = result.wire()
+    ui_output.result_line(result, "snapshot", Output())
+    output = capsys.readouterr().out
+    assert parse_result_line(output)["snapshotPath"] == "page.txt"
+    assert str(tmp_path) not in output
+    assert ui_client.result_wire(result) == before
+    assert saved.read_text(encoding="utf-8") == "received observation"
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows drive-relative paths")
+def test_ui_path_on_another_drive_keeps_its_usable_absolute_spelling(tmp_path):
+    drive = "Z:" if tmp_path.drive.upper() != "Z:" else "Y:"
+    target = drive + r"\pictures\preview.jpg"
+    assert ui_output.display_path(target) == target

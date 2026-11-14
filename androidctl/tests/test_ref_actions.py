@@ -13,7 +13,7 @@ from androidctl.protocol import Fault, completed, rejected
 from androidctl.transport import Peer
 from connection_test_support import connections, local_server
 from pairing_test_support import Gateway
-from ui_test_support import tree
+from ui_test_support import deliver_and_print, observation, tree
 
 REF = "e15"
 
@@ -87,16 +87,13 @@ def test_observation_delivery_creates_only_the_requested_artifacts(
     tmp_path, capsys, raw
 ):
     result = completed("snapshot")
-    ui_client.deliver(
+    deliver_and_print(
         result,
-        tree(),
-        None,
-        ui_client.View(raw=raw),
-        time.monotonic() + 3,
+        observation(tree()),
+        view=ui_client.View(raw=raw),
         command="snapshot",
         invocation={"command": "snapshot"},
         context=CliOptions(None, "task", False, workspace_root=tmp_path),
-        paths=ui_client.DeliveryPaths(),
     )
     capsys.readouterr()
     assert result.result == "done"
@@ -110,19 +107,24 @@ def test_existing_source_files_still_count_towards_history_cleanup(
     tmp_path, monkeypatch, quota, maximum
 ):
     first = history.save(
-        tmp_path, "old", None, app="app", title="title", deadline=time.monotonic() + 3
+        tmp_path, "old", None, app="app", deadline=time.monotonic() + 3
     )
     legacy = first.snapshot_path.with_suffix(".source")
     legacy.write_bytes(b"old provenance")
     monkeypatch.setattr(history, quota, maximum)
     history.save(
-        tmp_path, "new", b"PNG", app="app", title="title", deadline=time.monotonic() + 3
+        tmp_path,
+        "new",
+        b"PNG",
+        app="app",
+        deadline=time.monotonic() + 3,
+        image_mime="image/png",
     )
     assert not first.snapshot_path.exists()
     assert not legacy.exists()
     groups = history.scan(tmp_path / ".androidctl")
     assert {path.suffix for group in groups.values() for path in group} == {
-        ".xml",
+        ".txt",
         ".png",
     }
 

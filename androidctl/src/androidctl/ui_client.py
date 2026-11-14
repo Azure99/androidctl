@@ -3,27 +3,28 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
+import re
+import shlex
 import sys
 import time
 import zlib
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, NamedTuple, NoReturn
+from typing import Any, NamedTuple
 
-import typer
-
-from . import history, ui_view
+from . import (
     activity_intents,
+    history,
+    ui_view,
+)
 from .cli_options import (
     CliOptions,
     CommandFailure,
     call_context,
-    command_name,
     load_workspace_options,
-    options,
 )
-from .output import Output, display_name
 from .local_call import LocalCall, close_preserving_result
+from .output import Output
 from .protocol import (
     IMAGE_BYTES,
     TREE_BYTES,
@@ -36,6 +37,7 @@ from .protocol import (
 from .user_files import create, require_new_file
 
 FILL_STEPS = (("focus", "focus"), ("fill", "fill"), ("submit", "ime"))
+DEFAULT_BODY_BYTES = 65_536
 
 
 def requested_action(command: str, args: dict[str, Any]) -> dict[str, Any]:
@@ -63,11 +65,22 @@ class View:
     all_nodes: bool = False
     boxes: bool = False
     raw: bool = False
+    depth: int | None = None
+    interactive: bool = False
+    context: int = 0
+    max_chars: int | None = None
     ref: str | None = None
     query: str | None = None
     image_out: Path | None = None
     out: Path | None = None
-    print_body: bool = False
+    print_body: bool | None = None
+
+
+@dataclass(frozen=True)
+class UiInvocation:
+    command: str
+    args: dict[str, Any]
+    view: View
 
 
 @dataclass(frozen=True)
@@ -77,9 +90,25 @@ class DeliveryPaths:
 
 
 @dataclass(frozen=True)
+class PreparedUi:
+    paths: DeliveryPaths
+    wire_args: dict[str, Any]
+    invocation: dict[str, Any]
+
+
+@dataclass(frozen=True)
 class RenderedObservation:
     body: str | None
     facts: dict[str, Any]
+    summary: str | None = None
+
+
+@dataclass(frozen=True)
+class UiExecution:
+    result: Result
+    body: str | None
+    observed: bool
+    summary: str | None = None
 
 
 class CaptureMetadata(NamedTuple):
@@ -102,15 +131,6 @@ class CaptureMetadata(NamedTuple):
     settle = result.data.get("settle")
     if settle and (not change or settle != change["state"]):
         parts.append("settle=" + str(settle))
-    if result.data.get("snapshotCached"):
-        parts.extend(
-            (
-                "cached",
-                f"sequence={result.data['snapshotSequence']}",
-                f"sample={result.data['snapshotSampleMs']}ms",
-                f"age={result.data['snapshotAgeMs']}ms",
-            )
-        )
     if command not in READ_ONLY_COMMANDS:
         dispatch = result.data.get("dispatchStarted")
         if dispatch is False or result.result != "done":
@@ -131,8 +151,6 @@ class CaptureMetadata(NamedTuple):
             parts.append("ref=" + target["ref"])
     if result.data.get("snapshotBeforeAction"):
         parts.append("timing=before-action")
-    if "matches" in result.data:
-        parts.append(f"matches={result.data['matches']}")
     if result.data.get("notice"):
         parts.append(display_name(result.data["notice"], quoted=False))
     if change:
@@ -149,26 +167,11 @@ class CaptureMetadata(NamedTuple):
         parts.append(step_facts(step, item, default_action, result.result))
     if result.data.get("predicate"):
         parts.append("match=" + compact(result.data["predicate"]))
-    completeness = result.data.get("snapshotCompleteness", {})
-    gaps = ["partial"] if completeness.get("partial") else []
-    for field, name in (
-        ("missingCount", "missing"),
-        ("unavailableNodeCount", "unavailable"),
-    ):
-        if completeness.get(field):
-            gaps.append(f"{name}={completeness[field]}")
-    if gaps:
-        parts.append("observationWarning=" + compact("; ".join(gaps)))
-    for field in ("snapshotPath", "imagePath"):
-        if field in result.data:
-            parts.append(field + "=" + compact(result.data[field]))
     if "imagePath" in result.data:
         image = result.data["image"]
         parts.append(f"imageSize={image['width']} x {image['height']} px")
     for line in selection_lines(result.data, compound=compound, steps=steps):
         output.echo(line)
-
-
 
 def value_facts(data: dict[str, Any]) -> list[str]:
     return [
@@ -265,11 +268,16 @@ class UiClient:
     async def call(self, command: str, args: dict[str, Any]) -> Result:
         return await self.local.call(command, args, deadline=self.deadline)
 
+            wire_args = {**args, "find": True} if command == "find" else args
+            result = await self.call(
+                "snapshot" if command == "find" else command, wire_args
+            )
         except Fault as error:
             result = request_failure(command, error)
         if self.local.connect_ms is not None:
             result.data["localConnectMs"] = self.local.connect_ms
         result.data["context"] = call_context(self.context, self.local.binding)
+
     async def execute(
         self, command: str, args: dict[str, Any]
     ) -> tuple[Result, dict[str, Any] | None, bytes | None]:
@@ -284,6 +292,9 @@ class UiClient:
     async def attachments(
         self, result: Result, command: str, args: dict[str, Any]
     ) -> tuple[dict[str, Any] | None, bytes | None]:
+        wants_body = observation_body_needed(command, result)
+        if not wants_body and not wants_image:
+            return None, None
         observation, image_bytes = None, None
         capture = result.data.get("capture")
         if capture is not None:
@@ -328,6 +339,8 @@ class UiClient:
                     result.data[errors[kind]] = str(error)
                     states.setdefault(kind, {}).update(deliveryError=str(error))
             result.data["deliveryMs"] = int((time.monotonic() - started) * 1000)
+        return observation, image_bytes
+
     async def blob(self, capture: str, kind: str) -> tuple[bytes, dict[str, Any]]:
         data = bytearray()
         metadata: CaptureMetadata | None = None
@@ -439,7 +452,7 @@ def delivery_paths(view: View) -> DeliveryPaths:
             snapshot,
             "Observation destination already exists",
             Fault(
-                "snapshotPath",
+                "fileParent",
                 "Observation destination parent must be an existing directory",
             ),
         )
@@ -454,24 +467,32 @@ def delivery_paths(view: View) -> DeliveryPaths:
     return DeliveryPaths(snapshot=snapshot, image=image)
 
 
-def execute(
-    ctx: typer.Context, command: str, args: dict[str, Any], view: View
-) -> NoReturn:
-    actual_command = command_name(ctx)
-    timeout = args["timeoutMs"]
-    deadline = time.monotonic() + timeout / 1000
-    context = load_workspace_options(options(ctx))
-    if view.print_body and context.as_json:
-        raise Fault("arguments", "--print and --json cannot be used together")
+
+
+def normalized_ref(value: str) -> str:
+    ref = value.removeprefix("@")
+    if re.fullmatch(r"e[0-9]+", ref) is None:
+        raise Fault(
+            "arguments",
+            "REF must be e followed by ASCII digits, optionally prefixed with @; "
+            "for example: androidctl click e15",
+        )
+    return ref
     if command == "open":
         activity_intents.validate(args)
+    if view.print_body is True and context.as_json:
+        raise Fault(
+            "arguments",
+            "--print and --json cannot be used together; "
+            "use androidctl snapshot --print or androidctl snapshot --json",
+        )
     paths = delivery_paths(view)
     wire_args = dict(args)
     if paths.image is not None:
         wire_args["screenshot"] = True
     wants_image = command == "screenshot" or wire_args.get("screenshot", False)
     if view.ref is not None:
-        wire_args["renderRef"] = view.ref
+        wire_args["renderRef"] = normalized_ref(view.ref)
     invocation: dict[str, Any] = {
         "command": command,
         "args": {key: value for key, value in wire_args.items() if key != "value"},
@@ -484,22 +505,40 @@ def execute(
         invocation["args"]["all"] = True
     if view.boxes:
         invocation["args"]["boxes"] = True
-    requested = (
-        requested_action(command, wire_args)
-        if command not in READ_ONLY_COMMANDS
-        else None
+    invocation["args"].update(
+        ui_view.without_defaults(
+            {
+                "depth": view.depth,
+                "interactive": view.interactive,
+                "context": view.context,
+                "maxChars": view.max_chars,
+            },
+            {"depth": None, "interactive": False, "context": 0, "maxChars": None},
+        )
     )
+    return PreparedUi(paths, wire_args, invocation)
+
+
+def execute(request: UiInvocation, context: CliOptions) -> UiExecution:
+    deadline = time.monotonic() + request.args["timeoutMs"] / 1000
+    context = load_workspace_options(context)
+    prepared = prepare_ui(request, context)
     client = UiClient(context, deadline)
 
-    async def request() -> tuple[Result, dict[str, Any] | None, bytes | None]:
-        tree, png = None, None
+    async def run_request() -> tuple[Result, dict[str, Any] | None, bytes | None]:
         try:
-            try:
-                result = await client.call(
-                    "snapshot" if command == "find" else command, wire_args
-                )
             if requested is not None:
                 result.data["requested"] = requested
+            received = await client.execute(request.command, prepared.wire_args)
+            first, observation, _ = received
+            refresh_args = None
+            if (
+                request.command == "find"
+                and first.result == "done"
+                and first.data.get("snapshotCached") is True
+                and observation is not None
+                and (tree := observation.get("tree")) is not None
+            ):
                 try:
                 if wants_image and not result.data.get("imageError"):
                     try:
@@ -512,30 +551,74 @@ def execute(
                     "imageError",
                     result.data.get("snapshotError") or "No capture was published",
                 )
+                    if not ui_view.find(
+                        ui_view.project(tree, search=True), request.view.query or ""
+                    ):
+                        refresh_args = {
+                            **prepared.wire_args,
+                            "cached": False,
+                            "scope": tree["selectionScope"],
+                        }
+                except (Fault, KeyError, TypeError) as error:
+                    first.result = "failed"
+                    first.reason = str(error)
+                    first.data["snapshotError"] = str(error)
+            if refresh_args is not None:
+                received = await client.execute("find", refresh_args)
+                fresh, fresh_observation, _ = received
+                fresh.data["findRefreshed"] = True
+                if (
+                    fresh.result != "done"
+                    or fresh_observation is None
+                    or fresh_observation.get("tree") is None
+                ):
+                    fresh.result = "failed"
+                    fresh.reason = (
+                        "Cached sample had zero matches; fresh collection failed: "
+                        + (
+                            fresh.reason
+                            or fresh.data.get("snapshotError")
+                            or "Node observation unavailable"
+                        )
+                    )
+            return received
         finally:
             await close_preserving_result(
                 client.close(), lambda: received[0], sys.exception()
             )
 
-    result, tree, png = asyncio.run(request())
-    deliver(
+    result, observation, image_bytes = asyncio.run(run_request())
+    return deliver(
         result,
-        tree,
-        png,
-        view,
+        observation,
+        image_bytes,
+        request.view,
         deadline,
-        command=command,
-        invocation=invocation,
+        command=request.command,
+        invocation=prepared.invocation,
         context=context,
-        paths=paths,
+        paths=prepared.paths,
     )
-    raise typer.Exit(result.exit_code())
+
+
+def projection_options(view: View) -> dict[str, Any]:
+    return {
+        "all_nodes": view.all_nodes,
+        "boxes": view.boxes,
+        "ref": normalized_ref(view.ref) if view.ref is not None else None,
+        "query": view.query,
+        "depth": view.depth,
+        "interactive": view.interactive,
+        "context": view.context,
+    }
+
+
 
 
 def deliver(
     result: Result,
-    tree: dict[str, Any] | None,
-    png: bytes | None,
+    observation: dict[str, Any] | None,
+    image_bytes: bytes | None,
     view: View,
     deadline: float,
     *,
@@ -543,199 +626,373 @@ def deliver(
     invocation: dict[str, Any],
     context: CliOptions,
     paths: DeliveryPaths,
-) -> None:
+) -> UiExecution:
     started = time.monotonic()
     body = None
-    if tree is not None:
-        rendered = render_observation(
-            tree,
-            view,
-            invocation,
-            source={
-                key: result.data[key]
-                for key in (
-                    "capture",
                     "snapshotBeforeAction",
-                    "snapshotCached",
-                    "snapshotAgeMs",
-                )
-                if key in result.data
-            },
-            image=result.data.get("image"),
+    summary = None
+    tree_delivered = observation is not None and observation.get("tree") is not None
+    windows_delivered = (
+        observation is not None and observation.get("windows") is not None
+    )
+    try:
+        if observation is not None and observation_body_needed(command, result):
+            rendered = render_observation(
+                observation,
+                view,
+                invocation,
+                source={
+                    key: result.data[key]
+                    for key in (
+                        "capture",
+                        "snapshotCached",
+                        "snapshotAgeMs",
+                    )
+                    if key in result.data
+                },
+            )
+            for field, value in rendered.facts.items():
+                if field == "snapshotError":
+                    result.data.setdefault(field, value)
+                else:
+                    result.data[field] = value
+            body = rendered.body
+            if (
+                not context.as_json
+                and view.print_body is None
+                and not view.raw
+                and body is not None
+                and len(body.encode("utf-8")) > DEFAULT_BODY_BYTES
+            ):
+                summary = rendered.summary
+            tree_delivered = tree_delivered and "snapshotError" not in rendered.facts
+        save_delivery(
+            result,
+            observation,
+            image_bytes,
+            body,
+            paths,
+            deadline,
+            workspace_root=context.workspace_root,
+            snapshot_suffix=".json" if view.raw else ".txt",
         )
-        result.data.update(rendered.facts)
-        body = rendered.body
-    save_delivery(
     except (Exception, KeyboardInterrupt) as error:
         result.delivery_failed(error)
+    finish_delivery_result(
         result,
-        tree,
-        png,
-        body,
-        paths,
-        deadline,
-        workspace_root=context.workspace_root,
-        raw=view.raw,
+        command=command,
+        view=view,
+        invocation=invocation,
+        tree_delivered=tree_delivered,
+        windows_delivered=windows_delivered,
+        body=body,
+        print_body=not context.as_json
+        and view.print_body is not False
+        and summary is None,
     )
-    finish_primary_result(result, command=command)
-    if tree is not None or png is not None or "deliveryMs" in result.data:
+    if (
+        observation is not None
+        or image_bytes is not None
+        or "deliveryMs" in result.data
+    ):
         result.data["deliveryMs"] = result.data.get("deliveryMs", 0) + int(
             (time.monotonic() - started) * 1000
         )
-    print_delivery(
-        result,
-        observed=tree is not None,
-        command=command,
-        as_json=context.as_json,
-        body=body if view.print_body and "snapshotPath" in result.data else None,
-    )
+    return UiExecution(result, body, observation is not None, summary)
 
 
 def render_observation(
-    tree: dict[str, Any],
+    observation: dict[str, Any],
     view: View,
     invocation: dict[str, Any],
     *,
     source: dict[str, Any],
     image: dict[str, Any] | None,
 ) -> RenderedObservation:
-    body = None
     facts: dict[str, Any] = {}
+    summary = None
+    body = ui_view.json_value(observation) + "\n" if view.raw else None
     try:
-        if "connection" in tree:
-            facts["snapshotConnection"] = tree["connection"]
+        tree = observation.get("tree")
+        elements: list[ui_view.ProjectionNode] = []
+        if tree is None:
+            if view.ref is not None or view.query is not None:
+                facts["snapshotError"] = "Node observation is unavailable"
+        elif not view.raw or view.query is not None or view.ref is not None:
+            try:
+                elements, match_count = ui_view.observation_nodes(
+                    tree, **projection_options(view), max_chars=view.max_chars
+                )
+                if match_count is not None:
+                    facts["matches"] = match_count
+                    facts["offscreenMatches"] = elements[0].attributes["offscreen"]
+            except (Fault, KeyError, TypeError) as error:
+                facts["snapshotError"] = str(error)
+        if tree is not None:
+            for field, receipt in (
+                ("connection", "snapshotConnection"),
+                ("sequence", "snapshotSequence"),
+                ("finishedMs", "snapshotSampleMs"),
+            ):
+                if field in tree["source"]:
+                    facts[receipt] = tree["source"][field]
         unavailable = [
             {"ref": node.get("ref"), "unavailable": node["unavailable"]}
-            for node in tree.get("nodes", [])
+            for node in (tree or {}).get("nodes", [])
             if node.get("unavailable")
         ]
-        snapshot_facts = {key: value for key, value in tree.items() if key != "nodes"}
-        snapshot_facts["nodeUnavailable"] = unavailable
-        facts["snapshotCompleteness"] = {
-            "partial": tree.get("partial"),
-            "missingCount": len(tree.get("missing", [])),
-            "unavailableNodeCount": len(unavailable),
+        snapshot_facts = {
+            key: value
+            for key, value in (tree or {}).items()
+            if key not in {"nodes", "source"}
         }
-        if not view.raw or view.query is not None:
-            elements = ui_view.project(
-                tree, all_nodes=view.all_nodes, boxes=view.boxes, ref=view.ref
+        snapshot_facts.update((tree or {}).get("source", {}))
+        snapshot_facts["nodeUnavailable"] = unavailable
+        if tree is not None:
+            incomplete = [
+                node for node in tree["nodes"] if node.get("childrenIncomplete")
+            ]
+            gaps = {
+                "incompleteParents": len(incomplete),
+                "offscreenIncompleteParents": sum(
+                    node.get("visible", True) is False for node in incomplete
+                ),
+            }
+            snapshot_facts.update(gaps)
+            facts["snapshotCompleteness"] = {
+                "partial": tree["partial"],
+                "missingRecords": len(tree["missing"]),
+                "unavailableNodeCount": len(unavailable),
+                **gaps,
+            }
+        if not view.raw:
+            full_windows = (
+                view.all_nodes
+                or view.boxes
+            )
+            screen = ui_view.screen(
+                observation, elements, full_windows=full_windows, boxes=view.boxes
+            )
+            metadata = ui_view.metadata(
+                source=source,
+                snapshot_facts=snapshot_facts,
+                image=image,
+            )
+            header = ui_view.header(metadata)
+            body = header + ui_view.render(screen)
+            summary_nodes = [
+                node for node in screen if node.role in {"screen", "toast"}
+            ]
+            for node in screen:
+                if node.role == "find":
+                    summary_nodes.append(
+                        ui_view.ProjectionNode(
+                            None,
+                            "find",
+                            {
+                                key: value
+                                for key, value in node.attributes.items()
+                                if key
+                                in {"matches", "offscreen", "shown", "omittedMatches"}
+                            },
+                        )
+                    )
+            summary = header + ui_view.render(summary_nodes)
+            body_bytes = len(body.encode("utf-8"))
+            body_lines = body.count("\n")
+            summary += (
+                f"Observation exceeds {DEFAULT_BODY_BYTES} UTF-8 bytes "
+                f"({body_bytes} bytes, {body_lines} lines); "
+                "full text requires a saved file.\n"
             )
             if view.query is not None:
-                elements = ui_view.find(elements, view.query)
-                facts["matches"] = len(elements)
-            if not view.raw:
-                screen = ui_view.screen(tree, elements)
-                public_refs = {
-                    element.attrib["ref"]
-                    for element in screen.iter()
-                    if "ref" in element.attrib
-                }
-                metadata = ui_view.metadata(
-                    invocation,
-                    source=source,
-                    snapshot_facts=snapshot_facts,
-                    image=image,
-                    public_refs=public_refs,
-                    keyboard=screen.attrib["keyboard"],
+                quoted_query = (
+                    "'" + view.query.replace("'", "''") + "'"
+                    if sys.platform == "win32"
+                    else shlex.quote(view.query)
                 )
-                body = ui_view.header(metadata) + ui_view.render(screen)
-        if view.raw:
-            body = json.dumps(tree, ensure_ascii=False, separators=(",", ":")) + "\n"
+                summary += (
+                    "Narrow this find: use a more specific query, reduce --context "
+                    "and omit --all. A smaller preview is "
+                    f"androidctl find {quoted_query} --context 0 "
+                    f"--max-chars {DEFAULT_BODY_BYTES // 4}.\n"
+                )
+            elif view.ref is not None:
+                summary += (
+                    f"Narrow this REF: androidctl snapshot {normalized_ref(view.ref)} "
+                    "--depth 1 can locate a child REF; then read that child with "
+                    "androidctl snapshot CHILD_REF.\n"
+                )
+            else:
+                summary += (
+                    "Find a specific keyword with androidctl find KEYWORD, then read "
+                    "a matching REF with androidctl snapshot REF. Search the saved "
+                    "file for that keyword instead of reading the whole file.\n"
+                )
     except (Fault, KeyError, TypeError) as error:
-        facts["snapshotError"] = str(error)
-    return RenderedObservation(body=body, facts=facts)
+        facts.setdefault("snapshotError", str(error))
+    return RenderedObservation(body=body, facts=facts, summary=summary)
 
 
 def save_delivery(
     result: Result,
-    tree: dict[str, Any] | None,
-    png: bytes | None,
+    observation: dict[str, Any] | None,
+    image_bytes: bytes | None,
     body: str | None,
     paths: DeliveryPaths,
     deadline: float,
     *,
     workspace_root: Path,
-    raw: bool,
+    snapshot_suffix: str,
 ) -> None:
     if png is not None and paths.image is not None:
+    """Keep independent saved paths and errors for each requested artifact."""
+        path = paths.image if kind == "image" else paths.snapshot
+        payload = image_bytes if kind == "image" else body
+        if path is None or payload is None:
+            continue
         try:
             path = paths.image
             create(path.parent, path.name, png)
             result.data["imagePath"] = str(path)
         except (Fault, OSError, ValueError, KeyError, TypeError) as error:
             result.data["imageError"] = str(error)
-    if body is not None and paths.snapshot is not None:
-        try:
-            path = paths.snapshot
-            create(path.parent, path.name, body.encode("utf-8"))
-            result.data["snapshotPath"] = str(path)
+            content = payload.encode("utf-8") if isinstance(payload, str) else payload
+            if time.monotonic() >= deadline:
+                raise Fault(
+                    "timeout", f"Request budget exhausted before saving {kind} file"
+                )
+            create(path.parent, path.name, content)
+            result.data[kind + "Path"] = str(path)
         except (Fault, OSError, ValueError) as error:
-            result.data["snapshotError"] = str(error)
+            result.data[kind + "Error"] = str(error)
     history_body = body if paths.snapshot is None else None
-    history_png = png if paths.image is None else None
-    if history_body is not None or history_png is not None:
+    explicit_paths = tuple(
+        path for path in (paths.snapshot, paths.image) if path is not None
+    )
+    if history_body is not None or history_image is not None:
+
+        def on_saved(kind: str, path: Path) -> None:
+            result.data[kind + "Path"] = str(path)
+
         try:
-            app, title = (
-                ui_view.app_title(tree, ui_view.window(tree))
-                if tree is not None
+            app, _ = (
+                ui_view.app_title(observation, ui_view.window(observation))
+                if observation is not None
                 else ("", "")
             )
             saved = history.save(
                 workspace_root,
                 history_body,
-                history_png,
+                history_image,
                 app=app,
-                title=title,
                 deadline=deadline,
-                suffix=".json" if raw else ".xml",
+                suffix=snapshot_suffix,
+                explicit_paths=explicit_paths,
+                on_saved=on_saved,
             )
-            if saved.snapshot_path is not None:
-                result.data["snapshotPath"] = str(saved.snapshot_path)
             if saved.image_path is not None:
                 result.data["imagePath"] = str(saved.image_path)
             if saved.image_error:
                 result.data["imageError"] = saved.image_error
+            if saved.snapshot_error:
+                result.data["snapshotError"] = saved.snapshot_error
             if saved.warning:
-                result.data["historyError"] = "; ".join(
-                    filter(None, (result.data.get("historyError"), saved.warning))
-                )
+                result.data["historyCleanupError"] = saved.warning
         except (Fault, OSError, ValueError, KeyError, TypeError) as error:
-            result.data["historyError"] = "; ".join(
-                filter(None, (result.data.get("historyError"), str(error)))
-            )
-    if "snapshotPath" not in result.data and tree is not None:
-        result.data.setdefault("snapshotError", "Observation file was not saved")
+            unsaved = [
+                kind
+                for kind, payload in (
+                    ("snapshot", history_body),
+                    ("image", history_image),
+                )
     if "imagePath" not in result.data and png is not None:
+                if payload is not None and kind + "Path" not in result.data
+            ]
+            if unsaved:
+                for kind in unsaved:
+                    result.data.setdefault(kind + "Error", str(error))
+            else:
+                result.data["historyCleanupError"] = str(error)
+    if "snapshotPath" not in result.data and body is not None:
         result.data.setdefault(
             "imageError", "PNG could not be saved; no image path was published"
+            "snapshotError",
+            "Observation file was not saved",
+        )
         )
 
 
-def finish_primary_result(result: Result, *, command: str) -> None:
+def finish_delivery_result(
+    result: Result,
+    *,
+    command: str,
+    view: View,
+    invocation: dict[str, Any],
+    tree_delivered: bool,
+    windows_delivered: bool,
+    body: str | None,
+    print_body: bool,
+) -> None:
+    tree_not_applicable = (
+        result.data.get("artifacts", {}).get("tree", {}).get("state") == "notApplicable"
+    )
+    tree_satisfied = tree_delivered or tree_not_applicable
+    observation_delivered = body is not None and (
+        or command == "find"
+        and tree_delivered
+        or windows_delivered
+    observation_file_missing = "snapshotPath" not in result.data
+    body_file_required = view.out is not None or view.raw or not print_body
+    missing_body_file = body is not None and observation_file_missing
+    printed_body_fallback = (
+        not body_file_required and observation_delivered and missing_body_file
+    )
+    if printed_body_fallback:
+        result.data["snapshotError"] = (
+            result.data.get("snapshotError", "Observation file was not saved")
+            + "; automatic file unavailable; full observation follows in stdout"
+        )
     if result.result == "done":
-        if command in {"snapshot", "find"} and "snapshotPath" not in result.data:
-            result.result = "failed"
-            result.reason = (
-                result.data.get("historyError")
-                or result.data.get("snapshotError")
-                or "Observation file was not delivered"
-            )
         elif command == "screenshot" and (
             "imagePath" not in result.data or result.data.get("imageError")
+        if command in {"snapshot", "find"} and (
+            not tree_delivered
+            or not observation_delivered
+            or observation_file_missing
+            and not printed_body_fallback
         ):
             result.result = "failed"
             result.reason = (
-                result.data.get("imageError") or "Screenshot was not delivered"
+                result.data.get("snapshotError")
+                or result.data.get("windowsError")
+                or "Observation file was not delivered"
             )
+    if (
+        observation_requested
+        and not observation_delivered
+        and (not tree_satisfied or body is None)
+    ):
+        result.data.setdefault(
+            "snapshotError",
+            "Requested observation was not delivered",
+        )
+    if (
+        observation_requested
+        and not observation_delivered
+        or body_file_required
+        and missing_body_file
+    ) and result.exit_code() == 0:
+        result.set_exit(1)
 
 
 def print_delivery(
-    result: Result,
+    execution: UiExecution,
     *,
-    observed: bool,
+    output: Output,
     command: str,
     as_json: bool,
-    body: str | None = None,
+    print_body: bool | None = None,
 ) -> None:
         if isinstance(wire["data"].get("image"), dict):
             wire["data"]["image"] = {
@@ -743,11 +1000,34 @@ def print_delivery(
                 for key, value in wire["data"]["image"].items()
                 if key != "shape"
             }
+    result = execution.result
+    body_printed = False
     try:
+        try:
+            if as_json:
+                output.json(result_wire(result))
+            else:
+                ui_output.result_line(
+                    result, command, output, observed=execution.observed
+                )
+                if print_body is not False and execution.body is not None:
+                    output.echo(execution.summary or execution.body, nl=False)
+                    body_printed = (
+                        execution.summary is None and "stdout" not in output.errors
+                    )
+        finally:
+            if (
+                not body_printed
+                and result.result == "done"
+                and command in {"snapshot", "find"}
+                and "snapshotPath" not in result.data
+            ):
+                result.result = "failed"
+                result.reason = "Observation was neither saved nor fully printed"
         output.finish(result)
-    if body is not None:
-        output.echo(body, nl=False)
     except (Exception, KeyboardInterrupt) as error:
         result.delivery_failed(error)
         output.attach(result)
         raise CommandFailure(result, as_json) from error
+
+

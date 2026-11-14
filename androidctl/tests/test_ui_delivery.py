@@ -13,12 +13,171 @@ import pytest
 from typer.testing import CliRunner
 
 from androidctl import app as cli
-from androidctl import local_call, ui_commands
-from androidctl.protocol import CHUNK_BYTES, Result, completed
+from androidctl import local_call, ui_client, ui_commands
 from androidctl.output import Output
 from androidctl.protocol import UI_CHUNK_BYTES, Result, completed
 from connection_test_support import connections
-from ui_test_support import load_wire_contract, node, raw_read_data, tree, xml_metadata
+from ui_test_support import (
+    artifact_body,
+    artifact_states,
+    body_lines,
+    body_metadata,
+    load_wire_contract,
+    node,
+    observation,
+    one_line,
+    parse_result_line,
+    raw_read_data,
+    read_body,
+    tree,
+)
+
+
+@pytest.mark.parametrize(
+    ("command", "arguments", "expected_result", "expected_exit"),
+    [
+        ("click", ["e15"], "done", 0),
+        ("snapshot", [], "done", 0),
+    ],
+)
+async def test_history_save_failure_still_prints_received_body(
+    tmp_path, monkeypatch, command, arguments, expected_result, expected_exit
+):
+    def failed_history(*args, **kwargs):
+        raise OSError("History save failed")
+
+    async def dispatch(method, args):
+        if method == "ui.read":
+            return completed(
+                method,
+                raw_read_data(
+                    json.dumps(artifact_body(args["kind"], tree())).encode(), "capture"
+                ),
+            ).wire()
+        return completed(
+            method,
+            {"capture": "capture", "artifacts": artifact_states()},
+        ).wire()
+
+    async with connections(tmp_path, dispatch) as (_, _, connect):
+        monkeypatch.setattr(local_call, "connect_local", connect)
+        monkeypatch.setattr(ui_client.history, "save", failed_history)
+        response = await asyncio.to_thread(
+            CliRunner().invoke,
+            cli.app,
+            ["--workspace-root", str(tmp_path), command, *arguments],
+        )
+
+    assert response.exit_code == expected_exit, response.output
+    receipt = parse_result_line(response.stdout)
+    assert receipt["command"] == command
+    assert receipt["result"] == expected_result
+    assert "History save failed" in response.stdout
+    assert "androidctl " in response.stdout
+    assert "Pay & finish" in response.stdout
+    assert not list(tmp_path.glob(".androidctl/snapshots/*"))
+
+
+@pytest.mark.parametrize("raw", [False, True])
+async def test_metadata_delivery_keeps_long_text_raw_defaults_and_independent_image(
+    tmp_path, monkeypatch, raw
+):
+    source = tree()
+    tooltip = '"\\\n😀' * 8000
+    assert len(tooltip.encode("utf-8")) <= 65536
+    metadata = {
+        "roleDescription": None,
+        "paneTitle": "",
+        "tooltipText": tooltip,
+        "heading": True,
+        "dataSensitive": False,
+        "chromeRole": "link",
+        "targetUrl": "https://example.test/details",
+    }
+    source["nodes"][0].update(metadata, collectionItemInfo={"heading": False})
+    source["recentEvents"] = {
+        "state": "available",
+        "range": {"startExclusive": 0, "endInclusive": 1},
+        "events": [{"seq": 1, "kind": "pane", "text": ["Options opened"]}],
+    }
+    image = {
+        "id": "i1",
+        "width": 1,
+        "height": 1,
+        "format": "png",
+        "mimeType": "image/png",
+        "sourceWidth": 1,
+        "sourceHeight": 1,
+        "mappingKnown": False,
+    }
+
+    async def dispatch(method, args):
+        if method == "snapshot":
+            return completed(
+                method,
+                {"capture": "worker:7", "artifacts": artifact_states(image=True)},
+            ).wire()
+        assert method == "ui.read"
+        if args["kind"] == "image":
+            return completed(
+                method,
+                {**raw_read_data(b"PNG fixture", "worker:7"), "image": image},
+            ).wire()
+        body = json.dumps(artifact_body(args["kind"], source)).encode()
+        data = raw_read_data(body, "worker:7")
+        offset = args["offset"]
+        data["offset"] = offset
+        data["bytes"] = base64.b64encode(
+            body[offset : offset + UI_CHUNK_BYTES]
+        ).decode()
+        return completed(method, data).wire()
+
+    destination = tmp_path / "body.json" if raw else tmp_path / "body.txt"
+    image_path = tmp_path / "image.png"
+    async with connections(tmp_path, dispatch) as (_, _, connect):
+        monkeypatch.setattr(local_call, "connect_local", connect)
+        response = await asyncio.to_thread(
+            CliRunner().invoke,
+            cli.app,
+            [
+                "--workspace-root",
+                str(tmp_path),
+                "--json",
+                "snapshot",
+                "--out",
+                str(destination),
+                "--image-out",
+                str(image_path),
+                *(["--raw"] if raw else []),
+            ],
+        )
+    assert response.exit_code == 0, response.output
+    result = json.loads(response.stdout)
+    assert result["result"] == "done"
+    assert result["data"]["snapshotPath"] == str(destination)
+    assert result["data"]["imagePath"] == str(image_path)
+    assert "tooltipText" not in json.dumps(result["data"])
+    assert "Options opened" not in json.dumps(result["data"])
+    assert image_path.read_bytes() == b"PNG fixture"
+    body = read_body(destination)
+    if raw:
+        saved = json.loads(body)
+        assert saved["windows"]["recentEvents"] == source["recentEvents"]
+        target = saved["tree"]["nodes"][0]
+        assert {key: target[key] for key in metadata} == metadata
+        assert target["collectionItemInfo"]["heading"] is False
+        assert saved["windows"] == artifact_body("windows", source)
+        assert saved["image"] == image
+    else:
+        assert "Options opened" not in body
+        target = one_line(body, "button")
+        assert target["tooltipText"] == tooltip
+        assert target["heading"] is True
+        assert "chromeRole" not in target
+        assert "dataSensitive" not in target
+        assert "roleDescription" not in target
+        assert "paneTitle" not in target
+        assert "windowsSource" not in body_metadata(body)
 
 
 @pytest.mark.parametrize("command", ["snapshot", "click"])
@@ -135,15 +294,96 @@ async def test_wait_producer_result_survives_both_tls_hops(tmp_path, monkeypatch
     )
 
 
+@pytest.mark.parametrize("command", ["wait", "click", "snapshot"])
+@pytest.mark.parametrize("bad_hash", [False, True])
+async def test_not_applicable_tree_delivers_directory_without_a_command_exception(
+    tmp_path, monkeypatch, command, bad_hash
+):
+    calls = []
+    case = next(
+        item
+        for item in load_wire_contract()["waitResults"]
+        if item["name"] == "gone-window-absent"
+    )
+    facts = deepcopy(case["response"]["data"])
+    facts["capture"] = "capture"
+    if command != "wait":
+        facts.pop("predicate")
+    directory = artifact_body("windows", tree())
+    directory["windows"][0].update(id=2, content={"state": "notRead"})
+
+    async def dispatch(method, args):
+        calls.append((method, args))
+        if method == command:
+            return completed(command, facts).wire()
+        assert method == "ui.read"
+        assert args["kind"] == "windows"
+        data = raw_read_data(json.dumps(directory).encode(), "capture")
+        if bad_hash:
+            data["sha256"] = "0" * 64
+        return completed(method, data).wire()
+
+    destination = tmp_path / "directory.txt"
+    arguments = (
+        ["--gone", "--text", "Saving", "--window", "1"]
+        if command == "wait"
+        else (["e15"] if command == "click" else [])
+    )
+    async with connections(tmp_path, dispatch) as (_, _, connect):
+        monkeypatch.setattr(local_call, "connect_local", connect)
+        response = await asyncio.to_thread(
+            CliRunner().invoke,
+            cli.app,
+            [
+                "--workspace-root",
+                str(tmp_path),
+                command,
+                *arguments,
+                *(["--print"] if command == "snapshot" else []),
+                *(["--out", str(destination)] if command == "snapshot" else []),
+            ],
+        )
+    assert response.exit_code == (1 if command == "snapshot" else 0), response.output
+    if command == "wait":
+        assert [method for method, _ in calls] == ["wait"]
+        assert len(response.stdout.splitlines()) == 1
+        assert not list(tmp_path.glob(".androidctl/snapshots/*"))
+        assert "windowsError" not in parse_result_line(response.stdout)
+    else:
+        assert [method for method, _ in calls] == [command, "ui.read"]
+        if command != "snapshot":
+            (destination,) = tmp_path.glob(".androidctl/snapshots/*")
+        body = read_body(destination)
+        assert one_line(body, "artifact", kind="tree")["state"] == "notApplicable"
+        assert body in response.stdout
+        receipt = parse_result_line(response.stdout)
+        if bad_hash and command == "snapshot":
+            assert receipt["notes"].count("Attachment hash mismatch") == 1
+            assert "windowsError" not in receipt
+        else:
+            assert ("windowsError" in receipt) == bad_hash
+    assert "snapshotError" not in parse_result_line(response.stdout)
+    raw = ui_client.render_observation(
+        {"tree": None, "windows": directory, "artifacts": facts["artifacts"]},
+        ui_client.View(raw=True),
+        {},
+        source={},
+        image=None,
+    )
+    assert json.loads(raw.body)["tree"] is None
+    assert json.loads(raw.body)["artifacts"]["tree"]["state"] == "notApplicable"
+
+
 async def test_workspace_roots_keep_explicit_paths_at_caller_cwd(tmp_path, monkeypatch):
     execute = ui_commands.execute
     inputs = []
 
-    def execute_and_check_inputs(ctx, command, args, view):
+    def execute_and_check_inputs(request, context, **kwargs):
+        args, view = request.args, request.view
         original_args = deepcopy(args)
         original_view = deepcopy(view)
         try:
-            execute(ctx, command, args, view)
+            return execute(request, context, **kwargs)
         finally:
             assert args == original_args
             assert view == original_view
@@ -162,12 +402,30 @@ async def test_workspace_roots_keep_explicit_paths_at_caller_cwd(tmp_path, monke
     async def dispatch(method, args):
         received.append(method)
         if method == "ui.read":
-            body = json.dumps(tree()).encode() if args["kind"] == "tree" else b"PNG"
+            body = (
+                json.dumps(artifact_body(args["kind"], tree())).encode()
+                if args["kind"] != "image"
+                else b"PNG"
+            )
             data = raw_read_data(body, "capture")
             if args["kind"] == "image":
-                data["image"] = {"width": 1, "height": 1}
+                data["image"] = {
+                    "width": 1,
+                    "height": 1,
+                    "format": "png",
+                    "mimeType": "image/png",
+                    "sourceWidth": 1,
+                    "sourceHeight": 1,
+                    "mappingKnown": False,
+                }
             return completed(method, data).wire()
-        return completed(method, {"capture": "capture"}).wire()
+        return completed(
+            method,
+            {
+                "capture": "capture",
+                "artifacts": artifact_states(image=args.get("screenshot", False)),
+            },
+        ).wire()
 
     async with connections(tmp_path, dispatch) as (_, _, connect):
         monkeypatch.setattr(local_call, "connect_local", connect)
@@ -216,7 +474,7 @@ async def test_workspace_roots_keep_explicit_paths_at_caller_cwd(tmp_path, monke
         )
         assert data["imagePath"] == str(caller / "image.png")
         assert (caller / "image.png").read_bytes() == b"PNG"
-    assert received == ["snapshot", "ui.read", "ui.read"] * 4
+    assert received == ["snapshot", "ui.read", "ui.read", "ui.read"] * 4
     assert len(inputs) == 4
     args, view = inputs[-1]
     assert args["screenshot"] is False
@@ -231,14 +489,23 @@ async def test_cli_body_formats_and_images_follow_observation_freshness(
     source = tree()
     source["nodes"].append(node("e16", "text", "Other row", clickable=False))
     received = []
-    image = {"id": "current-image", "width": 1, "height": 1}
+    image = {
+        "id": "current-image",
+        "width": 1,
+        "height": 1,
+        "format": "png",
+        "mimeType": "image/png",
+        "sourceWidth": 1,
+        "sourceHeight": 1,
+        "mappingKnown": False,
+    }
 
     async def dispatch(method, args):
         received.append((method, args))
         if method == "ui.read":
             data = raw_read_data(
-                json.dumps(source).encode()
-                if args["kind"] == "tree"
+                json.dumps(artifact_body(args["kind"], source)).encode()
+                if args["kind"] != "image"
                 else b"PNG fixture",
                 "capture",
             )
@@ -249,6 +516,7 @@ async def test_cli_body_formats_and_images_follow_observation_freshness(
             method,
             {
                 "capture": "capture",
+                "artifacts": artifact_states(image=args.get("screenshot", False)),
                 "snapshotCached": args["cached"],
                 "snapshotAgeMs": 30,
                 "snapshotSequence": 7,
@@ -262,7 +530,7 @@ async def test_cli_body_formats_and_images_follow_observation_freshness(
             (["snapshot"], False, False, False),
             (["snapshot"], True, True, False),
             (["snapshot", "--cached"], False, False, True),
-            (["snapshot", "e15"], True, False, True),
+            (["snapshot", "--cached"], True, False, True),
             (["find", "Pay"], False, True, True),
             (["find", "Pay"], True, True, True),
         ]
@@ -290,7 +558,7 @@ async def test_cli_body_formats_and_images_follow_observation_freshness(
             )
             assert output.exit_code == 0, output.output
             calls = received[before:]
-            kinds = ["tree"] if cached else ["tree", "image"]
+            kinds = ["tree", "windows"] if cached else ["tree", "windows", "image"]
             assert [method for method, _ in calls] == [
                 "snapshot",
                 *(["ui.read"] * len(kinds)),
@@ -298,17 +566,19 @@ async def test_cli_body_formats_and_images_follow_observation_freshness(
             assert calls[0][1]["cached"] is cached
             assert calls[0][1].get("screenshot", False) is (not cached)
             assert [args["kind"] for _, args in calls[1:]] == kinds
-            saved = destination.read_text(encoding="utf-8")
+            saved = read_body(destination)
             if raw:
-                assert json.loads(saved) == source
+                assert json.loads(saved) == observation(
+                    source, image=None if cached else image
+                )
             else:
-                metadata = xml_metadata(saved)
+                metadata = body_metadata(saved)
                 if cached:
                     assert metadata["source"]["snapshotCached"] is True
                 else:
                     assert "snapshotCached" not in metadata["source"]
-                assert metadata["source"]["snapshotAgeMs"] == 30
-                assert metadata["snapshotFacts"]["sequence"] == 7
+                assert "snapshotAgeMs" not in metadata["source"]
+                assert "sequence" not in metadata["snapshotFacts"]
                 assert metadata.get("image") == (None if cached else image)
             if as_json:
                 value = json.loads(output.stdout)
@@ -330,19 +600,20 @@ async def test_cli_body_formats_and_images_follow_observation_freshness(
                 assert "snapshot" not in value["data"]
             else:
                 assert output.stdout.endswith(saved)
-                assert "snapshotPath=" + json.dumps(str(destination)) in output.stdout
+                receipt = parse_result_line(output.stdout)
+                assert receipt["snapshotPath"] == str(destination.relative_to(tmp_path))
                 if cached:
-                    assert "age=30ms" in output.stdout
-                    assert "imagePath=" not in output.stdout
+                    assert "age" not in receipt
+                    assert "imagePath" not in receipt
                 else:
-                    assert "imageSize=1 x 1 px" in output.stdout
+                    assert receipt["imageSize"] == "1 x 1 px"
             assert not list(tmp_path.glob(".androidctl/snapshots/*"))
         assert [
             path.read_bytes() for path in tmp_path.glob(".androidctl/shots/*.png")
         ] == [b"PNG fixture"] * 2
 
 
-@pytest.mark.parametrize("case", ["body", "action-image", "unknown-image"])
+@pytest.mark.parametrize("case", ["body", "image", "unknown-image"])
 async def test_create_new_races_keep_independent_delivery_facts(
     tmp_path, monkeypatch, case
 ):
@@ -354,18 +625,27 @@ async def test_create_new_races_keep_independent_delivery_facts(
         received.append(method)
         if method == "ui.read":
             data = raw_read_data(
-                json.dumps(tree()).encode()
-                if args["kind"] == "tree"
+                json.dumps(artifact_body(args["kind"], tree())).encode()
+                if args["kind"] != "image"
                 else b"PNG fixture",
                 "capture",
             )
             if args["kind"] == "image":
-                data["image"] = {"width": 1, "height": 1}
+                data["image"] = {
+                    "width": 1,
+                    "height": 1,
+                    "format": "png",
+                    "mimeType": "image/png",
+                    "sourceWidth": 1,
+                    "sourceHeight": 1,
+                    "mappingKnown": False,
+                }
             return completed(method, data).wire()
         destination.write_bytes(b"other writer")
-        data = {"capture": "capture"}
-        if method == "click":
-            data["dispatchStarted"] = True
+        data = {
+            "capture": "capture",
+            "artifacts": artifact_states(image=args.get("screenshot", False)),
+        }
         return Result(
             command=method,
             result="UNKNOWN" if case == "unknown-image" else "done",
@@ -376,7 +656,7 @@ async def test_create_new_races_keep_independent_delivery_facts(
     async with connections(tmp_path, dispatch) as (_, _, connect):
         monkeypatch.setattr(local_call, "connect_local", connect)
         command = (
-            ["snapshot", "--out"] if case == "body" else ["click", "e15", "--image-out"]
+            ["snapshot", "--out"] if case == "body" else ["snapshot", "--image-out"]
         )
         output = await asyncio.to_thread(
             CliRunner().invoke,
@@ -393,7 +673,8 @@ async def test_create_new_races_keep_independent_delivery_facts(
         value = json.loads(output.stdout)
         assert value["command"] == command[0]
         assert received == [
-            "snapshot" if case == "body" else "click",
+            "snapshot",
+            "ui.read",
             "ui.read",
             "ui.read",
         ]
@@ -409,8 +690,8 @@ async def test_create_new_races_keep_independent_delivery_facts(
             ).read_bytes() == b"PNG fixture"
         else:
             assert value["result"] == ("UNKNOWN" if case == "unknown-image" else "done")
-            assert output.exit_code == (3 if case == "unknown-image" else 0)
-            assert value["data"]["dispatchStarted"] is True
+            assert output.exit_code == (3 if case == "unknown-image" else 1)
+            assert "dispatchStarted" not in value["data"]
             assert value["data"]["imageError"]
             assert "imagePath" not in value["data"]
             assert (tmp_path / value["data"]["snapshotPath"]).is_file()

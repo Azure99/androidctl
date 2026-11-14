@@ -24,7 +24,10 @@ from androidctl.ui_client import UiClient
 from androidctl.ui_commands import LOCATE_ACTIONS, ROLES
 from ui_test_support import (
     artifact_body,
+    body_lines,
     load_wire_contract,
+    observation,
+    one_line,
 )
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -458,10 +461,62 @@ def test_sparse_defaults_and_action_names_match_the_device_contract():
     assert encoding["actionNames"] == {
         str(identifier): name for identifier, name in node_facts.ACTION_NAMES.items()
     }
+    assert encoding["parameterizedActions"] == sorted(ui_view.PARAMETERIZED_ACTIONS)
+    assert encoding["ordinaryViewActions"] == sorted(ui_view.ORDINARY_VIEW_ACTIONS)
+    defaults, unknown = encoding["cases"]
+    assert defaults["encoded"] == {}
+    facts = unknown["encoded"]
+    assert "heading" in facts
+    assert facts["heading"] is None
+    assert "text" not in facts
+    assert facts["description"] == ""
+    assert facts["actions"] == [32, 16, 16, 268435456]
+    assert facts["actionLabels"] == {"1": "", "3": "分享"}
+    assert ui_view.compact_actions(facts) == [
+        {"name": "long-click"},
+        "click",
+        "click",
+        {"name": "action-10000000"},
+    ]
     assert node_facts.fact(facts, "checked") == "false"
     assert node_facts.fact(facts, "heading") is None
 
 
+@pytest.mark.parametrize(
+    "sample", WIRE_CONTRACT["nodeTargets"], ids=lambda sample: sample["name"]
+)
+def test_host_target_and_reading_classification_matches_the_device(sample):
+    target = sample["node"]
+    original = json.dumps(target)
+    host_target = sample.get("hostTarget", sample["target"])
+    assert ui_view.is_target(target) is host_target
+    default = ui_view.attributes(target, boxes=False)
+    assert ("ref" in default) is host_target
+    assert ("actions" in default) is host_target
+    visible = node_facts.fact(target, "visible")
+    rendered = ui_view.render(ui_view.project({"nodes": [target]}))
+    all_rendered = ui_view.render(ui_view.project({"nodes": [target]}, all_nodes=True))
+    if visible:
+        assert rendered == all_rendered
+    else:
+        assert not sample["target"]
+        assert host_target
+        assert default["ref"] == target["ref"]
+        assert default["offscreen"] is True
+        assert default["actions"] == ["reveal"]
+        assert rendered == ""
+        assert (
+            ui_view.render(ui_view.project({"nodes": [target]}, ref=target["ref"]))
+            == all_rendered
+        )
+        shown = one_line(all_rendered, target["view"]["role"], ref=target["ref"])
+        assert shown["offscreen"] is True
+        assert shown["actions"] == ["reveal"]
+    interactive, _ = ui_view.observation_nodes({"nodes": [target]}, interactive=True)
+    assert any(node.target for node, _ in ui_view.walk(interactive)) is (
+        host_target and visible
+    )
+    assert json.dumps(target) == original
 
 
 def test_query_pools_share_the_expected_control_methods():
@@ -528,6 +583,11 @@ def test_host_consumes_device_produced_chunks_without_reencoding(capture, monkey
             assert absent["state"] == "failed"
             assert absent["problem"]["code"] == "windowUnavailable"
         assert "recentEvents" not in tree
+        elements, _ = ui_view.observation_nodes(tree)
+        sections = ui_view.content_sections(tree, elements)
+        assert [
+            item.attributes["window"] for item in sections if item.role == "content"
+        ] == [1, 2]
         return
     if capture["kind"] == "windows":
         if expected["body"] == "windows-with-recent":
@@ -544,6 +604,13 @@ def test_host_consumes_device_produced_chunks_without_reencoding(capture, monkey
             assert recent["events"][1]["contentChangeTypes"] != 0
             assert recent["events"][1]["type"] == 32
             assert "text" not in recent["events"][0]
+            combined = {
+                "tree": None,
+                "windows": {**tree, "recentEvents": recent},
+                "artifacts": {},
+            }
+            lines = body_lines(ui_view.render(ui_view.screen(combined, [])))
+            assert not any(role in {"event", "toast"} for role, _ in lines)
         assert_json(artifact_body("windows", WIRE_CONTRACT["projected"]), tree)
         return
     if expected["tree"] == "minimal":
@@ -552,30 +619,42 @@ def test_host_consumes_device_produced_chunks_without_reencoding(capture, monkey
         assert tree["scope"] == [{"window": 1, "package": "fixture", "state": "full"}]
         return
     if expected["tree"] == "projected-with-noise":
-    screen = ui_view.screen(tree, ui_view.project(tree))
-    assert screen.attrib["unreadable"] == "true"
-    button = screen.find(".//button[@name='Pay & finish']")
-    assert button is not None
-    assert button.attrib["ref"] == "e1"
-    assert screen.find(".//text[@name='Pay & finish']") is None
-    checkbox = screen.find(".//checkbox")
-    assert checkbox is not None
-    assert checkbox.attrib["checked"] == "mixed"
-    assert "ref" not in checkbox.attrib
-    assert checkbox.attrib["ref-unavailable"] == "Original identity unavailable"
-    indexed = screen.find(".//button[@name='Delete']")
-    assert indexed is not None
-    assert indexed.attrib["ref"] == "e4"
-    assert "unreadable" not in indexed.attrib
-    prefix = screen.find(".//text[@name='Readable prefix']")
-    assert prefix is not None
-    assert prefix.attrib["unreadable"] == "true"
         for node in tree["nodes"][:2]:
             assert protocol.CHUNK_BYTES < len(node.pop("stateDescription")) <= 65536
     assert_json(artifact_body("tree", WIRE_CONTRACT["projected"]), tree)
+    combined = observation(WIRE_CONTRACT["projected"])
+    combined["tree"] = tree
+    projected = ui_view.project(tree)
+    records = body_lines(ui_view.render(ui_view.screen(combined, projected)))
+    assert one_line(records, "screen")["unreadable"] is True
+    button = one_line(records, "button", name="Pay & finish")
+    assert button["ref"] == "e1"
+    for field in (
+        "roleDescription",
+        "paneTitle",
+        "tooltipText",
+        "chromeRole",
+        "targetUrl",
+        "heading",
+    ):
+        assert button[field] == tree["nodes"][0][field]
     assert "dataSensitive" not in tree["nodes"][0]
     assert "dataSensitive" not in button
     assert "roleDescription" not in tree["nodes"][1]
+    assert tree["nodes"][1]["paneTitle"] == ""
+    assert not any(
+        kind == "text" and attrs.get("name") == "Pay & finish"
+        for kind, attrs in records
+    )
+    checkbox = one_line(records, "checkbox")
+    assert checkbox["checked"] == "mixed"
+    assert "ref" not in checkbox
+    assert checkbox["ref-unavailable"] == "Original identity unavailable"
+    indexed = one_line(records, "button", name="Delete")
+    assert indexed["ref"] == "e4"
+    assert "unreadable" not in indexed
+    prefix = one_line(records, "text", name="Readable prefix")
+    assert prefix["unreadable"] is True
 
 
 @pytest.mark.parametrize("name", COMPOUND_EXPECTED)

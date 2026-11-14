@@ -138,11 +138,13 @@ class CommandFailure(Exception):
 class CliCommand(TyperCommand):
     def invoke(self, ctx: Any) -> Any:
         try:
-            return super().invoke(ctx)
+            return self.invoke_command(ctx)
         except Fault as error:
             result = rejected(command_name(ctx), error)
             raise CommandFailure(result, options(ctx).as_json) from error
 
+    def invoke_command(self, ctx: Any) -> Any:
+        return super().invoke(ctx)
 
 
 def parse_duration(value: str | int) -> int:

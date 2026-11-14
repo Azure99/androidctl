@@ -1,20 +1,72 @@
 from __future__ import annotations
 
+import shlex
 from pathlib import Path
-from typing import Annotated, Any
+from typing import Annotated, Any, NoReturn
 
 import typer
 
 from . import activity_intents, input_keys
 from .cli_options import (
     CliCommand,
+    CommandFailure,
+    command_name,
+    options,
     parse_duration,
     swipe_duration,
     timeout_duration,
     wait_duration,
 )
-from .protocol import Fault
-from .ui_client import View, execute
+from .output import Output
+from .protocol import Fault, rejected
+from .ui_client import UiInvocation, View, execute, print_delivery
+
+
+class UiCommand(CliCommand):
+    def invoke_command(self, ctx: Any) -> NoReturn:
+        if ctx.params.get("raw"):
+            conflicts = [
+                "--all" if name == "all_nodes" else "--" + name.replace("_", "-")
+                for name in (
+                    "all_nodes",
+                    "depth",
+                    "max_chars",
+                    "interactive",
+                    "boxes",
+                    "context",
+                )
+                if (source := ctx.get_parameter_source(name)) is not None
+                and source.name == "COMMANDLINE"
+            ]
+            if ctx.params.get("ref") is not None:
+                conflicts.insert(0, "REF")
+            if conflicts:
+                raw_command = "androidctl snapshot"
+                if ctx.params.get("cached") or ctx.params.get("ref") is not None:
+                    raw_command += " --cached"
+                raise Fault(
+                    "arguments",
+                    "--raw reads the whole observation and cannot combine with "
+                    + ", ".join(conflicts)
+                    + f"; use {raw_command} --raw, or omit --raw for a projected view",
+                )
+        invocation: UiInvocation = super().invoke_command(ctx)
+        deliver_invocation(invocation, ctx)
+
+
+def deliver_invocation(invocation: UiInvocation, ctx: Any) -> NoReturn:
+    output = Output()
+    execution = execute(invocation, options(ctx))
+    print_delivery(
+        execution,
+        output=output,
+        command=invocation.command,
+        as_json=options(ctx).as_json,
+        print_body=invocation.view.print_body,
+    )
+    raise typer.Exit(execution.result.exit_code())
+
+
 
 DEFAULT_TIMEOUT_MS = 5000
 DEFAULT_SETTLE_MS = 1500
@@ -103,10 +155,17 @@ ImageOut = Annotated[
     ),
 ]
 Print = Annotated[
-    bool,
+    bool | None,
     typer.Option(
-        "--print", help="Echo the saved observation body; incompatible with --json."
+        "--print/--no-print",
+        help="Print the received observation body in text mode; oversized bodies "
+        "print a summary by default. Explicit --print prints the full body "
+        "and is incompatible with --json.",
     ),
+]
+NoPrint = Annotated[
+    bool,
+    typer.Option("--no-print", help="Suppress the received observation body."),
 ]
 Out = Annotated[
     Path | None,
@@ -116,7 +175,42 @@ Out = Annotated[
         help="Write the observation body to a new file in an existing directory.",
     ),
 ]
-Ref = Annotated[str | None, typer.Argument(help="Ref in the current snapshot.")]
+Depth = Annotated[
+    int | None,
+    typer.Option("--depth", min=0, help="Maximum projected depth; roots are depth 0."),
+]
+AllNodes = Annotated[
+    bool,
+    typer.Option(
+        "--all",
+        help="Include reported hidden and offscreen nodes.",
+    ),
+]
+Boxes = Annotated[bool, typer.Option("--boxes", help="Include node bounds.")]
+Interactive = Annotated[
+    bool,
+    typer.Option("--interactive", help="Keep action targets and their ancestor paths."),
+]
+MaxChars = Annotated[
+    int | None,
+    typer.Option(
+        "--max-chars",
+        min=1,
+        help="Node-line character budget; metadata and omission records are retained.",
+    ),
+]
+Context = Annotated[
+    int,
+    typer.Option(
+        "--context",
+        min=0,
+        help="Previous/next sibling subtrees per match; ancestor paths are retained.",
+    ),
+]
+Ref = Annotated[
+    str | None,
+    typer.Argument(help="Current node REF, such as e15; accepts one leading @."),
+]
 
 
 def scope(
@@ -209,9 +303,13 @@ def run_action(
 
 
 def register(app: typer.Typer) -> None:
+
+
+
+
     @app.command(
         "snapshot",
-        cls=CliCommand,
+        cls=UiCommand,
         help=(
             "Save the collected task screen to a file; "
             "--cached or REF reads the last observation "
@@ -220,23 +318,22 @@ def register(app: typer.Typer) -> None:
         ),
     )
     def snapshot(
-        ctx: typer.Context,
         ref: Ref = None,
         package: Package = None,
         window: Window = None,
-        all_nodes: Annotated[
-            bool,
-            typer.Option("--all", help="Include hidden nodes and extra XML fields."),
-        ] = False,
-        boxes: Annotated[
-            bool, typer.Option("--boxes", help="Include node bounds in XML.")
-        ] = False,
         windows: Windows = None,
         all_windows: AllWindows = False,
+        all_nodes: AllNodes = False,
+        boxes: Boxes = False,
+        depth: Depth = None,
+        interactive: Interactive = False,
+        max_chars: MaxChars = None,
         raw: Annotated[
             bool,
             typer.Option(
-                "--raw", help="Save the device's collected, processed tree as JSON."
+                "--raw",
+                help="Save the whole received observation as JSON; "
+                "only --print prints it.",
             ),
         ] = False,
         cached: Annotated[
@@ -247,20 +344,32 @@ def register(app: typer.Typer) -> None:
         screenshot: Screenshot = False,
         image_out: ImageOut = None,
         out: Out = None,
-        print_body: Print = False,
-    ) -> None:
-        selected = scope(package, window)
+        print_body: Print = None,
+    ) -> UiInvocation:
+        selected = scope(package, window, windows, all_windows)
         cached = cached or ref is not None
         if cached and selected:
+            if package is not None:
+                scope_args = ["--in", package]
+            elif window is not None:
+                scope_args = ["--window", str(window)]
+            elif windows is not None:
+                scope_args = [
+                    part for value in windows for part in ("--windows", str(value))
+                ]
+            else:
+                scope_args = ["--all-windows"]
             raise Fault(
-                "arguments", "Take a scoped snapshot first, then render its cache"
+                "arguments",
+                "Take a scoped snapshot first, then render its cache: "
+                + shlex.join(["androidctl", "snapshot", *scope_args])
+                + "; then androidctl snapshot --cached",
             )
         if cached and (screenshot or image_out is not None):
             raise Fault(
                 "arguments", "Cached observations cannot request a new screenshot"
             )
-        execute(
-            ctx,
+        return UiInvocation(
             "snapshot",
             {
                 "cached": cached,
@@ -273,9 +382,12 @@ def register(app: typer.Typer) -> None:
                 all_nodes=all_nodes,
                 boxes=boxes,
                 raw=raw,
+                depth=depth,
+                interactive=interactive,
+                max_chars=max_chars,
                 out=out,
                 image_out=image_out,
-                print_body=print_body,
+                print_body=False if raw and print_body is None else print_body,
             ),
         )
 
@@ -365,44 +477,45 @@ def register(app: typer.Typer) -> None:
 
     @app.command(
         "find",
-        cls=CliCommand,
-        help="Search current snapshot text without collecting a new screen.",
+        cls=UiCommand,
+        help="Search collected nodes, including offscreen text. "
+        "action or zero cached matches. Show up to 20 deepest matches and "
+        "their ancestors; --all removes this limit.",
     )
     def find(
-        ctx: typer.Context,
         query: str,
-        all_nodes: Annotated[
-            bool,
-            typer.Option(
-                "--all",
-                help="Search hidden nodes and extra fields in the XML projection.",
-            ),
-        ] = False,
-        boxes: Annotated[
-            bool, typer.Option("--boxes", help="Include node bounds in XML.")
-        ] = False,
+        context: Context = 0,
+        all_nodes: AllNodes = False,
+        boxes: Boxes = False,
+        depth: Depth = None,
+        interactive: Interactive = False,
+        max_chars: MaxChars = None,
         raw: Annotated[
             bool,
             typer.Option(
                 "--raw",
-                help="Save the device's collected, processed cached tree as JSON.",
+                help="Save the whole received observation as JSON; "
+                "only --print prints it.",
             ),
         ] = False,
         timeout: Timeout = DEFAULT_TIMEOUT_MS,
         out: Out = None,
-        print_body: Print = False,
-    ) -> None:
-        execute(
-            ctx,
+        print_body: Print = None,
+    ) -> UiInvocation:
+        return UiInvocation(
             "find",
             {"cached": True, "timeoutMs": timeout},
             View(
                 query=query,
+                context=context,
                 all_nodes=all_nodes,
                 boxes=boxes,
                 raw=raw,
+                depth=depth,
+                interactive=interactive,
+                max_chars=max_chars,
                 out=out,
-                print_body=print_body,
+                print_body=False if raw and print_body is None else print_body,
             ),
         )
 
@@ -471,6 +584,11 @@ def register(app: typer.Typer) -> None:
                 print_body,
             )
 
+
+
+
+
+
     add_action(
         "click", "Request the target's default action once; this is not a touch."
     )
@@ -514,6 +632,7 @@ def register(app: typer.Typer) -> None:
             args["ref"] = ref
         run_action(
             ctx, "key", args, timeout, settle_ms, screenshot, image_out, print_body
+
         )
 
     def add_global(command: str, help_text: str) -> None:
@@ -738,6 +857,7 @@ def register(app: typer.Typer) -> None:
 
     @app.command(
         "screenshot", cls=CliCommand, help="Capture PNG and its task snapshot."
+
     )
     def screenshot(
         ctx: typer.Context,
@@ -767,6 +887,9 @@ def register(app: typer.Typer) -> None:
             "screenshot",
             {"timeoutMs": timeout},
             View(image_out=image_out, print_body=print_body),
+
+
+
         )
 
     @app.command(

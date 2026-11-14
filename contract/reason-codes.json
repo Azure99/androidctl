@@ -73,6 +73,7 @@
   {"code": "partialBaseline", "category": "observe"},
   {"code": "point", "category": "adjust"},
   {"code": "privatePermissions", "category": "user"},
+  {"code": "privatePermissionsRepair", "category": "user"},
   {"code": "protected", "category": "alternative"},
   {"code": "protocol", "category": "report"},
   {"code": "protocolMismatch", "category": "user"},

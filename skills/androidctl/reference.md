@@ -116,6 +116,8 @@ image, selection or container.
 | `data.segments[]`, `cancel` | Coordinate input has no `data.platform`. Each event reports `returned` or `error` in `segments[]`; after UNKNOWN, the CANCEL attempt reports `accepted` or `error` in `cancel`. |
 | command/result/reason/error/exit | Fixed command path, primary outcome and explicit exit. |
 | requested/resolved/selected/dispatchStarted/platform | Resolution, actual selected route and dispatch/receipt facts. |
+| snapshotPath/imagePath and delivery errors | Successful files and missing artifacts; [images](images.md#files-and-delivery-failures). |
+| capture/snapshotCached/snapshotBeforeAction | Sample identity and timing; [observations](observations.md). |
 | context | Actual device/session selection sources; [connection](connection.md). |
 
 `resolved.target` and each non-null `selected.target` contain
@@ -160,87 +162,6 @@ fields; cached reads do not replay old timing. `deliveryMs` covers fetching and
 local processing through file saving, before output encoding. Stages can overlap;
 they exclude subsequent reading/model work and cannot be added as total task time.
 
-`snapshot` without REF or `--cached` collects a new sample, including when scope,
-boxes or global `--json` are specified. `snapshot --cached [REF]`, `snapshot REF`
-and `find` reuse the current sample.
-They save a new file, retaining sampling identity/sequence/age. Here, visibility
-means the Android accessibility report. A node reported visible may have no
-visible pixels, and one reported invisible may still be visible in the screen
-image. `--all` includes nodes reported invisible, marked `offscreen="true"`;
-the label does not establish location or occlusion. It changes the XML
-projection, not collection. `snapshot/find --raw` saves the device's collected,
-processed tree as JSON instead of projected XML. It changes representation,
-not permissions or completeness. Global `--json` independently
-selects Result JSON on stdout; it does not change the saved body.
-
-| File | Contents |
-| --- | --- |
-| XML | Projected screen/window/control tags; `<?androidctl ...?>` holds invocation, source, snapshotFacts and optional image metadata. |
-| `snapshot/find --raw` | The entire current device-processed tree, including on REF/find; match counts stay in the result. Works with text or JSON stdout. |
-
-Invocation metadata keeps non-default query/all/boxes and the existing renderRef,
-but omits fill argument text; visible screen values still appear.
-`source` preserves capture and age, with cache and before-action flags subject to
-the defaults below. `snapshotFacts` retains connection, sequence, sampling times,
-scope and unavailable fields, with non-body gaps summarized below. The complete
-window inventory is in the XML body. JSON stdout retains observation and
-completeness summaries plus successful file paths; the original gap list remains
-in raw. Text stdout gives result and paths,
-with `observationWarning` for partial sampling or completeness gaps.
-`timing=before-action` remains meaningful even if saving fails.
-Reported unavailable fields remain in raw JSON. An empty `actions=""` means no
-exposed actions.
-
-### XML Defaults And Gaps
-
-XML omits only the following explicitly reported exact defaults and duplicate
-facts. Missing input fields are not filled in; nulls, errors and non-default
-facts remain. Raw JSON retains its existing facts.
-
-| Location | XML rule |
-| --- | --- |
-| Invocation `args` | Omit `timeoutMs=5000`, `settleMs=1500`, `screenshot=false` and `scope={}`. Preserve query/renderRef/all/boxes/cached and non-default requests. Do not add an absent args object. |
-| `source` | Omit reported `snapshotCached=false` and `snapshotBeforeAction=false`. Preserve capture and age. A successful snapshot in this version reports both flags before XML rendering. |
-| `snapshotFacts` | Omit the windows copy, keyboard when equal to screen.keyboard, `selectionScope={}`, `partial=false` and empty missing/nodeUnavailable lists. Preserve startedMs/finishedMs, sequence, connection, scope and other facts. |
-| `snapshotFacts.display` | Omit `interactive=true`, `deepIdle=false`, `userId=0`, `displayId=0`, `displayState=2` and `keyguardShowing/keyguardSecure/deviceLocked=false`. With displayError, retain displayId/displayState. Omit sampleMs only when it equals an actually reported, non-null finishedMs. Keep width/height/rotation and errors. |
-| Controls and windows | Omit a checkable node's reported `checkedModel=triState`; keep binary and other reported models. Omit window `active=false` and `focused=false`. Keep rootAvailable true/false; its absence means unreported, not true. Actions, including empty editable actions, and named coordinates keep their existing meaning. |
-| Collections | Render all reported non-null integer dimensions, indexes, spans and selectionMode, including negative values. rows/columns=-1 are unknown platform counts; other negative values are preserved as reported. Omit `selectionMode=0` only with rows or columns, and `rowSpan/columnSpan=1` only with rowIndex or columnIndex on that element. Keep zero, multi-cell and negative spans; absent collection fields add no defaults. These rules use fields, including on textbox/button, rather than list/item tags. |
-| `image.shape` | Use the image's own shape and time. Omit reported displayId/userId=0, interactive=true and keyguardShowing/keyguardSecure/deviceLocked=false. Keep dimensions, rotation and complete top-level magnification, including mode/activated/scale. Shape windows omit active/focused=false; omit their transformation only when the complete numeric object is matrix=[1,0,0,0,1,0,0,0,1] and magnification=[1,0,0]. Keep non-unit or incomplete transformations, shape=null and errors. mappingKnown=false can still carry a valid after shape. |
-| Selected title | Keep screen.title. After XML character cleaning and titleIncomplete checks, omit only the nonempty duplicate window title whose id equals scope.window. Keep explicit empty window titles, both titleIncomplete flags, other window titles, packageName and rootAvailable. Null or absent window titles remain absent. Illegal XML characters use the existing replacement; the header no longer duplicates their original window values. |
-
-The original capture's missing entries whose refs appear in the final XML body
-remain in `snapshotFacts.missing`, in original order, omitting only reported
-unreadChildren/unavailableChildren=0. All other entries appear only in
-`missingSummary`: `entries` is their count; optional unreadChildren and
-unavailableChildren sum only reported counts and are omitted when the sum is
-zero; optional `reasons` counts each reported reason. An absent count does not
-prove zero missing children, and these sums are not a total of all missing
-descendants. Empty missing or missingSummary are omitted.
-
-JSON `snapshotCompleteness.missingCount` remains the original entry count:
-the retained missing length plus missingSummary.entries. REF/find change which
-refs remain individual entries; the summary still covers the whole capture.
-A parent find match retains its subtree and match counts keep their existing
-meaning. `--all` may expose more refs, but ref-unavailable and ref-less entries
-can still be summarized. It does not restore the original missing list.
-Missing/empty missing alone does not establish completeness. Even partial=false
-does not guarantee visual text, provider data or business content is complete.
-
-To locate summarized gaps or diagnose image/tree differences, preserve the same
-sample before another fresh snapshot or action replaces the cache. On the same
-device/session, run:
-
-```sh
-androidctl --device DEVICE -s SESSION --json snapshot --cached --raw
-```
-
-Save the JSON result. Check its `data.capture` against the original XML's
-`source.capture`, and the raw tree's sequence against XML `snapshotFacts.sequence`.
-Read raw missing and the relevant nodes/ancestors with host file tools. Keep the
-existing PNG; a later image cannot establish the old visual state. Raw has no XML
-source header, so the raw file alone cannot complete this capture check. Once the
-cache has changed, fresh raw cannot recover an old XML's summarized distribution.
-
 `observedChange` compares the existing observation signatures of complete before/final
 endpoints in the same connection and actual scope. Missing or partial endpoints
 report unknown. Unchanged endpoints do not prove that no effects occurred between them. If an explicitly
@@ -280,9 +201,6 @@ REF actions and selectors after discovery recheck the target's full identity
 and readiness through its ancestors. Admission does not repeat the whole-page
 uniqueness check. `observedChange` compares the published observation with the
 observation returned after the action.
-
-`find` counts matching projected subtrees, not unique actionable targets.
-Read the original observation when row or ancestor context is needed.
 
 Actions wait for their target, with the current scroll-direction exception below,
 then dispatch once and normally return an observation.
@@ -461,52 +379,6 @@ Its predicate keeps `baseline=published`, `baselineCapture`, `baselineSequence`,
 `complete` and `currentScope`.
 Without a new sample, only the admitted baseline facts are known. A changed tree
 can precede business readiness; verify the result needed for the next action.
-
-## Images And Delivery
-
-Observation bodies, including action/rejection and cached/find/REF results,
-default to files under the artifact root's `.androidctl/snapshots/`.
-The root is the global `--workspace-root PATH`, then `ANDROIDCTL_WORKSPACE_ROOT`,
-then the CLI working directory. It must be an existing directory; AndroidCtl does
-not search parent directories. This root does not change user-level credentials
-or create a separate daemon. All reported host file paths are absolute, including
-`job output`, `apk` and `skill` exports.
-`snapshot/find --out PATH` writes the body only to that new file in an existing directory;
-relative explicit paths resolve against the CLI cwd. Automatic PNGs use
-`.androidctl/shots/`. Matching filename stems identify a delivery, not an atomic
-tree/image frame. Fresh `snapshot --screenshot` adds a current PNG.
-`find`, `snapshot --cached` and `snapshot REF` cannot request images; cached bodies
-keep their original sample identity and age. JSON stdout's image is a summary;
-XML metadata retains delivered image facts under the
-[shape default rules](#xml-defaults-and-gaps).
-Text output includes `imagePath="..."` and `imageSize=W x H px` on the result line;
-JSON uses `data.imagePath` and `data.image.width` / `data.image.height`.
-Complete files contain all selected collected content, not necessarily a complete
-page. Check missing/partial facts and any host-tool truncation separately.
-
-UI observation and action commands accept `--print` to echo the saved body after
-the result and paths.
-It cannot be combined with global `--json`. The body is generated once and echoed
-only after saving succeeds; print is neither a body-only stdout format nor a
-fallback for a failed save. `--out` is available only on snapshot/find; actions,
-wait, locate and screenshot still save their bodies automatically.
-
-New observations save bodies and requested PNGs. A received PNG can be saved
-even when tree delivery fails. AndroidCtl does not create or read workspace
-`.source` files for recovery.
-
-Automatic bodies, PNGs and legacy source files share a 150-file/20-MiB quota.
-Later saves can reclaim old files matching AndroidCtl's complete filename
-format, including edited or replaced files. Matching stems are reclaimed together
-and current file sizes count toward the quota. Copy files elsewhere for lasting retention;
-nonmatching files are left alone and failed deletions still occupy quota.
-This is not a physical directory-size guarantee. Explicit outputs outside these
-cache directories are not rotated. An explicit output inside them with a matching
-filename is reclaimable too. `--image-out` requires a new file and an existing
-directory and implies `--screenshot`. Giving both options requests one image,
-without repeating the main action. Invalid output paths and print/json conflicts
-reject before the action RPC. With an explicit body output, automatic PNGs still
-use the shared history quota; the body is not duplicated in history.
 
 Read actual saved content before relying on it; expand the same file when the
 host's display is truncated. If a decision depends on a new PNG, wait for the image

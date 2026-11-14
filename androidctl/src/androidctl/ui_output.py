@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 from typing import Any
 
 from .output import Output, display_name
@@ -61,13 +62,25 @@ def result_line(
     parts = [f"{display_name(result.command, quoted=False)}: {result.result}"]
     reasons, displayed_reason = reason_facts(result, command, steps, output)
     parts.extend(reasons)
+    if result.data.get("snapshotCached"):
+        parts.append("cached")
+    elif (
+        command == "find"
+        and result.data.get("snapshotCached") is False
+        and "snapshotCompleteness" in result.data
+    ):
+        parts.append("fresh")
     parts.extend(launch_facts(result, command))
+    parts.extend(completeness_facts(result))
     if (
         and not observed
         and (result.result != "not sent" or command in READ_ONLY_COMMANDS)
         and result.result in {"not sent", "failed", "UNKNOWN"}
     ):
         parts.append("Observation: unavailable; run snapshot")
+    for field in ("snapshotPath", "imagePath"):
+        if field in result.data:
+            parts.append(field + "=" + compact(display_path(result.data[field])))
     parts.extend(delivery_problem_facts(result, command))
     parts.extend(unknown_facts(result, command))
     output.echo("; ".join(parts) + output.context(result))
@@ -95,6 +108,10 @@ def reason_facts(
 
 
 
+    if "matches" in result.data:
+        parts.append(f"matches={result.data['matches']}")
+        if "offscreenMatches" in result.data:
+            parts.append(f"offscreenMatches={result.data['offscreenMatches']}")
 
 
 def launch_facts(result: Result, command: str) -> list[str]:
@@ -135,6 +152,21 @@ def launch_facts(result: Result, command: str) -> list[str]:
 
 
 
+def completeness_facts(result: Result) -> list[str]:
+    parts = []
+    completeness = result.data.get("snapshotCompleteness", {})
+    gaps = ["partial"] if completeness.get("partial") else []
+    for field, name in (
+        ("missingRecords", "missingRecords"),
+        ("unavailableNodeCount", "unavailable"),
+        ("incompleteParents", "incompleteParents"),
+        ("offscreenIncompleteParents", "offscreenIncompleteParents"),
+    ):
+        if completeness.get(field):
+            gaps.append(f"{name}={completeness[field]}")
+    if gaps:
+        parts.append("observationWarning=" + compact("; ".join(gaps)))
+    return parts
 
 
 
@@ -187,6 +219,14 @@ def unknown_facts(result: Result, command: str) -> list[str]:
 
 def compact(value: Any) -> str:
     return json.dumps(value, ensure_ascii=False, separators=(",", ":"))
+
+
+def display_path(value: str) -> str:
+    try:
+        return os.path.relpath(value)
+    except ValueError:
+        # Windows paths on another drive have no relative spelling.
+        return value
 
 
 

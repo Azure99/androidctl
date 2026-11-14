@@ -101,7 +101,6 @@ class WireContractTest {
                 "MAX_GESTURE_MS" to PointerPlan.MAX_GESTURE_MS,
             )
         return json(
-            "projected" to projected,
             "raw" to raw,
             "projected" to NodeEncoding.tree(projected),
             "nodeEncoding" to nodeEncoding(),

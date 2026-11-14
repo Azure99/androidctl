@@ -39,6 +39,7 @@ The Kotlin JVM test compares the current projector and producer with the reviewe
 fixture, preserving JSON types, numeric values and array order while ignoring
 object key order. Python applies the same rules to projected facts, including
 the distinction between booleans and numbers, and replays responses through `Result`,
+`UiClient.blob`, and the line renderer. The image payload and metadata are synthetic
 inputs for raw transfer testing; they do not establish PNG or screenshot correctness.
 
 The `captures`, `compoundResults`, `actionResults`, `nodeTargets`, `waitResults`, and `fileFailures`
