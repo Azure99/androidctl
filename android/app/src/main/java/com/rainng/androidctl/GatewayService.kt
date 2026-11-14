@@ -6,7 +6,9 @@ import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
 import android.content.Intent
+import android.os.Handler
 import android.os.IBinder
+import android.os.Looper
 import android.os.SystemClock
 import kotlinx.coroutines.flow.MutableStateFlow
 import java.io.FileDescriptor
@@ -26,10 +28,28 @@ class GatewayService : Service() {
     @Volatile private var pairings: Pairings? = null
     private val pendingRevocations = linkedSetOf<String>()
     private val management = NetworkGateway.pool("management", 1)
+    private val statusHandler = Handler(Looper.getMainLooper())
+    private val controllerNotification = ControllerNotification()
+    private val observeWorker =
+        Runnable {
+            if (current !== this || stopping) return@Runnable
+            enqueueManagement(completed = ::scheduleWorkerObservation, failed = { workerObservationError = it }) {
+                val connection = worker
+                if (connection?.isAttachedWorkerAlive() == true) {
+                    connection.refreshStatus()
+                    workerObservationError = null
+                }
+            }
+        }
+    private val notificationIntent by lazy {
+        PendingIntent.getActivity(this, 0, Intent(this, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE)
+    }
 
     @Volatile private var stopping = false
 
     @Volatile private var error: String? = null
+
+    @Volatile private var workerObservationError: String? = null
 
     @Volatile private var stopFailure: String? = null
     private var stopOwner: Thread? = null
@@ -47,6 +67,7 @@ class GatewayService : Service() {
         }
         publishStatus()
         enqueueManagementCommand(::initializeManagedResources)
+        statusHandler.post(observeWorker)
     }
 
     private fun showForegroundNotification() {
@@ -54,18 +75,61 @@ class GatewayService : Service() {
         notifications.createNotificationChannel(
             NotificationChannel(CHANNEL, getString(R.string.gateway_channel), NotificationManager.IMPORTANCE_LOW),
         )
-        val intent = PendingIntent.getActivity(this, 0, Intent(this, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE)
-        startForeground(
-            NOTIFICATION,
-            Notification
-                .Builder(this, CHANNEL)
-                .setContentTitle(getString(R.string.app_name))
-                .setContentText(
-                    getString(R.string.gateway_running),
-                ).setSmallIcon(R.drawable.ic_launcher_foreground)
-                .setContentIntent(intent)
-                .build(),
-        )
+        val content = controllerNotificationContent()
+        controllerNotification.publish(content) { startForeground(NOTIFICATION, foregroundNotification(content)) }
+    }
+
+    private fun controllerNotificationContent(): ControllerNotificationContent {
+        val session = worker?.readAttachedWorker()?.status?.session
+        val text =
+            if (session == null) {
+                getString(R.string.controller_unavailable)
+            } else {
+                val lease =
+                    if (session.leaseId == null) {
+                        getString(R.string.controller_idle)
+                    } else {
+                        getString(
+                            R.string.controller_lease,
+                            displayName(session.pairingName.orEmpty()),
+                            displayName(session.name.orEmpty()),
+                        )
+                    }
+                val target = session.targetKind?.let { "\n" + getString(R.string.session_target, it, session.targetDisplayId) }.orEmpty()
+                lease + target
+            }
+        return ControllerNotificationContent(getString(R.string.app_name), text)
+    }
+
+    private fun foregroundNotification(content: ControllerNotificationContent): Notification =
+        Notification
+            .Builder(this, CHANNEL)
+            .setContentTitle(content.title)
+            .setContentText(content.text)
+            .setStyle(Notification.BigTextStyle().bigText(content.text))
+            .setOnlyAlertOnce(true)
+            .setSmallIcon(R.drawable.ic_launcher_foreground)
+            .setContentIntent(notificationIntent)
+            .build()
+
+    private fun publishNotification() {
+        if (current !== this || stopping) return
+        mainExecutor.execute {
+            if (current !== this || stopping) return@execute
+            try {
+                val content = controllerNotificationContent()
+                controllerNotification.publish(content) {
+                    getSystemService(NotificationManager::class.java).notify(NOTIFICATION, foregroundNotification(content))
+                }
+            } catch (failure: Exception) {
+                error = "Notification update failed: ${message(failure)}"
+                publishManagementStatus()
+            }
+        }
+    }
+
+    private fun scheduleWorkerObservation() {
+        if (current === this && !stopping) statusHandler.postDelayed(observeWorker, WORKER_STATUS_MS)
     }
 
     private fun initializeManagedResources() {
@@ -75,7 +139,7 @@ class GatewayService : Service() {
             WorkerConnection(
                 ShizukuWorkerBinding(this),
                 { newPairings.list().map { it.id } },
-                { enqueueManagement(::replayRevocations) },
+                { enqueueManagement(action = ::replayRevocations) },
                 ::publishStatus,
             )
         val accepted =
@@ -143,11 +207,6 @@ class GatewayService : Service() {
             connection.refreshStatus()
         }
     }
-
-    fun pollWorkerStatus() =
-        enqueueManagement {
-            if (worker?.isAttachedWorkerAlive() == true) worker?.refreshStatus()
-        }
 
     fun openPairingWindow(finished: () -> Unit) =
         enqueueManagementCommand {
@@ -239,7 +298,11 @@ class GatewayService : Service() {
         }
 
     // Local management reports platform and persistence failures to the UI.
-    private fun enqueueManagement(action: () -> Unit) {
+    private fun enqueueManagement(
+        completed: () -> Unit = {},
+        failed: (String) -> Unit = { error = it },
+        action: () -> Unit,
+    ) {
         if (stopping) return
         try {
             management.execute {
@@ -247,19 +310,26 @@ class GatewayService : Service() {
                 try {
                     action()
                 } catch (failure: Exception) {
-                    error = message(failure)
+                    failed(message(failure))
                 }
                 publishStatus()
+                completed()
             }
         } catch (_: java.util.concurrent.RejectedExecutionException) {
-            error = "Management is busy"
+            failed("Management is busy")
             publishStatus()
+            completed()
         }
     }
 
     private fun publishStatus() {
+        publishManagementStatus()
+        publishNotification()
+    }
+
+    private fun publishManagementStatus() {
         if (current !== this) return
-        val managementError = error
+        val managementError = error ?: workerObservationError
         val gateway = network?.snapshot()
         val executor = worker?.readAttachedWorker()
         val workerError = worker?.readFailure()
@@ -300,6 +370,7 @@ class GatewayService : Service() {
             stopping = true
             network?.beginStop()
         }
+        statusHandler.removeCallbacks(observeWorker)
         management.queue.clear()
         management.shutdown()
     }
@@ -377,5 +448,6 @@ class GatewayService : Service() {
         internal val status = MutableStateFlow(ManagementState())
         private const val CHANNEL = "androidctl-connection"
         private const val NOTIFICATION = 1
+        private const val WORKER_STATUS_MS = 2000L
     }
 }

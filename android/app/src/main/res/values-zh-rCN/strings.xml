@@ -1,7 +1,9 @@
 <resources>
     <string name="app_name">AndroidCtl</string>
     <string name="gateway_channel">设备连接</string>
-    <string name="gateway_running">网关运行中</string>
+    <string name="controller_unavailable">控制租约和资源状态不可确认</string>
+    <string name="controller_idle">无当前控制租约</string>
+    <string name="controller_lease">控制租约：%1$s / %2$s</string>
     <string name="gateway">网关</string>
     <string name="gateway_starting">正在启动</string>
     <string name="gateway_listening">正在监听</string>

@@ -40,7 +40,6 @@ class MainActivity : ComponentActivity() {
         object : Runnable {
             override fun run() {
                 refreshLocalManagementState()
-                GatewayService.current?.pollWorkerStatus()
                 statusHandler.postDelayed(this, STATUS_REFRESH_MS)
             }
         }

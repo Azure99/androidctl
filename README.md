@@ -84,6 +84,11 @@ you trust. For an emulator or a phone without a network route, use an
 [ADB route](skills/androidctl/connection.md#device-setup-and-adb-route). After the
 phone restarts, start Shizuku and turn on **Gateway** again.
 
+While Gateway is on, its notification reports the observed control lease and
+UI/Shell/File resource counts, including when the management page is in the
+background. Unavailable status is shown explicitly. Turning Gateway off removes
+the notification; the worker, lease and jobs may continue.
+
 
 ## Ask Your Agent
 

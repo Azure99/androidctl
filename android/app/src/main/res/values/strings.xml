@@ -1,7 +1,9 @@
 <resources xmlns:tools="http://schemas.android.com/tools">
     <string name="app_name">AndroidCtl</string>
     <string name="gateway_channel">Device connection</string>
-    <string name="gateway_running">Gateway running</string>
+    <string name="controller_unavailable">Control lease and resources unavailable</string>
+    <string name="controller_idle">No current control lease</string>
+    <string name="controller_lease">Control lease: %1$s / %2$s</string>
     <string name="gateway">Gateway</string>
     <string name="gateway_starting">Starting</string>
     <string name="gateway_listening">Listening</string>
