@@ -3,7 +3,11 @@ from pathlib import Path
 from typing import cast
 
 from . import paths
-from .private_files import PublishedWriteError, private_directory, write_json
+from .private_files import (
+    PublishedWriteError,
+    private_directory,
+    write_json,
+)
 from .protocol import UNCERTAIN_EXIT, Fault, Result, completed
 
 
@@ -24,7 +28,7 @@ def read(root: Path) -> dict[str, str]:
     path = config_path(root)
     try:
         value = json.loads(path.read_text(encoding="utf-8"))
-    except FileNotFoundError:
+    except (FileNotFoundError, NotADirectoryError):
         return {}
     except (OSError, ValueError) as error:
         raise Fault("workspace", f"Cannot read {path}: {error}") from error

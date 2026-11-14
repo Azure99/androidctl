@@ -18,6 +18,7 @@ before replacing either package.
 Use `devices` to find an existing pairing, or pair with the supplied address/code.
 Keep the returned device ID and one named session throughout the task. Global
 options precede the command.
+Keep the returned device UUID and one unique named session throughout the task:
 
 ```sh
 androidctl pair 192.168.1.20:18843 000042 --name phone
@@ -30,11 +31,6 @@ The unnamed `default` session is shared. Respect `busy`/`connectionBusy`; use
 takeover only on explicit user instruction. After device-side release, explicitly
 open again only when continuing is intended.
 
-For repeated commands, `androidctl --device DEVICE -s task use` saves the
-explicitly supplied workspace defaults. Bare `use` shows the local config path
-and saved fields; `devices` shows the current device selection. Shared workspaces
-need explicit device/session arguments. See [selection precedence and config
-recovery](reference.md#connection-and-sessions).
 
 ## Read Observations
 

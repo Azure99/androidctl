@@ -5,9 +5,6 @@ Use the accompanying [SKILL](SKILL.md) for an agent's task workflow and
 [device setup](#device-setup-and-adb-route) for connection prerequisites.
 `androidctl COMMAND --help` gives accepted parameters.
 
-Global `--device`, `-s`/`--session` and `--json` precede the command. Use
-`androidctl --json snapshot` or `androidctl --json find TEXT`; neither command
-accepts a local `--json` option.
 
 ## Command Index
 
@@ -21,6 +18,17 @@ accepts a local `--json` option.
 | Navigate | `apps`, `open`, `back`, `home`, `recents`, `notifications`, `wake` | [Navigation](#observations-and-targets) |
 | Images and coordinates | `screenshot`, `tap`, `swipe` | [Images](#images-and-delivery) |
 | Jobs and transfers | `shell`, `job get/cancel/output`, `push`, `pull` | [Jobs](#jobs-and-files) |
+## Global Options
+
+--device, -s/--session, --workspace-root and --json work before/after commands,
+including nested groups. The last explicit value wins. Workspace defaults fill
+only fields absent from arguments/environment. Device-management positional
+DEVICE remains separate from the default device.
+Root `androidctl --help` explains these options; leaf help links back to it.
+
+Each command's -- makes its following payload literal: `fill e15 -- --json`
+types --json. `--session=--json` selects that literal name. A root -- stops only
+root parsing; the selected command still parses its own options.
 
 ## Local Package Files
 
@@ -38,46 +46,6 @@ They do not start the daemon or contact a device. Failure before target creation
 is `not sent`; a read/write failure after creation is `failed` with partial output
 retained. Skill export is not an atomic directory transaction: inspect a failed
 target before removing it or choosing a new path.
-
-## Connection And Sessions
-
-Device selection is `--device`, then `ANDROIDCTL_DEVICE`, workspace config,
-the user-wide saved selection, then the sole paired device. Session selection is
-`-s/--session`, then `ANDROIDCTL_SESSION`, workspace config, then `default`.
-Each field is resolved independently. Invalid selected/configured devices never
-fall back. A command fixes its device UUID and requested session across subsequent
-RPCs, even when an alias or default changes; selection uses the current call's
-existing budget. Keep the UUID and pairing record for routing across a task.
-
-The existing root chosen by `--workspace-root`, `ANDROIDCTL_WORKSPACE_ROOT` or cwd
-contains `.androidctl/config.json`; no parent directories are searched. Save local
-defaults with `androidctl --device DEVICE_UUID -s task use`. Only explicit device
-and session arguments update their saved fields; other saved fields remain
-unchanged. An explicit device is resolved to its UUID before saving. Updating only
-the session does not require a paired device. Bare `use` reads the local config
-and shows its path and saved fields without contacting the daemon. Environment
-values affect normal command selection but are not saved by `use`. Use `devices`
-to inspect the current device selection and any selection error.
-`use --clear` removes the config, including malformed JSON, without selecting a
-device. A missing config is allowed; malformed, unreadable or invalid config
-reports its absolute path. Saving after replacement with a final synchronization
-or cleanup error retains the new config and reports exit 3.
-
-`device select DEVICE` changes the user-wide default; `use` changes only the local
-workspace. `device forget DEVICE` does not scan or remove workspace configs.
-If a config names a forgotten device, clear it or explicitly select another device
-when saving `use`. Commands sharing one workspace read its current defaults.
-Workspace defaults do not isolate concurrent agents; use explicit `--device`
-and `-s` when other agents may share the directory.
-Commands that consume device/session defaults read the config at their request
-boundary. Their JSON `data.context` reports `workspaceRoot`, requested `session`,
-each field's source (`args`, `env`, `config`, `global`, `sole` or `default`) and the
-actual `deviceId` when known. Preflight errors have no unconsumed context.
-`devices` reports only device context, with a confirmed UUID when available;
-device management preserves identity facts returned by the daemon.
-Text shows device or session context only when that field came from an implicit
-source; it omits the workspace root.
-The requested session is separate from the lease holder returned by `status`.
 
 One device has
 one owner; different devices can run concurrently. Opening clears old refs/images.
@@ -169,6 +137,7 @@ image, selection or container.
 | `data.path`, `sha256`, `version`, `files` | Local resource paths, hashes and package version. [Package files](#local-package-files) |
 | command/result/reason/error/exit | Fixed command path, primary outcome and explicit exit. |
 | requested/resolved/selected/dispatchStarted/platform | Resolution, actual selected route and dispatch/receipt facts. |
+| context | Actual device/session selection sources; [connection](connection.md). |
 
 `resolved.target` and each non-null `selected.target` contain
 `{ref, role, name, windowId, bounds}`. Names keep the first 256 UTF-16 units,

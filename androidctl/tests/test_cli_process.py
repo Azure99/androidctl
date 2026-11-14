@@ -4,6 +4,7 @@ import json
 import os
 import subprocess
 import sys
+import sysconfig
 import threading
 import time
 from pathlib import Path
@@ -28,6 +29,7 @@ def test_piped_help_preserves_copyable_options_and_action_values(
     for name in ("NO_COLOR", "FORCE_COLOR", "TYPER_USE_RICH"):
         environment.pop(name, None)
     for args in ([], ["fill"], ["locate"], ["snapshot"], ["shell"], ["job", "output"]):
+        [],
         ["shell"],
         ["job", "output"],
         value = subprocess.run(
@@ -143,7 +145,7 @@ def test_real_entry_errors_and_daemon_use_trusted_cwd(tmp_path, isolated_state):
         "raise RuntimeError('untrusted caller import')"
     )
     environment = dict(os.environ)
-    entry = Path(sys.executable).parent / "Scripts/androidctl.exe"
+    entry = Path(sysconfig.get_path("scripts")) / "androidctl.exe"
 
     def invoke(*args):
         return subprocess.run(

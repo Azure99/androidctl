@@ -12,6 +12,9 @@ screenshots; it can also run shell scripts and transfer files.
 Several steps can run sequentially in the same host call; stop the remaining
 commands if any command exits nonzero.
 
+Global options work before or after commands, including nested commands:
+`androidctl session -s task open --device DEVICE --json`. The last explicit
+value wins; command defaults keep the inherited selection.
 
 Works with Claude Code, Codex, OpenCode and any other agent that can run shell
 commands.

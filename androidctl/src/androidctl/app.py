@@ -7,13 +7,17 @@ import shlex
 import sys
 import time
 from collections.abc import Awaitable, Callable, Iterable
+from contextlib import ExitStack
 from copy import copy
 from importlib.resources import files
 from io import BufferedWriter
 from pathlib import Path
 from traceback import format_exception_only
+from typing import TYPE_CHECKING, Annotated, Any, Literal, NoReturn, cast
 
 import typer
+from typer._click.exceptions import MissingParameter, NoSuchOption, UsageError
+from typer.core import TyperGroup
 from typer.main import get_command
 
 from . import paths, workspace
@@ -21,6 +25,7 @@ from .cli_options import (
     CliCommand,
     CliOptions,
     CommandFailure,
+    GlobalOptionsGroup,
     call_context,
     command_name,
     device_context,
@@ -46,14 +51,18 @@ from .ui_commands import register as register_ui
 if TYPE_CHECKING:
     from importlib.abc import Traversable
 
+    from typer._click.core import Command, Context
+
 LOCAL_REQUEST_SECONDS = 20
 
 app = typer.Typer(
+    cls=GlobalOptionsGroup,
+    add_completion=False,
     no_args_is_help=True,
     help="Control Android apps through Shizuku. "
     "Durations use integer ms/s/m/h; only 0 may omit the unit.",
 )
-session_app = typer.Typer(no_args_is_help=True, help="Own this device for a task.")
+session_app = typer.Typer(help="Own this device for a task.")
 device_app = typer.Typer(help="Select, forget or update a local device pairing.")
 daemon_app = typer.Typer(help="Inspect or stop the local daemon.")
 app.add_typer(session_app, name="session")
@@ -758,20 +767,46 @@ def daemon_stop(ctx: typer.Context) -> None:
 
 
 def error_json(args: list[str]) -> bool:
-    command = get_command(app)
-    # Reuse root option arity and '--' handling without executing callbacks.
-    probe = copy(command)
-    probe.params = [copy(parameter) for parameter in command.params]
-    for parameter in probe.params:
-        parameter.callback = None
-    with probe.make_context(
-        None,
-        list(args),
-        resilient_parsing=True,
-        ignore_unknown_options=True,
-        allow_extra_args=True,
-    ) as context:
-        return context.params.get("as_json") is True
+    command: Command | None = get_command(app)
+    remaining = list(args)
+    parent: Context | None = None
+    name: str | None = None
+    as_json = False
+    with ExitStack() as contexts:
+        while command is not None:
+            probe = copy(command)
+            probe.callback = None
+            probe.add_help_option = False
+            probe.params = [copy(parameter) for parameter in command.params]
+            for parameter in probe.params:
+                parameter.callback = None
+                parameter.is_eager = False
+                if "--json" in parameter.opts:
+                    parameter.expose_value = True
+            context = contexts.enter_context(
+                probe.make_context(
+                    name,
+                    remaining,
+                    parent=parent,
+                    resilient_parsing=True,
+                    ignore_unknown_options=True,
+                    allow_extra_args=True,
+                )
+            )
+            for parameter in probe.params:
+                if "--json" in parameter.opts:
+                    parameter_name = cast(str, parameter.name)
+                    source = context.get_parameter_source(parameter_name)
+                    if source is not None and source.name == "COMMANDLINE":
+                        as_json = as_json or context.params.get(parameter_name) is True
+            if not isinstance(probe, TyperGroup):
+                break
+            remaining = [*context._protected_args, *context.args]
+            if not remaining:
+                break
+            name, command, remaining = probe.resolve_command(context, remaining)
+            parent = context
+    return as_json
 
 
 def main() -> None:
@@ -789,19 +824,21 @@ def main() -> None:
     except typer.TyperException as error:
         message = " ".join(error.format_message().split()).removesuffix(".")
         context = getattr(error, "ctx", None)
+        command = command_name(context)
         if (
-            context is not None
-            and any(
-                option in parameter.opts + parameter.secondary_opts
-                for parameter in get_command(app).params
+            isinstance(error, UsageError)
+            and error.message == "Missing command."
+            and context is not None
+            and isinstance(context.command, TyperGroup)
+        ):
+            message = "Missing command; choose " + ", ".join(
+                context.command.list_commands(context)
             )
             and not any(
                 option in parameter.opts + parameter.secondary_opts
                 for parameter in context.command.params
             )
-        ):
-            message += f". Place global option '{option}' before the command."
-        result = rejected(command_name(context), Fault("arguments", message))
+        elif isinstance(error, MissingParameter) and error.param is not None:
         help_command = "androidctl" + (" " + command if command != "arguments" else "")
         result = rejected(
             command,

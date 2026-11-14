@@ -1,5 +1,47 @@
 # Connection And Sessions
 
+## Selection And Defaults
+
+Device selection is --device, ANDROIDCTL_DEVICE, workspace config, user-wide
+selection, then the sole paired device. Session selection is -s/--session,
+ANDROIDCTL_SESSION, workspace config, then default. Fields resolve independently;
+invalid configured devices do not fall back. Keep the returned UUID throughout
+a task. One command keeps its selected UUID/session across later RPCs.
+
+The existing root chosen by --workspace-root, ANDROIDCTL_WORKSPACE_ROOT or cwd
+contains .androidctl/config.json; no parent search occurs.
+
+```sh
+androidctl --device DEVICE_UUID -s task use
+androidctl use
+androidctl use --clear
+androidctl devices
+```
+
+Use saves only explicit device/session arguments; environment values are not
+saved. Bare use reads config offline; clear also removes malformed config.
+A forgotten device can leave a stale workspace default; clear or replace it.
+Shared-workspace defaults do not isolate agents; use explicit device/session
+when others share the directory. JSON data.context records actual selection
+sources and confirmed device identity; requested session differs from status's
+actual holder.
+
+Device management requires its own positional full UUID or unique alias:
+
+```sh
+androidctl device select DEVICE
+androidctl device address DEVICE HOST:PORT
+androidctl device trust DEVICE certificate.pem
+androidctl device forget DEVICE
+```
+
+Global --device does not supply that positional target. Devices lists broken
+records and selection errors; forget also accepts a broken record's reported path.
+Forget removes local records/job facts offline, refuses local active work, and
+does not revoke device credentials or stop remote work. Preserve pairing/recovery
+materials during uncertainty. Address changes routing, not trust. IPv6 endpoints
+use [ADDRESS]:PORT; link-local zones use the host's outgoing interface.
+
 ## Device Setup And Pairing
 
 Supported hosts are Python 3.12+ on Windows/macOS/Linux. Device support is Android

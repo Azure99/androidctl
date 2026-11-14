@@ -27,6 +27,35 @@ def run_main(monkeypatch, args):
     assert caught.value.code == 2
 
 
+def test_framework_missing_choice_message_uses_readable_separators(monkeypatch, capsys):
+    run_main(monkeypatch, ["session", "takeover"])
+    text = capsys.readouterr().out
+    assert "session takeover" in text
+    assert "\\n\\t" not in text
+
+
+@pytest.mark.parametrize(
+    ("arguments", "command"),
+    [
+        (["key"], "key"),
+        (["snapshot", "--depth", "-1"], "snapshot"),
+        (["tap", "x", "1"], "tap"),
+        (["job", "get"], "job get"),
+        (["session", "open", "--unknown"], "session open"),
+        (["fill"], "fill"),
+    ],
+)
+def test_typer_errors_keep_the_leaf_and_offer_its_working_help_command(
+    monkeypatch, capsys, arguments, command
+):
+    run_main(monkeypatch, ["--json", *arguments])
+    result = json.loads(capsys.readouterr().out)
+    assert result["command"] == command
+    assert f"androidctl {command} --help" in result["reason"]
+    response = CliRunner().invoke(cli.app, [*command.split(), "--help"])
+    assert response.exit_code == 0, response.output
+
+
 @pytest.mark.parametrize(
     "args",
     [
@@ -356,20 +385,21 @@ def test_argument_errors_are_json_without_connection(
 
 
 @pytest.mark.parametrize(
-    "args",
+    ("args", "command"),
     [
-        ["snapshot", "--json"],
-        ["find", "needle", "--json"],
-        ["snapshot", "--json=value"],
-        ["find", "needle", "--json=value"],
-        ["--", "snapshot", "--json"],
+        (["snapshot", "--json=value"], "snapshot"),
+        (["find", "needle", "--json=value"], "find"),
+        (["session", "--json=value", "open"], "session"),
+        (["--json=value", "snapshot"], "arguments"),
     ],
 )
-def test_local_json_is_rejected_as_misplaced_global_option(monkeypatch, capsys, args):
+def test_json_flag_does_not_accept_an_option_value(monkeypatch, capsys, args, command):
     run_main(monkeypatch, args)
     output = capsys.readouterr().out
-    assert output.startswith(args[0 if args[0] != "--" else 1] + ": not sent")
-    assert "Place global option '--json' before the command" in output
+    receipt = parse_result_line(output)
+    assert receipt["command"] == command
+    assert receipt["result"] == "not sent"
+    assert "does not take a value" in output
 
 
 @pytest.mark.parametrize(
@@ -400,7 +430,9 @@ def test_format_probe_respects_values_and_double_dash(args):
 def test_json_option_value_keeps_argument_errors_in_text(monkeypatch, capsys, args):
     run_main(monkeypatch, args)
     output = capsys.readouterr().out
-    assert output.startswith("snapshot: not sent")
+    receipt = parse_result_line(output)
+    assert receipt["command"] == "snapshot"
+    assert receipt["result"] == "not sent"
     assert "before the command" not in output
 
 
@@ -479,13 +511,13 @@ def test_scroll_direction_without_target_rejects_before_connection(monkeypatch, 
 
 
 @pytest.mark.parametrize("option", ["-s", "--session", "--device"])
-def test_misplaced_global_option_explains_location_without_connection(
+def test_post_command_global_still_requires_a_value_without_connection(
     monkeypatch, capsys, option
 ):
-    run_main(monkeypatch, ["snapshot", option, "task"])
-    assert (
-        f"Place global option '{option}' before the command" in capsys.readouterr().out
-    )
+    run_main(monkeypatch, ["snapshot", option])
+    output = capsys.readouterr().out
+    assert "requires an argument" in output
+    assert "before the command" not in output
 
 
 @pytest.mark.parametrize("args", [["--device"], ["--session"], ["--json=value"]])
@@ -556,6 +588,22 @@ def test_help_keeps_complete_selector_choices(command, values):
         )
 
 
+
+
+@pytest.mark.parametrize(
+    "command", [["click"], ["check"], ["snapshot"], ["find"], ["session", "open"]]
+)
+def test_help_explains_globals_at_root_and_links_from_commands(command):
+    runner = CliRunner()
+    root = runner.invoke(cli.app, ["--help"], terminal_width=160)
+    leaf = runner.invoke(cli.app, [*command, "--help"], terminal_width=160)
+    assert root.exit_code == leaf.exit_code == 0
+    for name in ("--device", "--session", "--workspace-root"):
+        assert name in root.output
+        assert name not in leaf.output
+    assert "Print detailed JSON" in root.output
+    assert "Print detailed JSON" not in leaf.output
+    assert "Global options: androidctl --help" in leaf.output
 
 
 @pytest.mark.parametrize("command", ["open", "close", "takeover"])
@@ -718,3 +766,20 @@ def test_pair_syntax_is_checked_before_daemon_and_preserves_leading_zeros(
             "code": "000042",
             "name": "phone",
         }
+
+
+@pytest.mark.parametrize(
+    ("arguments", "option"),
+    [
+        (["--install-completion", "bash"], "--install-completion"),
+        (["--show-completion", "bash"], "--show-completion"),
+    ],
+)
+def test_removed_options_are_unknown_before_connection(
+    monkeypatch, capsys, arguments, option
+):
+    run_main(monkeypatch, ["--json", *arguments])
+    result = json.loads(capsys.readouterr().out)
+    assert result["result"] == "not sent"
+    assert result["error"]["code"] == "arguments"
+    assert f"No such option: {option}" in result["reason"]

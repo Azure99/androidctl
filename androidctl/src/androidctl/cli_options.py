@@ -1,10 +1,14 @@
 import re
+from collections.abc import Iterator
+from contextlib import contextmanager
+from copy import copy
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any, cast
 
 import typer
-from typer.core import TyperCommand
+from typer._click.core import Context, augment_usage_errors
+from typer.core import TyperCommand, TyperGroup, TyperOption
 
 from . import workspace
 from .local_call import BoundDevice
@@ -49,7 +53,7 @@ def call_context(context: CliOptions, binding: BoundDevice | None) -> dict[str, 
     }
 
 
-def options(ctx: typer.Context) -> CliOptions:
+def options(ctx: Context) -> CliOptions:
     return cast(CliOptions, ctx.obj)
 
 
@@ -62,6 +66,57 @@ def load_workspace_options(context: CliOptions) -> CliOptions:
     if context.session_source == "default" and "session" in saved:
         context = replace(context, session=saved["session"], session_source="config")
     return context
+
+
+def merge_global_option(ctx: Context, parameter: Any, value: Any) -> Any:
+    source = ctx.get_parameter_source(parameter.name)
+    if source is not None and source.name == "COMMANDLINE":
+        name = parameter.name.removeprefix("_global_")
+        updates = {name: Path(value).absolute() if name == "workspace_root" else value}
+        if name in ("device", "session"):
+            updates[name + "_source"] = "args"
+        ctx.obj = replace(options(ctx), **updates)
+    return value
+
+
+class CliContext(Context):
+    """Keep the actual context on syntax errors raised before parameter handling."""
+
+    @contextmanager
+    def scope(self, cleanup: bool = True) -> Iterator[Context]:
+        with super().scope(cleanup=cleanup), augment_usage_errors(self):
+            yield self
+
+
+class GlobalOptionsGroup(TyperGroup):
+    """Share the root's four configuration options with its actual command tree."""
+
+    context_class = CliContext
+
+    def __init__(self, **kwargs: Any) -> None:
+        super().__init__(**kwargs)
+        parameters = [
+            parameter
+            for parameter in self.params
+            if parameter.name in ("device", "session", "workspace_root", "as_json")
+        ]
+
+        def share(command: Any) -> None:
+            command.context_class = CliContext
+            command.epilog = "Global options: androidctl --help"
+            for parameter in parameters:
+                shared = cast(TyperOption, copy(parameter))
+                shared.name = f"_global_{parameter.name}"
+                shared.expose_value = False
+                shared.hidden = True
+                shared.callback = merge_global_option
+                command.params.append(shared)
+            if isinstance(command, TyperGroup):
+                for child in command.commands.values():
+                    share(child)
+
+        for command in self.commands.values():
+            share(command)
 
 
 def command_name(ctx: Any) -> str:
@@ -87,6 +142,7 @@ class CliCommand(TyperCommand):
         except Fault as error:
             result = rejected(command_name(ctx), error)
             raise CommandFailure(result, options(ctx).as_json) from error
+
 
 
 def parse_duration(value: str | int) -> int:

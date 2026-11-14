@@ -19,6 +19,20 @@ from connection_test_support import connections
 from pairing_test_support import Gateway, new_device_identity, save_active
 
 
+def test_non_directory_config_parent_is_unconfigured_and_cannot_be_overwritten(
+    tmp_path,
+):
+    blocker = workspace.config_path(tmp_path).parent
+    original = b"existing workspace file"
+    blocker.write_bytes(original)
+
+    assert workspace.read(tmp_path) == {}
+    with pytest.raises(Fault) as caught:
+        workspace.save(tmp_path, {"device": "phone", "session": "task"})
+    assert str(blocker) in str(caught.value)
+    assert blocker.read_bytes() == original
+
+
 @pytest.mark.parametrize(
     "raw", ["{", "[]", '{"device":""}', '{"session":2}', '{"extra":"x"}']
 )
@@ -83,7 +97,7 @@ def test_management_preflight_has_no_unconsumed_context(
     path.write_text('{"device":"configured-device","session":"retained"}')
     if failure == "address":
         args = ["address", "target", "bad"]
-        code = "endpoint"
+        code = "arguments"
     else:
         certificate = tmp_path / "certificate.pem"
         if failure == "trust-path":
@@ -541,7 +555,9 @@ async def test_workspace_precedence_across_real_cli_processes(tmp_path, isolated
                 "deviceId": first.identity["deviceId"],
             }
             assert received == [("a", "apps")]
-            a = await call_cli_process("session", "open", cwd=first_root)
+            a = await call_cli_process(
+                "session", "open", "--display", "main", cwd=first_root
+            )
             b = await call_cli_process("apps", cwd=second_root)
             assert_call_context(
                 a, first_root, first.identity["deviceId"], "config", "task-a", "config"
