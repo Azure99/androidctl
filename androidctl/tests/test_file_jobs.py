@@ -7,7 +7,7 @@ import pytest
 
 from androidctl import file_jobs
 from androidctl.file_jobs import FileJob, FileJobs
-from androidctl.protocol import Problem, Result, completed
+from androidctl.protocol import CHUNK_BYTES, Fault, Problem, Result, completed
 from file_test_support import Device, start
 
 
@@ -30,6 +30,17 @@ def test_invalid_transfer_arguments_name_the_rejected_parameter(args, argument):
         )
     assert caught.value.problem.code == "arguments"
     assert caught.value.problem.argument == argument
+
+
+async def test_pull_rejects_a_block_above_the_file_chunk_bound(tmp_path):
+    device = Device(body=b"x" * (CHUNK_BYTES + 1))
+    job = start(FileJobs(), tmp_path, remote=device.call)
+    await job.task
+    result = job.view()
+    assert result.result == "failed"
+    assert result.error.code == "chunk"
+    assert not (tmp_path / "final").exists()
+    assert device.commands.count("file.chunk") == 1
 
 
 @pytest.mark.parametrize("direction", ["push", "pull"])

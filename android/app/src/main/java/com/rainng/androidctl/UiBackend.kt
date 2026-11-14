@@ -36,6 +36,7 @@ internal class UiBackend(
     private val visuals = VisualInput(this, randomStart())
     val postAction = UiPostAction(this)
     private val actions = UiActions(this)
+    private val publication = UiPublication(this, sessions, visuals)
     val targets = TargetManagement(this, sessions, executor)
 
     private val pendingCleanup = mutableListOf<PendingUiCleanup>()
@@ -95,14 +96,21 @@ internal class UiBackend(
         args: JSONObject,
         deadline: Long,
     ): JSONObject {
+        validateRequest(command, args)
         val budget = UiBudget(deadline)
         val (lease, resource) = sessions.acquireUi(owner, command !in RpcMethods.UI_READ_ONLY)
         val run = UiRun(command, lease, args, budget)
         executor.execute {
             try {
                 current(run)
-                run.budget.reserveDelivery(snapshots.deliveryTree()?.size)
                 sessions.requireCleanUi()
+                if (run.command !in RpcMethods.UI_READ_ONLY) {
+                    run.eventStart = platform?.signals?.cursor()
+                    run.listenedBeforeStart = run.eventStart != null
+                }
+                if (run.publishesObservation()) {
+                    run.budget.reserveDelivery(delivery.sizes(run.lease, snapshots.observation?.getLong("sequence")))
+                }
                 perform(run)
             } catch (error: Exception) {
                 finish(run, run.failure(error))
@@ -150,9 +158,20 @@ internal class UiBackend(
         }
     }
 
+    private fun validateRequest(
+        command: String,
+        args: JSONObject,
+    ) {
+        val scope = UiScope.normalize(args.optJSONObject("scope") ?: JSONObject())
+        if (args.has("scope")) args.put("scope", scope)
+        if (command == "snapshot" && args.optBoolean("cached") && scope.length() > 0) {
+            throw Rejected("arguments", "Cached observations cannot select a new scope", argument = "scope")
+        }
         if (command == "snapshot" && args.optBoolean("cached") && args.optBoolean("screenshot")) {
             throw Rejected("arguments", "Cached observations cannot request a new screenshot", argument = "cachedScreenshot")
         }
+    }
+
     private fun perform(run: UiRun) {
         if (run.command == "apps") {
             run.remember(system.apps())
@@ -160,15 +179,11 @@ internal class UiBackend(
         }
         val result =
             when (run.command) {
-                "snapshot" -> {
-                    val tree = if (run.args.optBoolean("cached")) snapshots.cached() else capture(run)
                     if (run.args.has("renderRef") &&
                         tree.getJSONArray("nodes").objects().none { it.getString("ref") == run.args.getString("renderRef") }
                     ) {
                         throw Rejected("staleRef", "Ref is not in the current snapshot; run snapshot")
                     }
-                    outcome("snapshot")
-                }
                 "screenshot" -> {
                     capture(run)
                     outcome("screenshot")
@@ -187,6 +202,10 @@ internal class UiBackend(
             }
         finish(run, result)
     }
+            "snapshot" -> {
+                run.observation = tree
+                outcome("snapshot")
+            }
             in RpcMethods.SYSTEM_ACTIONS -> system.perform(run)
 
     private fun finish(
@@ -196,8 +215,6 @@ internal class UiBackend(
         if (run.command != "screenshot") run.remember(result)
         val screenshot = run.command == "screenshot" || run.args.optBoolean("screenshot")
         if (screenshot) visuals.invalidate()
-        val answer = copy(result)
-        val capture = attachObservation(run, answer, screenshot)
         if (screenshot && run.budget.remaining() == 0L) answer.getJSONObject("data").put("imageError", "Request budget exhausted")
         if (run.command == "screenshot") {
             val imagePending = answer.getString("result") == Outcome.DONE
@@ -215,68 +232,23 @@ internal class UiBackend(
             run.remember(answer)
             if (screenshot && capture != null) attachImage(run, capture)
         }
+        if (!run.publishesObservation()) return
+        val events = if (run.command == "screenshot" || run.args.optBoolean("cached")) null else recentEvents(run)
+        publication.finish(run, result, events)
     }
 
-    private fun attachObservation(
-        run: UiRun,
-        answer: JSONObject,
-        screenshot: Boolean,
-    ): String? {
-        val data = answer.getJSONObject("data")
-        data.put("samples", run.samples)
-        run.snapshotError?.let { data.put("snapshotError", it) }
-        snapshots.tree?.let { tree ->
-            data
-                .put("snapshotCached", run.samples == 0)
-                .put("snapshotSequence", tree.getLong("sequence"))
-                .put("snapshotSampleMs", tree.getLong("finishedMs"))
-                .put("snapshotAgeMs", (SystemClock.elapsedRealtime() - tree.getLong("finishedMs")).coerceAtLeast(0))
-                .put("snapshotScope", copy(tree.getJSONObject("scope")))
                 .put(
                     "snapshotBeforeAction",
                     run.command !in RpcMethods.UI_READ_ONLY && (!run.dispatchStarted || tree.getLong("sequence") == run.beforeSequence),
                 )
-        }
-        var captureProblem: JSONObject? = null
-        val capture =
-            try {
-                prepareCapture(run, screenshot)
-            } catch (error: Exception) {
-                val issue = problem(error)
-                captureProblem = issue
-                data.put("snapshotError", issue.getString("message")).put("snapshotProblem", issue)
-                null
+    private fun recentEvents(run: UiRun): String =
+        try {
+            val signals = platform?.signals
+            if (signals == null || (run.command !in RpcMethods.UI_READ_ONLY && run.eventStart == null)) {
+                json("state" to "unavailable", "reason" to "notListening").toString()
+            } else {
+                signals.recentEvents(run.eventStart, run.command in RpcMethods.UI_READ_ONLY || run.listenedBeforeStart)
             }
-        if (capture != null) {
-            data.put("capture", capture)
-            snapshots.notice()?.let { notice ->
-                data.put("notice", listOf(data.text("notice"), notice).filter(String::isNotEmpty).joinToString("; "))
-            }
-        } else if (!data.has("snapshotError")) {
-            data.put("snapshotError", "No current snapshot")
-        }
-        val missing = capture == null || run.snapshotError != null
-        if (run.command == "snapshot" && missing && answer.getString("result") == Outcome.DONE) {
-            answer.put("result", Outcome.FAILED).put("reason", data.optString("snapshotError", "Snapshot unavailable"))
-            captureProblem?.let { answer.put("error", it) }
-        }
-        return capture
-    }
-
-    private fun prepareCapture(
-        run: UiRun,
-        screenshot: Boolean,
-    ): String? {
-        if (snapshots.tree == null) return null
-        if (!sessions.isCurrent(run.lease)) return null
-        val prepared = requireNotNull(snapshots.deliveryTree())
-        return if (run.args.optBoolean("cached")) {
-            delivery.cached(run.lease, prepared)
-        } else {
-            delivery.createCapture(run.lease, prepared, screenshot && run.budget.remaining() > 0)
-        }
-    }
-
     private fun attachImage(
         run: UiRun,
         capture: String,
@@ -289,6 +261,8 @@ internal class UiBackend(
             val reason = message(error)
             if (sessions.isCurrent(run.lease)) delivery.imageFailed(run.lease, capture, reason)
             reason
+        } catch (error: Rejected) {
+            json("state" to "unavailable", "reason" to error.code).toString()
         }
 
     fun current(run: UiRun) {
@@ -310,63 +284,49 @@ internal class UiBackend(
         run: UiRun,
         until: Long = run.budget.deadline,
     ): JSONObject {
-        while (true) {
+        var failure: Rejected? = null
+        while (run.budget.remaining(until) > 0) {
+            var check: UiCheck? = null
             try {
-                return collect(run, until)
+                val sampled = actionAccess.sample(run, until, null, null)
+                check = sampled.check
+                return sampled.requireScope()
             } catch (error: Rejected) {
-                if (error.code != "scopeUnknown" || SystemClock.elapsedRealtime() >= until) throw error
-                run.budget.pause(until)
-                if (SystemClock.elapsedRealtime() >= until || run.budget.remaining() == 0L) throw error
+                if (error.code != "scopeUnknown") throw error
+                failure = error
             }
+            awaitNextCheck(run, check, until = until, afterSample = true)
         }
+        failure?.let { throw it }
+        val exhausted = Rejected("snapshotBudget", "Snapshot budget exhausted")
+        run.snapshotError = message(exhausted)
+        throw exhausted
     }
 
-    @Suppress("DEPRECATION")
-    private fun collect(
+    fun sample(
         run: UiRun,
-        until: Long,
-        scope: JSONObject = run.args.optJSONObject("scope") ?: JSONObject(),
-        windows: List<AccessibilityWindowInfo>? = null,
-    ): JSONObject {
+        until: Long = run.budget.deadline,
+        before: JSONObject? = null,
+        postActionWindow: PostActionWindow? = null,
+    ): UiSample {
         try {
-            var sampled = windows
-            val collected =
-                try {
-                    if (SystemClock.elapsedRealtime() >= minOf(until, run.budget.deadline)) {
-                        throw Rejected("snapshotBudget", "Snapshot budget exhausted")
-                    }
-                    current(run)
-                    connect(run)
-                    if (SystemClock.elapsedRealtime() >= until) throw Rejected("snapshotBudget", "Snapshot budget exhausted")
-                    sampled = sampled ?: requireNotNull(platform).windows()
-                    TreeCollector(sampled, scope, run.budget, until)
-                } catch (error: Exception) {
-                    sampled?.forEach { it.recycle() }
-                    throw error
-                }
-            var collector: TreeCollector? = collected
-            val replacement =
-                try {
-                    collected
-                        .collect()
-                        .put("connection", generation)
-                    val assembled = snapshots.assemble(collected)
-                    sessions.withCurrentLease(run.lease) {
-                        snapshots.install(assembled)
-                        collector = null
-                        delivery.clear()
-                    }
-                    assembled
-                } catch (error: Exception) {
-                    collector?.close()
-                    throw error
-                }
-            run.samples++
-            run.snapshotError = null
             if (replacement.changed) visuals.invalidate()
-            run.budget.reserveDelivery(snapshots.deliveryTree()?.size)
-            return replacement.tree
+            val collectionDeadline = run.budget.beginSample(until)
+            val previous = snapshots.observation
+            val (collected, check) = prepareCollection(run, collectionDeadline, before, postActionWindow)
+            collected
+                .collect()
                 .put("display", targetFacts(run))
+            if (collectionTimeTruncated(collected.observation)) {
+                collected.observation.put("collectionCutoff", collected.deadline.source)
+            }
+            val assembled = snapshots.assemble(collected)
+            sessions.withCurrentLease(run.lease) {
+                snapshots.install(assembled, platform?.signals)
+                delivery.clear()
+            }
+            run.recordSample(assembled.tree)
+            return UiSample(assembled.tree, check)
         } catch (error: Exception) {
             run.snapshotError = message(error)
             visuals.invalidate()
@@ -376,6 +336,41 @@ internal class UiBackend(
 
     @Suppress("DEPRECATION")
     fun postCapture(
+    private fun prepareCollection(
+        run: UiRun,
+        deadline: CollectionDeadline,
+        before: JSONObject?,
+        postActionWindow: PostActionWindow?,
+    ): Pair<TreeCollector, UiCheck> {
+        var sampled: List<AccessibilityWindowInfo>? = null
+        return try {
+            if (run.budget.currentTime() >= deadline.until) throw Rejected("snapshotBudget", "Snapshot budget exhausted")
+            current(run)
+            connect(run)
+            if (run.budget.currentTime() >= deadline.until) throw Rejected("snapshotBudget", "Snapshot budget exhausted")
+            val connected = requireNotNull(platform)
+            val check = connected.beginCheck(run.requestedWindow)
+            sampled = connected.windows()
+            val scope = collectionScope(run, before, sampled)
+            val directory = windowDirectory(sampled, run.lease.target.displayId, run.budget).put("connection", generation)
+            if (run.budget.currentTime() >= selectedDeadline.until) throw Rejected("snapshotBudget", "Snapshot budget exhausted")
+            val collector =
+                TreeCollector(
+                    sampled,
+                    scope,
+                    run.budget,
+                    ownPackage,
+                    selectedDeadline,
+                    connected.collection(run.budget, selectedDeadline.until),
+                    directory,
+                )
+            collector to check
+        } catch (error: Exception) {
+            sampled?.forEach { it.recycle() }
+            throw error
+        }
+    }
+
         run: UiRun,
         before: JSONObject?,
         until: Long,
@@ -432,6 +427,7 @@ internal class UiBackend(
                 }
             platform = AccessibilityConnection(ui, context, generation + 1, run.lease.target.displayId)
             generation++
+            if (run.command !in RpcMethods.UI_READ_ONLY && run.eventStart == null) run.eventStart = EventCursor(generation, 0)
         } catch (error: Exception) {
             discardConnection(run.budget.deadline)
             throw error

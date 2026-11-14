@@ -2,6 +2,7 @@ package com.rainng.androidctl
 
 import org.json.JSONObject
 import java.security.SecureRandom
+import java.util.ArrayDeque
 
 @Suppress("MagicNumber")
 internal fun randomStart(): Long = 100_000_000L + SecureRandom().nextInt(900_000_000)
@@ -11,13 +12,37 @@ internal class UiRefs(
 ) {
     private var next = initial
 
+    private data class PublishedSample(
+        val sequence: Long,
+        val refs: Map<SelectionIdentity, String>,
+    )
+
+    private val recent = ArrayDeque<PublishedSample>()
+
+    fun published(
+        sequence: Long,
+        nodes: Collection<JSONObject>,
+    ) {
+        if (recent.peekLast()?.sequence == sequence) return
+        recent.addLast(
+            PublishedSample(sequence, nodes.mapNotNull { node -> UiSemantics.identity(node)?.let { it to node.getString("ref") } }.toMap()),
+        )
+        if (recent.size > RECENT_SAMPLES) recent.removeFirst()
+    }
+
+    fun clear() = recent.clear()
+
     @Suppress("CyclomaticComplexMethod") // Ref retention requires complete identities and unique sources without clipped expansion.
     fun replace(
         raw: JSONObject,
-        previous: Map<String, JSONObject>,
+        current: Collection<JSONObject> = emptyList(),
     ): Map<String, JSONObject> {
         val nodes = raw.getJSONArray("nodes").objects()
-        val old = previous.entries.groupBy { UiSemantics.identity(it.value) }
+        val old =
+            buildMap {
+                recent.forEach { putAll(it.refs) }
+                current.forEach { node -> UiSemantics.identity(node)?.let { put(it, node.getString("ref")) } }
+            }
         val clipped = raw.getJSONArray("missing").objects().any { it.text("reason") == "repeatedSource" }
         val addresses = nodes.groupingBy { it.opt("windowId") to it.opt("sourceId") }.eachCount()
 
@@ -25,7 +50,7 @@ internal class UiRefs(
         val aliases =
             nodes.associate { node ->
                 val key = UiSemantics.identity(node)
-                val retained = if (key != null && unique(node)) old[key]?.singleOrNull()?.key else null
+                val retained = if (key != null && unique(node)) old[key] else null
                 node.getString("ref") to (retained ?: "e${next++}")
             }
         val usable = linkedMapOf<String, JSONObject>()
@@ -55,5 +80,9 @@ internal class UiRefs(
             .filter { it.has("ref") }
             .forEach { it.put("ref", aliases[it.getString("ref")]) }
         return usable
+    }
+
+    companion object {
+        private const val RECENT_SAMPLES = 3
     }
 }

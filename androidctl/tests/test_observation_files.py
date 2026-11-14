@@ -1165,9 +1165,11 @@ def attachment_reader(monkeypatch, body, encoded, encoding):
             "encoding": encoding,
             "decodedSize": len(body),
             "decodedSha256": hashlib.sha256(body).hexdigest(),
-            "bytes": base64.b64encode(encoded[offset : offset + CHUNK_BYTES]).decode(),
+            "bytes": base64.b64encode(
+                encoded[offset : offset + UI_CHUNK_BYTES]
+            ).decode(),
         }
-        for offset in range(0, len(encoded), CHUNK_BYTES)
+        for offset in range(0, len(encoded), UI_CHUNK_BYTES)
     }
     offsets = []
 
@@ -1190,7 +1192,51 @@ async def test_attachment_codec_returns_the_verified_body(monkeypatch, encoding)
     encoded = body if encoding == "raw" else zlib.compress(body, 1)
     client, _, offsets, _ = attachment_reader(monkeypatch, body, encoded, encoding)
     assert (await client.blob("c1", "tree"))[0] == body
-    assert offsets == list(range(0, len(encoded), CHUNK_BYTES))
+    assert offsets == list(range(0, len(encoded), UI_CHUNK_BYTES))
+
+
+@pytest.mark.parametrize("encoding", ["raw", "zlib"])
+async def test_tree_attachment_accepts_more_than_four_mib_with_legal_text_fields(
+    monkeypatch, encoding
+):
+    body = json.dumps(
+        {"nodes": [{"stateDescription": "x" * 65536} for _ in range(80)]}
+    ).encode()
+    assert 4 * 1024 * 1024 < len(body) <= 8 * 1024 * 1024
+    encoded = body if encoding == "raw" else zlib.compress(body, 1)
+    client, _, offsets, _ = attachment_reader(monkeypatch, body, encoded, encoding)
+    received, _ = await client.blob("c1", "tree")
+    assert received == body
+    assert offsets == list(range(0, len(encoded), UI_CHUNK_BYTES))
+
+
+@pytest.mark.parametrize("oversized_field", ["size", "decodedSize"])
+async def test_tree_attachment_rejects_more_than_eight_mib_before_reading_body(
+    monkeypatch, oversized_field
+):
+    body = b"{}"
+    client, chunks, offsets, _ = attachment_reader(monkeypatch, body, body, "raw")
+    chunks[0][oversized_field] = 8 * 1024 * 1024 + 1
+    with pytest.raises(Fault, match="Attachment metadata changed or exceeds its bound"):
+        await client.blob("c1", "tree")
+    assert offsets == [0]
+
+
+@pytest.mark.parametrize("kind", ["windows", "tree", "image"])
+async def test_ui_artifact_chunks_accept_full_size_and_a_tail(monkeypatch, kind):
+    body = b"x" * (UI_CHUNK_BYTES + 1)
+    client, _, offsets, _ = attachment_reader(monkeypatch, body, body, "raw")
+    assert (await client.blob("c1", kind))[0] == body
+    assert offsets == [0, UI_CHUNK_BYTES]
+
+
+async def test_ui_artifact_rejects_a_single_block_over_its_bound(monkeypatch):
+    body = b"x" * (UI_CHUNK_BYTES + 1)
+    client, chunks, offsets, _ = attachment_reader(monkeypatch, body, body, "raw")
+    chunks[0]["bytes"] = base64.b64encode(body).decode()
+    with pytest.raises(Fault, match="Invalid chunk length"):
+        await client.blob("c1", "image")
+    assert offsets == [0]
 
 
 @pytest.mark.parametrize(
@@ -1246,7 +1292,7 @@ async def test_attachment_codec_rejects_incomplete_or_trailing_compression(
             (),
             0,
             "Decoded attachment length or hash mismatch",
-            [0, CHUNK_BYTES, 2 * CHUNK_BYTES, 3 * CHUNK_BYTES],
+            [0, UI_CHUNK_BYTES],
         ),
         (
             "raw",
@@ -1254,7 +1300,7 @@ async def test_attachment_codec_rejects_incomplete_or_trailing_compression(
             (),
             0,
             "Decoded attachment length or hash mismatch",
-            [0, CHUNK_BYTES, 2 * CHUNK_BYTES, 3 * CHUNK_BYTES],
+            [0, UI_CHUNK_BYTES],
         ),
         (
             "raw",
@@ -1262,7 +1308,7 @@ async def test_attachment_codec_rejects_incomplete_or_trailing_compression(
             (),
             0,
             "Attachment hash mismatch",
-            [0, CHUNK_BYTES, 2 * CHUNK_BYTES, 3 * CHUNK_BYTES],
+            [0, UI_CHUNK_BYTES],
         ),
         (
             "zlib",
@@ -1276,9 +1322,9 @@ async def test_attachment_codec_rejects_incomplete_or_trailing_compression(
             "raw",
             {"decodedSize": 128001},
             (),
-            CHUNK_BYTES,
+            UI_CHUNK_BYTES,
             "Attachment metadata changed or exceeds its bound",
-            [0, CHUNK_BYTES],
+            [0, UI_CHUNK_BYTES],
         ),
     ],
 )
@@ -1335,3 +1381,33 @@ async def test_attachment_cancellation_propagates_without_another_read(monkeypat
     with pytest.raises(asyncio.CancelledError):
         await client.blob("c1", "tree")
     assert offsets == [0]
+
+
+@pytest.mark.parametrize("as_json", [False, True])
+@pytest.mark.parametrize("field", ["actualValue", "matchedText"])
+def test_node_budget_does_not_truncate_normal_result_values(
+    tmp_path, monkeypatch, capsys, as_json, field
+):
+    monkeypatch.chdir(tmp_path)
+    value = "Complete receipt <&> " * 3000
+    data = (
+        {"actualValue": value, "verification": "matches"}
+        if field == "actualValue"
+        else {"predicate": {"condition": "text", "matchedText": value}}
+    )
+    result = completed("wait", data)
+    deliver_snapshot(result, tree(), View(max_chars=1), as_json=as_json)
+    output = capsys.readouterr().out
+    if as_json:
+        received = json.loads(output)["data"]
+        assert (
+            received["actualValue"]
+            if field == "actualValue"
+            else received["predicate"]["matchedText"]
+        ) == value
+    else:
+        assert value in output
+    assert (
+        one_line(Path(result.data["snapshotPath"]).read_bytes(), "omission")["nodes"]
+        == 1
+    )

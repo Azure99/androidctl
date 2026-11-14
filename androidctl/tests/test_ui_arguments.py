@@ -30,6 +30,98 @@ def captured_ui_calls(monkeypatch):
 
 
 @pytest.mark.parametrize(
+    ("arguments", "example", "corrected"),
+    [
+        (["click"], "e15", ["click", "e15"]),
+        (
+            ["snapshot", "--windows", "2147483648"],
+            "--windows 1 --windows 2",
+            ["snapshot", "--windows", "1", "--windows", "2"],
+        ),
+    ],
+)
+def test_argument_rejections_offer_usable_cli_examples(
+    captured_ui_calls, arguments, example, corrected
+):
+    response = subprocess.run(
+        [sys.executable, "-m", "androidctl", "--json", *arguments],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        timeout=10,
+        env={**os.environ, "ANDROIDCTL_DAEMON_PORT": "1"},
+    )
+    assert response.returncode == 2, response.stderr
+    result = json.loads(response.stdout)
+    assert result["command"] == (
+        "notifications get" if arguments[0] == "notifications" else arguments[0]
+    )
+    assert result["result"] == "not sent"
+    assert result["error"]["code"] == "arguments"
+    assert example in result["reason"]
+    assert ".;" not in result["reason"]
+    CliRunner().invoke(cli.app, corrected)
+    assert len(captured_ui_calls) == 1
+
+
+@pytest.mark.parametrize(
+    ("arguments", "field", "unchanged"),
+    [
+    ],
+)
+def test_only_reference_parameters_drop_the_at_prefix(
+    captured_ui_calls, arguments, field, unchanged
+):
+    CliRunner().invoke(cli.app, arguments)
+    assert len(captured_ui_calls) == 1
+    wire = captured_ui_calls[0][1]
+    assert wire[field] == "e15"
+    assert {key: wire[key] for key in unchanged} == unchanged
+
+
+@pytest.mark.parametrize(
+    ("arguments", "field"),
+    [
+    ],
+)
+def test_non_reference_at_values_reach_the_wire_unchanged(
+    captured_ui_calls, arguments, field
+):
+    CliRunner().invoke(cli.app, arguments)
+    assert len(captured_ui_calls) == 1
+    assert captured_ui_calls[0][1][field] == arguments[-1]
+
+
+def test_reference_normalization_removes_one_prefix_without_changing_invocation(
+    tmp_path,
+):
+    request = ui_client.UiInvocation("click", {"ref": "@e15"}, ui_client.View())
+    prepared = ui_client.prepare_ui(
+        request, CliOptions(None, "task", False, workspace_root=tmp_path)
+    )
+    assert prepared.wire_args["ref"] == "e15"
+    assert request.args["ref"] == "@e15"
+
+
+@pytest.mark.parametrize("ref", ["@@e15", "e", "e１２", "x15", "e15:legacy", "e1x"])
+@pytest.mark.parametrize("command", ["click", "snapshot"])
+def test_malformed_ref_is_rejected_before_connection(monkeypatch, capsys, command, ref):
+    async def no_call(*args, **kwargs):
+        pytest.fail("Malformed REF reached RPC")
+
+    monkeypatch.setattr(ui_client.UiClient, "call", no_call)
+    monkeypatch.setattr(sys, "argv", ["androidctl", "--json", command, ref])
+    with pytest.raises(SystemExit) as stopped:
+        cli.main()
+    assert stopped.value.code == 2
+    result = json.loads(capsys.readouterr().out)
+    assert result["result"] == "not sent"
+    assert "REF must be e followed by ASCII digits" in result["reason"]
+
+
+
+
+@pytest.mark.parametrize(
     "arguments",
     [
         ["--settle", "0"],
@@ -357,12 +449,9 @@ def test_output_path_rejects_ads_before_request(tmp_path, args):
         (["swipe", "1", "2", "3", "4"], DEFAULT_TIMEOUT_MS),
     ],
 )
-def test_ui_budget_reaches_client(captured_ui_calls, tmp_path, args, timeout):
+def test_ui_budget_reaches_client(captured_ui_calls, args, timeout):
     calls = captured_ui_calls
-    invocation = [*args, "--print"]
-    if args[0] == "screenshot" or "--screenshot" in args:
-        invocation += ["--image-out", str(tmp_path / "image.png")]
-    result = CliRunner().invoke(cli.app, invocation)
+    result = CliRunner().invoke(cli.app, args)
     assert result.exit_code == 2, result.output
     assert len(calls) == 1
     command, payload = calls[0]
@@ -463,3 +552,69 @@ def test_key_preserves_requested_key_ref_and_ui_budget(monkeypatch, key, ref):
     assert payload["timeoutMs"] == 900
     assert payload["settleMs"] == 0
     assert not calls
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        ["snapshot"],
+    ],
+)
+@pytest.mark.parametrize(
+    ("options", "expected"),
+    [
+        (
+            ["--windows", "17", "--windows", "2", "--windows", "17"],
+            {"windows": [2, 17]},
+        ),
+        (["--all-windows"], {"allWindows": True}),
+    ],
+)
+def test_collection_scope_uses_all_existing_node_commands(
+    captured_ui_calls, command, options, expected
+):
+    response = CliRunner().invoke(cli.app, command + options)
+    assert len(captured_ui_calls) == 1, response.output
+    assert captured_ui_calls[0][1]["scope"] == expected
+
+
+@pytest.mark.parametrize(
+    "args",
+    [
+        ["snapshot", "--window", "1", "--windows", "2"],
+        ["snapshot", "--in", "app", "--all-windows"],
+        ["snapshot", "--windows", "1", "--all-windows"],
+        ["snapshot", "--windows", "2147483648"],
+        ["snapshot", "--windows", "1.5"],
+        ["snapshot", "--cached", "--all-windows"],
+        ["find", "Ready", "--windows", "1"],
+    ],
+)
+def test_collection_scope_errors_stop_before_rpc(captured_ui_calls, args):
+    response = CliRunner().invoke(cli.app, args)
+    assert response.exit_code != 0, response.output
+    assert captured_ui_calls == []
+
+
+@pytest.mark.parametrize(
+    "options",
+    [
+        ["--windows", "1", "--all-windows"],
+        ["--windows", "2147483648"],
+    ],
+)
+def test_collection_scope_real_cli_reports_arguments_without_connecting(
+    tmp_path, options
+):
+    response = subprocess.run(
+        [sys.executable, "-m", "androidctl", "--json", "snapshot", *options],
+        cwd=tmp_path,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        check=False,
+    )
+    assert response.returncode == 2, response.stderr
+    result = json.loads(response.stdout)
+    assert result["result"] == "not sent"
+    assert result["error"]["code"] == "arguments"

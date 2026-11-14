@@ -15,7 +15,7 @@ from connection_test_support import connections, local_server
 from pairing_test_support import Gateway
 from ui_test_support import tree
 
-REF = "e15:12345678-1234-4321-9876-123456789abc"
+REF = "e15"
 
 
 @pytest.mark.parametrize("stale", [False, True])

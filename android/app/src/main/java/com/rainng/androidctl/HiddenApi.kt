@@ -32,6 +32,28 @@ import java.util.concurrent.ConcurrentHashMap
  *   private mRemoteCallbackThread: HandlerThread. UiBackend/AccessibilityConnection lifecycle.
  *   [AOSP14/15/16] UiAutomation.getCache(): AccessibilityCache is present only in inspected
  *   A15/16; the API34 branch uses the client cache instead.
+ * - android.view.accessibility.AccessibilityInteractionClient: static getConnection(int): IASC,
+ *   getCache(int): AccessibilityCache; AccessibilityCache.setEnabled(boolean): void.
+ *   AccessibilityConnection connects and disables the node cache. [AOSP14/15/16]
+ * - AccessibilityNodeInfo.getSourceNodeId(): long, getChildId(int): long,
+ *   setConnectionId(int): void, setSealed(boolean): void; static final LEASHED_NODE_ID: long.
+ *   NodeFacts/CollectionNodes/AccessibilityConnection/FocusedInput use node identity and reads.
+ *   [android.view.accessibility, AOSP14/15/16]
+ * - IASC.getWindows(): AccessibilityWindowInfo.WindowListSparseArray,
+ *   getMagnificationConfig(int): android.accessibilityservice.MagnificationConfig,
+ *   findAccessibilityNodeInfoByAccessibilityId(int,long,int,Callback,int,long,Bundle): String[],
+ *   performAccessibilityAction(int,long,int,Bundle,int,Callback,long): boolean.
+ *   AccessibilityConnection/CollectionNodes enumerate, collect and act. [AOSP14/15/16 AIDL]
+ * - Callback.Stub: static asInterface(IBinder): Callback; static final int TRANSACTION_ members for
+ *   setFindAccessibilityNodeInfoResult(AccessibilityNodeInfo,int),
+ *   setPrefetchAccessibilityNodeInfoResult(List<AccessibilityNodeInfo>,int),
+ *   setPerformAccessibilityActionResult(boolean,int). AccessibilityConnection/CollectionNodes
+ *   use generated AIDL members, not fixed transaction numbers. [AOSP14/15/16 AIDL]
+ * - android.view.accessibility.AccessibilityManager.getWindowTransformationSpec(int):
+ *   IAccessibilityManager.WindowTransformationSpec. AccessibilityConnection coordinates. [SDK36]
+ *   WindowTransformationSpec.transformationMatrix: float[], magnificationSpec: MagnificationSpec
+ *   are declared in IAccessibilityManager AIDL [AOSP14/15/16 revisions above, A17 r1].
+ *   android.view.MagnificationSpec.scale/offsetX/offsetY: float. [SDK36]
  * - android.app.IActivityTaskManager.getTasks(int,boolean,boolean,int): List<ActivityManager.RunningTaskInfo>;
  *   startActivityAsUser(IApplicationThread,String,String,Intent,String,IBinder,String,int,int,
  *   ProfilerInfo,Bundle,int): int. ActivityTasks/ActivityLaunch/DisplayTasks. [AOSP14 r1;
@@ -64,6 +86,8 @@ import java.util.concurrent.ConcurrentHashMap
  *   TRUSTED/OWN_FOCUS/STEAL_TOP_FOCUS_DISABLED [AOSP14/15, SDK36]. WorkDisplay requests/checks flags.
  *
  * Ordinary public SDK members accessed reflectively [SDK36 source and public android.jar]:
+ * - MagnificationConfig.getMode(): int, isActivated(): boolean, getScale(): float.
+ *   AccessibilityConnection; obtaining the config through IASC remains non-SDK.
  * - TaskInfo.taskId: int, baseActivity/topActivity/origActivity: ComponentName, baseIntent: Intent.
  *   ActivityTasks; the separate public isVisible() method does not expose the isVisible field.
  * - DisplayManager: static final int VIRTUAL_DISPLAY_FLAG_PUBLIC and _OWN_CONTENT_ONLY. WorkDisplay.
@@ -88,22 +112,10 @@ internal object HiddenApi {
     private val trustManager: Class<*> by lazy { Class.forName("android.app.trust.ITrustManager") }
 
     val sourceNodeId: Method by lazy { node.getMethod("getSourceNodeId") }
-    val nodeConnectionId: Method by lazy { node.getMethod("getConnectionId") }
     val childId: Method by lazy { node.getMethod("getChildId", Int::class.javaPrimitiveType) }
-    val parentId: Method by lazy { node.getMethod("getParentNodeId") }
-    val accessibilityViewId: Method by lazy { node.getMethod("getAccessibilityViewId", Long::class.javaPrimitiveType) }
-    val undefinedItemId: Field by lazy { node.getField("UNDEFINED_ITEM_ID") }
-    val leashedNodeId: Field by lazy { node.getField("LEASHED_NODE_ID") }
-    val rootNodeId: Field by lazy { node.getField("ROOT_NODE_ID") }
-    val undefinedNodeId: Field by lazy { node.getField("UNDEFINED_NODE_ID") }
-
-    // NodeAccess uses these fields only on API 30-32; API 33+ uses public child/parent access.
-    val leashedChild: Field by lazy { node.getDeclaredField("mLeashedChild").apply { isAccessible = true } }
-    val leashedParent: Field by lazy { node.getDeclaredField("mLeashedParent").apply { isAccessible = true } }
-    val leashedParentNodeId: Field by lazy { node.getDeclaredField("mLeashedParentNodeId").apply { isAccessible = true } }
-    val clientInstance: Method by lazy { client.getMethod("getInstance") }
-    val nodeByWindow: Method by lazy { findNode(Int::class.javaPrimitiveType!!) }
-    val nodeByLeash: Method by lazy { findNode(IBinder::class.java) }
+    val leashedNodeId: Field by lazy { node.getDeclaredField("LEASHED_NODE_ID").apply { isAccessible = true } }
+    val setNodeConnection: Method by lazy { node.getMethod("setConnectionId", Int::class.javaPrimitiveType) }
+    val setNodeSealed: Method by lazy { node.getMethod("setSealed", Boolean::class.javaPrimitiveType) }
     val clientConnection: Method by lazy { client.getMethod("getConnection", Int::class.javaPrimitiveType) }
     val clientCache: Method by lazy { client.getMethod("getCache", Int::class.javaPrimitiveType) }
 
@@ -132,6 +144,24 @@ internal object HiddenApi {
         )
     }
     val callbackInterface: Method by lazy { callbackStub.getMethod("asInterface", IBinder::class.java) }
+    val nodeTransaction: Field by lazy {
+        callbackStub.getDeclaredField("TRANSACTION_setFindAccessibilityNodeInfoResult").apply { isAccessible = true }
+    }
+    val prefetchTransaction: Field by lazy {
+        callbackStub.getDeclaredField("TRANSACTION_setPrefetchAccessibilityNodeInfoResult").apply { isAccessible = true }
+    }
+    val findNode: Method by lazy {
+        service.getMethod(
+            "findAccessibilityNodeInfoByAccessibilityId",
+            Int::class.javaPrimitiveType,
+            Long::class.javaPrimitiveType,
+            Int::class.javaPrimitiveType,
+            callback,
+            Int::class.javaPrimitiveType,
+            Long::class.javaPrimitiveType,
+            Bundle::class.java,
+        )
+    }
     val actionTransaction: Field by lazy {
         callbackStub.getDeclaredField("TRANSACTION_setPerformAccessibilityActionResult").apply { isAccessible = true }
     }
@@ -253,15 +283,4 @@ internal object HiddenApi {
         type: Class<*>,
         name: String,
     ): Field = fields.computeIfAbsent(type to name) { type.getField(name) }
-
-    private fun findNode(window: Class<*>): Method =
-        client.getMethod(
-            "findAccessibilityNodeInfoByAccessibilityId",
-            Int::class.javaPrimitiveType,
-            window,
-            Long::class.javaPrimitiveType,
-            Boolean::class.javaPrimitiveType,
-            Int::class.javaPrimitiveType,
-            Bundle::class.java,
-        )
 }

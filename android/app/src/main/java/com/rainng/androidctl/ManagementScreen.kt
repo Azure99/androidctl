@@ -49,6 +49,7 @@ internal fun ManagementScreen(
     onAuthorize: () -> String?,
     onRefresh: () -> Unit,
     onBatterySettings: () -> String?,
+    onBrowserSettings: () -> String?,
     onReleaseSession: (String, Long) -> Unit,
     onStopExecutor: () -> Unit,
     onForceExecutor: (String, (String) -> Unit) -> Unit,
@@ -75,6 +76,7 @@ internal fun ManagementScreen(
                 }
                 GatewayControls(facts, readings.shizukuState, onGatewayEnabled, onAuthorize, onRefresh)
                 BatteryControls(facts, readings.batteryExempt, onBatterySettings)
+                BrowserSupportControls(readings, onBrowserSettings)
                 HorizontalDivider()
                 SessionControls(facts, onReleaseSession, onStopExecutor, onForceExecutor)
                 HorizontalDivider()
@@ -163,6 +165,32 @@ private fun BatteryControls(
     TextButton(onClick = {
         error = onBatterySettings()
     }, enabled = facts.controlsEnabled) { Text(stringResource(R.string.battery_settings)) }
+    error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+}
+
+@Composable
+private fun BrowserSupportControls(
+    readings: LocalManagementReadings,
+    onBrowserSettings: () -> String?,
+) {
+    var error by remember { mutableStateOf<String?>(null) }
+    Text(stringResource(R.string.browser_support), style = MaterialTheme.typography.titleMedium)
+    Text(stringResource(R.string.browser_support_description), style = MaterialTheme.typography.bodySmall)
+    Text(
+        stringResource(
+            when (readings.browserSupportEnabled?.getOrNull()) {
+                true -> R.string.browser_support_enabled
+                false -> R.string.browser_support_disabled
+                null -> R.string.browser_support_unchecked
+            },
+        ),
+        style = MaterialTheme.typography.bodySmall,
+    )
+    readings.browserSupportEnabled?.exceptionOrNull()?.let {
+        Text(stringResource(R.string.browser_status_failed, message(it)), color = MaterialTheme.colorScheme.error)
+    }
+    Text(stringResource(R.string.browser_settings_instruction), style = MaterialTheme.typography.bodySmall)
+    TextButton(onClick = { error = onBrowserSettings() }) { Text(stringResource(R.string.browser_settings)) }
     error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
 }
 

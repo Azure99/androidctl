@@ -174,7 +174,7 @@ internal class WorkerConnection(
 
     fun call(request: JSONObject): JSONObject {
         val encoded = request.toString()
-        if (encoded.toByteArray().size > Limits.JSON_UTF8_BYTES) throw Rejected("jsonLimit", "Request exceeds the JSON budget")
+        if (encoded.toByteArray().size > Limits.REQUEST_JSON_BYTES) throw Rejected("jsonLimit", "Request exceeds the JSON budget")
         val observed = connection
         val target = requireTarget(observed)
         try {

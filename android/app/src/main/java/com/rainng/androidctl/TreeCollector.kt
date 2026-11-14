@@ -1,12 +1,10 @@
 package com.rainng.androidctl
 
-import android.os.Build
-import android.os.SystemClock
+import android.graphics.Rect
 import android.view.accessibility.AccessibilityNodeInfo
 import android.view.accessibility.AccessibilityWindowInfo
 import org.json.JSONArray
 import org.json.JSONObject
-import java.io.Closeable
 import java.util.ArrayDeque
 import java.util.PriorityQueue
 
@@ -15,17 +13,40 @@ internal class TreeCollector(
     private val sampled: List<AccessibilityWindowInfo>,
     private val scope: JSONObject,
     private val budget: UiBudget,
-    deadline: Long = budget.deadline,
-) : Closeable {
-    val tree = json("startedMs" to SystemClock.elapsedRealtime())
     private val ownPackage: String,
+    val deadline: CollectionDeadline,
+    private val collection: CollectionNodes,
+    directory: JSONObject,
+) {
+    val observation: JSONObject = directory.put("treeRequested", true).put("selectionScope", copy(scope))
     val targets = LinkedHashMap<String, AccessibilityNodeInfo>()
     private val nodes = mutableListOf<CollectedNode>()
     private val missing = JSONArray()
     private val expanded = mutableSetOf<Pair<Int, String>>()
 
+    private class Root(
+        val entry: JSONObject,
+        val content: JSONObject?,
+        val bounds: Rect?,
+    ) {
+        fun state(
+            value: String,
+            issue: JSONObject? = null,
+        ) {
+            entry.put("state", value)
+            content?.put("state", value)
+            if (issue != null) {
+                entry.put("problem", issue)
+                content?.put("problem", issue)
+            }
+        }
+
+        fun partial() = state("partial")
+    }
+
     private data class Pending(
         val node: AccessibilityNodeInfo,
+        val root: Root,
         val parentIndex: Int?,
         val childIndex: Int,
         val depth: Int,
@@ -40,47 +61,132 @@ internal class TreeCollector(
 
     private val queue = PriorityQueue(compareBy<Pending> { it.hidden }.thenBy { it.depth }.thenBy { it.order })
     private var order = 0
-    private var bytes = 0
+    private var bytes = 0L
     private var discovered = 0
-    private var closed = false
-    private val until = minOf(deadline, budget.deadline, SystemClock.elapsedRealtime() + COLLECT_MS)
+    private var stopReason: String? = null
 
-    fun collect(): JSONObject {
+    fun collect(): JSONObject =
+        try {
+            collectObservation()
+        } finally {
+            collection.close()
+            sampled.forEach { it.recycle() }
+        }
+
+    private fun collectObservation(): JSONObject {
         budget.check()
-        val visible = NodeFacts.defaultWindows(sampled)
-        val windows = visible.map(NodeFacts::window)
-        val selected = select(visible, windows)
-        val facts = windows.single { it.getInt("id") == selected.first.id }
-        val root = selected.second
-        facts.put("rootAvailable", root != null).put("packageName", root?.packageName?.toString() ?: JSONObject.NULL)
-        if (root == null) missing.put(json("reason" to "rootUnavailable")) else enqueue(root, null, 0, 0)
-        discovered = queue.size
-        while (queue.isNotEmpty() && nodes.size < Limits.NODES && budget.remaining() > 0) {
-            if (!addNode()) break
+        val visible = sampled.sortedWith(compareByDescending<AccessibilityWindowInfo> { it.layer }.thenBy { it.id })
+        val windows = observation.getJSONArray("windows").objects().associateBy { it.getInt("id") }
+        val roots = mutableListOf<Root>()
+        try {
+            checkTime()
+            val cached = mutableMapOf<Int, AccessibilityNodeInfo?>()
+            val selected = select(visible, windows, cached)
+            roots.addAll(
+                selected.map { id ->
+                    Root(
+                        json("window" to id, "state" to "notRead", "package" to JSONObject.NULL),
+                        windows[id]?.getJSONObject("content"),
+                        visible.singleOrNull { it.id == id }?.let { window -> Rect().also(window::getBoundsInScreen) },
+                    )
+                },
+            )
+            observation.put("scope", JSONArray(roots.map { it.entry }))
+            val byId = visible.associateBy { it.id }
+            for (root in roots) readSelectedRoot(root, byId[root.entry.getInt("window")], cached)
+            while (queue.isNotEmpty()) {
+                collection.checkFailure()
+                stopReason = nodeCollectionLimit(nodes.size, withinTime())
+                if (stopReason != null || !addNode()) break
+            }
+        } catch (error: Exception) {
+            val issue = problem(error)
+            observation.put("treeProblem", issue)
+            roots.filter { it.entry.text("state") == "notRead" }.forEach { it.state("failed", issue) }
+        } finally {
+            collection.finish()?.let { error ->
+                val issue = problem(error)
+                observation.put("treeProblem", issue)
+                roots.filter { it.entry.text("state") == "notRead" }.forEach { it.state("failed", issue) }
+                if (missing.objects().none { it.optJSONObject("problem")?.text("code") == error.code }) {
+                    missing.put(json("reason" to error.code, "problem" to issue))
+                }
+            }
         }
+        return finishObservation(roots)
+    }
+
+    private fun readSelectedRoot(
+        root: Root,
+        window: AccessibilityWindowInfo?,
+        cached: Map<Int, AccessibilityNodeInfo?>,
+    ) {
+        val id = root.entry.getInt("window")
+        if (window == null) {
+            root.state(
+                "failed",
+                json(
+                    "code" to "windowUnavailable",
+                    "message" to "Requested window $id is absent from the current directory",
+                ),
+            )
+            return
+        }
+        checkTime()
+        val content = requireNotNull(root.content)
+        val node = if (cached.containsKey(id)) cached[id] else readRoot(window, content)
+        root.entry.put("package", content.opt("packageName") ?: JSONObject.NULL)
+        root.state(content.text("state"), content.optJSONObject("problem"))
+        if (node != null && content.text("state") == "notRead") {
+            checkTime()
+            try {
+                enqueue(node, root, null, 0, 0)
+                root.state("full")
+            } catch (error: Exception) {
+                root.state("failed", problem(error))
+            }
+        }
+    }
+
+    private fun finishObservation(roots: List<Root>): JSONObject {
+        stopReason?.let { missing.put(json("reason" to it)) }
         if (queue.isNotEmpty()) {
-            missing.put(json("reason" to "collectionLimit"))
-            queue.forEach { markMissing(it.parentIndex, it.childIndex) }
+            queue.forEach {
+                it.root.partial()
+                markMissing(it.parentIndex, it.childIndex)
+            }
         }
-        return tree
-            .put("selectionScope", copy(scope))
-            .put("scope", json("window" to selected.first.id, "package" to facts.opt("packageName")))
-            .put("windows", JSONArray(windows))
-            .put("keyboard", if (visible.any { it.type == AccessibilityWindowInfo.TYPE_INPUT_METHOD }) "shown" else "hidden")
-            .put("nodes", structureOrder())
-            .put("missing", missing)
-            .put("partial", missing.length() > 0)
-            .put("finishedMs", SystemClock.elapsedRealtime())
+        queue.clear()
+        if (nodes.isNotEmpty()) {
+            val partial = observation.has("treeProblem") || missing.length() > 0 || roots.any { it.entry.text("state") != "full" }
+            observation.put("nodes", structureOrder()).put("missing", missing).put("partial", partial)
+        } else if (!observation.has("treeProblem")) {
+            val failed = roots.firstOrNull { it.entry.text("state") != "full" }
+            observation.put(
+                "treeProblem",
+                failed?.entry?.optJSONObject("problem")
+                    ?: stopReason?.let {
+                        json("code" to it, "message" to "Snapshot collection limit exhausted before any node facts could be retained")
+                    }
+                    ?: json(
+                        "code" to (failed?.entry?.text("state") ?: "rootUnavailable"),
+                        "message" to "Selected window roots could not be read",
+                    ),
+            )
+        }
+        nodes.clear()
+        return observation.put("finishedMs", budget.currentTime())
     }
 
     private fun enqueue(
         node: AccessibilityNodeInfo,
+        root: Root,
         parentIndex: Int?,
         index: Int,
         depth: Int,
     ) {
-        val hidden = !node.isVisibleToUser
-        queue.add(Pending(node, parentIndex, index, depth, hidden, order++))
+        val hidden = !NodeFacts.visible(node.isVisibleToUser, Rect().also(node::getBoundsInScreen), requireNotNull(root.bounds))
+        queue.add(Pending(node, root, parentIndex, index, depth, hidden, order++))
     }
 
     private fun markMissing(
@@ -95,7 +201,8 @@ internal class TreeCollector(
 
     private fun structureOrder(): JSONArray {
         val children = nodes.withIndex().groupBy { it.value.parentIndex }
-        val pending = ArrayDeque(children[null].orEmpty())
+        val rootOrder = observationScope(observation).mapIndexed { index, root -> root.getInt("window") to index }.toMap()
+        val pending = ArrayDeque(children[null].orEmpty().sortedBy { rootOrder[it.value.facts.getInt("windowId")] })
         val result = JSONArray()
         while (pending.isNotEmpty()) {
             val node = pending.removeFirst()
@@ -111,47 +218,35 @@ internal class TreeCollector(
 
     private fun select(
         windows: List<AccessibilityWindowInfo>,
-        facts: List<JSONObject>,
-    ): Pair<AccessibilityWindowInfo, AccessibilityNodeInfo?> {
-        val roots = mutableMapOf<Int, AccessibilityNodeInfo?>()
-        var retained: Int? = null
-        try {
-            val matches =
-                windows.filter { window ->
-                    when {
-                        scope.has("window") -> window.id == scope.getInt("window")
-                        scope.has("package") -> {
-                            checkTime()
-                            val root = fresh(window.root)
-                            roots[window.id] = root
-                            facts
-                                .single { it.getInt("id") == window.id }
-                                .put("rootAvailable", root != null)
-                                .put("packageName", root?.packageName?.toString() ?: JSONObject.NULL)
-                            root?.packageName?.toString() == scope.getString("package")
-                        }
-                        else -> window.isActive && window.type != AccessibilityWindowInfo.TYPE_INPUT_METHOD
-                    }
-                }
-            if (matches.size != 1 || (scope.has("package") && facts.any { it.isNull("packageName") })) {
-                val choices = facts.joinToString("; ") { "snapshot --window ${it.getInt("id")}" }
-                throw Rejected(
-                    "scopeUnknown",
-                    "One complete task window is required; " +
-                        if (choices.isEmpty()) {
-                            "no windows enumerated; run snapshot when the screen is available"
-                        } else {
-                            "inspect a listed window: $choices"
-                        },
-                )
+        facts: Map<Int, JSONObject>,
+        roots: MutableMap<Int, AccessibilityNodeInfo?>,
+    ): List<Int> {
+        if (scope.has("package")) {
+            for (window in windows) {
+                checkTime()
+                roots[window.id] = readRoot(window, facts.getValue(window.id).getJSONObject("content"))
             }
-            val selected = matches.single()
-            checkTime()
-            val root = if (roots.containsKey(selected.id)) roots[selected.id] else fresh(selected.root).also { roots[selected.id] = it }
-            retained = selected.id
-            return selected to root
-        } finally {
-            roots.filterKeys { it != retained }.values.forEach { it?.recycle() }
+        }
+        return UiScope.selected(scope, facts.values.toList())
+    }
+
+    private fun readRoot(
+        window: AccessibilityWindowInfo,
+        content: JSONObject,
+    ): AccessibilityNodeInfo? {
+        if (discovered >= Limits.NODES) {
+            content.put("state", "notRead").put(
+                "problem",
+                json(
+                    "code" to "nodeLimit",
+                    "message" to "Node discovery limit exhausted before this root",
+                ),
+            )
+            return null
+        }
+        discovered++
+        return try {
+            val root = budget.readWindowRoot { window.root }
             val name = root?.packageName?.toString()
             content.put("packageName", name ?: JSONObject.NULL)
             content.put(
@@ -163,6 +258,10 @@ internal class TreeCollector(
                     else -> "notRead"
                 },
             )
+            root
+        } catch (error: Exception) {
+            content.put("state", "failed").put("problem", problem(error))
+            null
         }
     }
 
@@ -173,31 +272,51 @@ internal class TreeCollector(
         val childIndex = pending.childIndex
         val index = nodes.size
         val ref = "n$index"
-        var retained = false
-        try {
-            val facts = NodeFacts.read(node, ref, parentIndex?.let { "n$it" }).put("childIndex", childIndex)
-            bytes += facts.toString().toByteArray().size
-            if (bytes > Limits.TREE_BYTES - TREE_OVERHEAD) {
-                missing.put(json("reason" to "treeByteLimit"))
+        val facts: JSONObject =
+            try {
+                NodeFacts.read(node, ref, parentIndex?.let { "n$it" }, requireNotNull(pending.root.bounds)).put("childIndex", childIndex)
+            } catch (error: Exception) {
+                pending.root.state("partial", problem(error))
                 markMissing(parentIndex, childIndex)
-                return false
+                missing.put(
+                    json("window" to pending.root.entry.getInt("window"), "reason" to "nodeUnavailable", "problem" to problem(error)),
+                )
+                return true
             }
-            nodes.add(CollectedNode(facts, parentIndex))
-            targets[ref] = node
-            retained = true
-            addChildren(node, facts, index, pending.depth)
-            return true
-        } finally {
-            if (!retained) node.recycle()
+        if (!withinTime()) {
+            stopReason = "collectionLimit"
+            pending.root.partial()
+            markMissing(parentIndex, childIndex)
+            return false
         }
+        bytes += UiTreeBudget.rawBytes(facts)
+        if (bytes > Limits.TREE_BYTES) {
+            stopReason = "treeByteLimit"
+            pending.root.partial()
+            markMissing(parentIndex, childIndex)
+            return false
+        }
+        nodes.add(CollectedNode(facts, parentIndex))
+        targets[ref] = node
+        try {
+            addChildren(pending, facts, index)
+        } catch (error: Exception) {
+            pending.root.state("partial", problem(error))
+            if (!facts.optBoolean("childrenIncomplete")) {
+                facts.put("childrenIncomplete", true)
+                missing.put(json("ref" to ref, "reason" to "collectionFailed", "problem" to problem(error)))
+            }
+            throw error
+        }
+        return true
     }
 
     private fun addChildren(
-        node: AccessibilityNodeInfo,
+        pending: Pending,
         facts: JSONObject,
         parentIndex: Int,
-        depth: Int,
     ) {
+        val node = pending.node
         val count = node.childCount
         val addressKnown = !facts.isNull("sourceId")
         if (
@@ -206,68 +325,43 @@ internal class TreeCollector(
             !expanded.add(facts.getInt("windowId") to facts.getString("sourceId"))
         ) {
             facts.put("childrenIncomplete", true).put("missingChildIndex", 0)
+            pending.root.partial()
             missing.put(json("ref" to facts.getString("ref"), "reason" to "repeatedSource", "unreadChildren" to count))
             return
         }
-        var attempted = 0
-        var unavailable = 0
-        while (attempted < count && discovered < Limits.NODES && withinTime()) {
-            discovered++
-            val index = attempted++
-            val child = NodeAccess.child(node, index)
-            if (child == null) {
-                unavailable++
-                markMissing(parentIndex, index)
-            } else {
-                enqueue(child, parentIndex, index, depth + 1)
-            }
-        }
-        val incomplete = unavailable > 0 || attempted < count
-        facts.put("childrenIncomplete", incomplete)
-        if (attempted < count) markMissing(parentIndex, attempted)
-        if (incomplete) {
-            missing.put(
-                json(
-                    "ref" to facts.getString("ref"),
-                    "unavailableChildren" to unavailable,
-                    "unreadChildren" to count - attempted,
-                ),
+        val children = CollectedChildren(count)
+        var reason: String? = null
+        var issue: JSONObject? = null
+        try {
+            children.read(
+                canRead = {
+                    collection.checkFailure()
+                    reason = nodeCollectionLimit(discovered, withinTime())
+                    if (reason == null) discovered++
+                    reason == null
+                },
+                child = { index -> collection.child(node, index) },
+                accept = { child, index -> enqueue(child, pending.root, parentIndex, index, pending.depth + 1) },
             )
+        } catch (error: LocalCollectionDeadline) {
+            reason = "collectionLimit"
+            issue = error.replyNotice?.let { json("code" to "collectionLimit", "message" to it) }
+        } catch (error: Exception) {
+            issue = problem(error)
+            reason = if (issue.text("code") == "collectionProtocol") "collectionProtocol" else "collectionFailed"
+            throw error
+        } finally {
+            children.gap(facts, reason, issue)?.let { gap ->
+                pending.root.partial()
+                missing.put(gap)
+            }
         }
     }
 
-    private fun withinTime() = SystemClock.elapsedRealtime() < until
+    private fun withinTime() = budget.currentTime() < deadline.until
 
     private fun checkTime() {
         budget.check()
         if (!withinTime()) throw Rejected("snapshotBudget", "Snapshot collection budget exhausted")
-    }
-
-    private fun fresh(node: AccessibilityNodeInfo?): AccessibilityNodeInfo? {
-        if (node != null && Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) {
-            var retained = false
-            try {
-                retained = node.refresh()
-                if (!retained) return null
-            } finally {
-                if (!retained) node.recycle()
-            }
-        }
-        return node
-    }
-
-    override fun close() {
-        if (closed) return
-        closed = true
-        queue.forEach { it.node.recycle() }
-        queue.clear()
-        sampled.forEach { it.recycle() }
-        targets.values.forEach { it.recycle() }
-        targets.clear()
-    }
-
-    private companion object {
-        const val COLLECT_MS = 1500L
-        const val TREE_OVERHEAD = 512 * 1024
     }
 }

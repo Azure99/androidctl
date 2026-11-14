@@ -1,6 +1,8 @@
 package com.rainng.androidctl
 
 import android.content.ContextWrapper
+import android.os.SystemClock
+import android.view.accessibility.AccessibilityEvent
 import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.assertArrayEquals
@@ -56,7 +58,23 @@ class WireContractTest {
     }
 
     private fun generateContract(fixture: JSONObject): JSONObject {
-        val projected = copy(fixture.getJSONObject("raw"))
+        val raw = copy(fixture.getJSONObject("raw"))
+        for (target in raw.getJSONArray("nodes").objects()) {
+            val gaps = target.getJSONArray("unavailable")
+            target.put(
+                "actions",
+                JSONArray(
+                    target.getJSONArray("actions").objects().mapIndexed { index, action ->
+                        NodeFacts.actionFacts(
+                            action.getInt("id"),
+                            index,
+                            gaps,
+                        ) { if (action.isNull("label")) null else action.getString("label") }
+                    },
+                ),
+            )
+        }
+        val projected = copy(raw)
         UiSemantics.project(projected.getJSONArray("nodes").objects())
         projectionFacts(projected)
         val entityForms =
@@ -69,18 +87,25 @@ class WireContractTest {
         val limits =
             json(
                 "MESSAGE_BYTES" to Limits.MESSAGE_BYTES,
-                "JSON_UTF8_BYTES" to Limits.JSON_UTF8_BYTES,
+                "REQUEST_JSON_BYTES" to Limits.REQUEST_JSON_BYTES,
+                "REPLY_JSON_BYTES" to Limits.REPLY_JSON_BYTES,
                 "CHUNK_BYTES" to Limits.CHUNK_BYTES,
+                "UI_CHUNK_BYTES" to Limits.UI_CHUNK_BYTES,
                 "TREE_BYTES" to Limits.TREE_BYTES,
                 "IMAGE_BYTES" to Limits.IMAGE_BYTES,
                 "OUTPUT_BYTES" to Limits.OUTPUT_BYTES,
                 "MAX_RUN_MS" to Limits.MAX_RUN_MS,
                 "PAIRING_NAME_UNITS" to Pairings.PAIRING_NAME_UNITS,
                 "HELPER_PAYLOAD_BYTES" to HELPER_PAYLOAD_BYTES,
+                "MAX_POINTERS" to PointerPlan.MAX_POINTERS,
+                "MAX_GESTURE_MS" to PointerPlan.MAX_GESTURE_MS,
             )
         return json(
-            "raw" to fixture.getJSONObject("raw"),
             "projected" to projected,
+            "raw" to raw,
+            "projected" to NodeEncoding.tree(projected),
+            "nodeEncoding" to nodeEncoding(),
+            "nodeTargets" to nodeTargets(),
             "captures" to captures(projected),
             "compoundResults" to compoundResults(),
             "actionResults" to actionResults(),
@@ -124,6 +149,7 @@ class WireContractTest {
         for (section in listOf(
             "compoundResults",
             "actionResults",
+            "nodeTargets",
             "sessionResults",
             "sessionManagementResults",
             "wakeResults",
@@ -160,6 +186,62 @@ class WireContractTest {
         )
     }
 
+    private fun nodeTargets(): JSONArray =
+        JSONArray(
+            listOf(
+                "context-only" to testActions("context-click"),
+                "custom-no-label" to testActions("action-10000000"),
+                "context-and-custom" to testActions("context-click", "action-10000000"),
+                "typed-only" to testActions("fill"),
+                "range" to testActions("set-progress"),
+                "clickable-context" to testActions("context-click"),
+                "offscreen-show-on-screen" to testActions("show-on-screen"),
+            ).map { (name, actions) ->
+                val target = node("e1", "Target").put("actions", actions).put("refAvailable", true)
+                if (name == "clickable-context") target.put("clickable", true)
+                if (name == "offscreen-show-on-screen") target.put("visible", false)
+                UiSemantics.project(listOf(target))
+                json("name" to name, "node" to NodeEncoding.node(target), "target" to UiSemantics.publicTarget(target)).apply {
+                    // Device semantics excludes SHOW_ON_SCREEN as an independent capability; host keeps its offscreen REF for reveal.
+                    if (name == "offscreen-show-on-screen") put("hostTarget", true)
+                }
+            },
+        )
+
+    private fun nodeEncoding(): JSONObject {
+        val defaults = copy(NodeEncoding.defaults)
+        val unknown =
+            copy(defaults)
+                .put("heading", JSONObject.NULL)
+                .put("description", "")
+                .put(
+                    "unavailable",
+                    JSONArray(
+                        listOf(
+                            json("field" to "heading", "reason" to "IllegalStateException"),
+                            json("field" to "text", "reason" to "IllegalStateException"),
+                            json("field" to "actions[0].label", "reason" to "IllegalStateException"),
+                        ),
+                    ),
+                ).put(
+                    "actions",
+                    JSONArray(
+                        listOf(32 to null, 16 to "", 16 to null, 268435456 to "分享").map { (id, label) ->
+                            json("id" to id, "name" to UiSemantics.actionName(id), "label" to label)
+                        },
+                    ),
+                )
+        return json(
+            "defaults" to defaults,
+            "actionNames" to JSONObject(UiSemantics.actionNames.mapKeys { it.key.toString() }),
+            "parameterizedActions" to JSONArray(NodeActions.parameterized.sorted()),
+            "ordinaryViewActions" to JSONArray(NodeActions.ordinaryViewActions.sorted()),
+            "cases" to
+                JSONArray(
+                    listOf("defaults" to defaults, "unknown-and-actions" to unknown).map { (name, facts) ->
+                        json("name" to name, "facts" to facts, "encoded" to NodeEncoding.node(facts))
+                    },
+                ),
         )
     }
 
@@ -298,6 +380,7 @@ class WireContractTest {
         val actions = UiAction.entries.map { it.wire }.sorted()
         UiAction.entries.forEach { assertTrue(it.platformId > 0) }
         return json("roles" to JSONArray(roles), "actions" to JSONArray(actions))
+            "roles" to JSONArray(roles),
     }
 
     private fun fields(value: JSONObject): Set<String> = value.keys().asSequence().toSet()
@@ -323,12 +406,18 @@ class WireContractTest {
     }
 
     private fun captures(projected: JSONObject): JSONArray {
-        val sessions = Sessions({ 0L }, {})
+        val sessions = Sessions({ 0L }) { }
         val owner = SessionOwner("pair", "task", "host")
-        val lease = sessions.acquire(owner)
+        val lease = sessions.openForTest(owner)
         val delivery = UiDelivery(sessions, "contract")
+        val budget = UiBudget(5000) { 0L }
         val result = JSONArray()
-        var capture = delivery.createCapture(lease, UiDelivery.prepareTree(projected), true)
+        var capture = delivery.createCapture(lease, projected, true, budget)
+        result.put(
+            read(delivery, owner, capture, "windows", multiple = false)
+                .put("name", "window-directory")
+                .put("expect", json("encoding" to "zlib", "body" to "windows")),
+        )
         result.put(
             read(delivery, owner, capture, "tree", multiple = false)
                 .put("name", "projected-tree")
@@ -356,22 +445,154 @@ class WireContractTest {
                 .put("expect", json("encoding" to "raw", "bytes" to image.size)),
         )
         val large = copy(projected)
-        val noise = ByteArray(Limits.CHUNK_BYTES + 1).also { Random(23).nextBytes(it) }
-        large.getJSONArray("nodes").getJSONObject(0).put("stateDescription", Base64.getEncoder().encodeToString(noise))
-        capture = delivery.createCapture(lease, UiDelivery.prepareTree(large), false)
+        for (index in 0..1) {
+            val noise = ByteArray(Limits.CHUNK_BYTES + 1).also { Random(23L + index).nextBytes(it) }
+            val value = Base64.getEncoder().encodeToString(noise)
+            assertTrue(value.toByteArray().size <= Limits.TEXT_BYTES)
+            large.getJSONArray("nodes").getJSONObject(index).put("stateDescription", value)
+        }
+        capture = delivery.createCapture(lease, large, false, budget)
         result.put(
             read(delivery, owner, capture, "tree", multiple = true)
                 .put("name", "large-tree")
                 .put("expect", json("encoding" to "zlib", "tree" to "projected-with-noise")),
         )
-        capture = delivery.createCapture(lease, UiDelivery.prepareTree(json("sequence" to 9)), false)
+        capture = delivery.createCapture(lease, sampledTree(9), false, budget)
         result.put(
             read(delivery, owner, capture, "tree", multiple = false)
                 .put("name", "minimal-tree")
-                .put("expect", json("encoding" to "raw", "tree" to "minimal")),
+                .put("expect", json("encoding" to "zlib", "tree" to "minimal")),
+        )
+        val events = UiRecentEvents(projected.getInt("connection"))
+        events.append(
+            eventMetadata(1, "notification-state", "available", AccessibilityEvent.TYPE_NOTIFICATION_STATE_CHANGED, 8),
+            listOf("\u0001".repeat(20000)),
+        )
+        events.append(eventMetadata(3, "window", "protected", AccessibilityEvent.TYPE_WINDOWS_CHANGED, 7))
+        events.append(eventMetadata(4, "pane", "available", AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED, 8), listOf("Saved"))
+        capture =
+            delivery.createCapture(lease, projected, false, budget, events.read(EventCursor(projected.getInt("connection"), 0), 4, false))
+        result.put(
+            read(delivery, owner, capture, "windows", multiple = false)
+                .put("name", "recent-event-directory")
+                .put("expect", json("encoding" to "zlib", "body" to "windows-with-recent")),
+        )
+        for (mixed in listOf(false, true)) {
+            val forest = forest(mixed)
+            capture = delivery.createCapture(lease, forest, false, budget, events.read(null, 4, true))
+            val name = if (mixed) "mixed-forest" else "complete-forest"
+            result.put(
+                read(delivery, owner, capture, "tree", multiple = false)
+                    .put("name", "$name-tree")
+                    .put("expect", json("encoding" to "zlib", "tree" to name)),
+            )
+            result.put(
+                read(delivery, owner, capture, "windows", multiple = false)
+                    .put("name", "$name-directory")
+                    .put("expect", json("encoding" to "zlib", "body" to name)),
+            )
+        }
         )
         return result
     }
+
+    private fun forest(mixed: Boolean): JSONObject {
+        val nodes =
+            listOf(
+                node("root1", "Task").put("sourceId", "same").put("windowId", 1),
+                node("child", "Value", "root1").put("windowId", 1),
+                node("root2", "Keyboard").put("sourceId", "same").put("windowId", 2),
+            )
+        val forest = sampledTree(nodes = nodes)
+        val scope =
+            JSONArray(
+                listOf(
+                    json("window" to 1, "package" to "fixture", "state" to "full"),
+                    json("window" to 2, "package" to "ime", "state" to "full"),
+                ),
+            )
+        val windows =
+            JSONArray(
+                listOf(
+                    json(
+                        "id" to 1,
+                        "displayId" to 0,
+                        "layer" to 1,
+                        "type" to "application",
+                        "active" to true,
+                        "content" to json("state" to "full", "packageName" to "fixture"),
+                    ),
+                    json(
+                        "id" to 2,
+                        "displayId" to 0,
+                        "layer" to 0,
+                        "type" to "inputMethod",
+                        "content" to json("state" to "full", "packageName" to "ime"),
+                    ),
+                ),
+            )
+        if (mixed) {
+            scope.put(json("window" to 3, "package" to "androidctl", "state" to "protected"))
+            scope.put(
+                json(
+                    "window" to 99,
+                    "package" to null,
+                    "state" to "failed",
+                    "problem" to
+                        json("code" to "windowUnavailable", "message" to "Requested window 99 is absent from the current directory"),
+                ),
+            )
+            windows.put(
+                json(
+                    "id" to 3,
+                    "displayId" to 0,
+                    "layer" to -1,
+                    "type" to "application",
+                    "content" to json("state" to "protected", "packageName" to "androidctl"),
+                ),
+            )
+        }
+        forest
+            .put("scope", scope)
+            .put("windows", windows)
+            .put("partial", mixed)
+            .put("keyboard", "shown")
+        forest.put(
+            "selectionScope",
+            if (mixed) {
+                UiScope.normalize(json("windows" to JSONArray(listOf(99, 2, 1, 3, 1))))
+            } else {
+                json(
+                    "allWindows" to true,
+                )
+            },
+        )
+        UiSemantics.project(nodes)
+        UiRefs(200).replace(forest)
+        assertTrue(nodes.all { it.getBoolean("refAvailable") })
+        assertEquals(!mixed, completeTree(forest))
+        return forest
+    }
+
+    private fun eventMetadata(
+        sequence: Long,
+        kind: String,
+        state: String,
+        type: Int,
+        window: Int,
+    ): JSONObject =
+        json(
+            "seq" to sequence,
+            "receivedMs" to sequence * 10,
+            "eventTime" to sequence * 9,
+            "type" to type,
+            "displayId" to 0,
+            "windowId" to window,
+            "contentChangeTypes" to if (kind == "pane") AccessibilityEvent.CONTENT_CHANGE_TYPE_PANE_APPEARED else 0,
+            "windowChanges" to if (kind == "window") AccessibilityEvent.WINDOWS_CHANGE_ADDED else 0,
+            "kind" to kind,
+            "contentState" to state,
+        )
 
     private fun compoundResults(): JSONArray {
         val target = node("e7", "Search").put("editable", true).put("focused", true).put("isMultiLine", false)
@@ -959,7 +1180,15 @@ class WireContractTest {
         val chunks = JSONArray()
         var offset = 0
         do {
-            val response = delivery.read(owner, json("capture" to capture, "kind" to kind, "offset" to offset))
+            val response =
+                delivery.read(
+                    owner,
+                    json(
+                        "capture" to capture,
+                        "kind" to kind,
+                        "offset" to offset,
+                    ),
+                )
             chunks.put(response)
             val data = response.getJSONObject("data")
             assertEquals(capture, data.getString("capture"))
@@ -986,15 +1215,15 @@ class WireContractTest {
                 assertEquals(first.get(field), data.get(field))
             }
             val bytes = Base64.getDecoder().decode(data.getString("bytes"))
-            assertTrue(bytes.size in 1..Limits.CHUNK_BYTES)
+            assertTrue(bytes.size in 1..Limits.UI_CHUNK_BYTES)
             if (multiple) {
                 assertEquals(
                     if (chunk ===
                         chunks.last()
                     ) {
-                        first.getInt("size") % Limits.CHUNK_BYTES
+                        first.getInt("size") % Limits.UI_CHUNK_BYTES
                     } else {
-                        Limits.CHUNK_BYTES
+                        Limits.UI_CHUNK_BYTES
                     },
                     bytes.size,
                 )

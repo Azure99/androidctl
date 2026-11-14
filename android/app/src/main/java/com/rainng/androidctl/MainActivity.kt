@@ -2,6 +2,7 @@ package com.rainng.androidctl
 
 import android.Manifest
 import android.content.ActivityNotFoundException
+import android.content.ComponentName
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
@@ -33,6 +34,7 @@ import java.net.NetworkInterface
 class MainActivity : ComponentActivity() {
     private val statusHandler = Handler(Looper.getMainLooper())
     private var batteryExempt by mutableStateOf<Boolean?>(null)
+    private var browserSupportEnabled by mutableStateOf<Result<Boolean>?>(null)
     private var shizukuState by mutableStateOf("")
     private var pairingDisplay by mutableStateOf<PairingDisplay?>(null)
     private var localPairs: Result<List<PairingSummary>> by mutableStateOf(Result.success(emptyList()))
@@ -58,6 +60,7 @@ class MainActivity : ComponentActivity() {
 
     // Local management remains visible when the Gateway service is absent.
     internal fun refreshLocalManagementState() {
+        browserSupportEnabled = runCatching { readBrowserSupportEnabled() }
         pairingDisplay = runCatching { Pairings.get(this).display() }.getOrNull()
         localPairs = runCatching { Pairings.get(this).list() }
         shizukuState =
@@ -78,6 +81,12 @@ class MainActivity : ComponentActivity() {
 
     private fun readCandidateEndpoints(): List<String> =
         candidateEndpoints(NetworkInterface.getNetworkInterfaces().toList().flatMap { it.inetAddresses.toList() })
+
+    private fun readBrowserSupportEnabled(): Boolean {
+        val component = ComponentName(this, BrowserAccessibilityService::class.java)
+        val enabled = Settings.Secure.getString(contentResolver, Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES)
+        return enabled?.split(':')?.any { ComponentName.unflattenFromString(it) == component } == true
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -107,6 +116,7 @@ class MainActivity : ComponentActivity() {
             readings =
                 LocalManagementReadings(
                     batteryExempt = batteryExempt,
+                    browserSupportEnabled = browserSupportEnabled,
                     shizukuState = shizukuState,
                     pairingDisplay = pairingDisplay,
                     pairs = localPairs,
@@ -119,6 +129,7 @@ class MainActivity : ComponentActivity() {
             onAuthorize = ::requestAuthorization,
             onRefresh = ::refreshManagement,
             onBatterySettings = ::openBatterySettings,
+            onBrowserSettings = ::openBrowserSettings,
             onReleaseSession = { workerId, leaseId -> GatewayService.current?.releaseSession(workerId, leaseId) },
             onStopExecutor = { GatewayService.current?.stopExecutor() },
             onForceExecutor = ::forceExecutor,
@@ -168,6 +179,14 @@ class MainActivity : ComponentActivity() {
             null
         } catch (_: ActivityNotFoundException) {
             getString(R.string.battery_settings_unavailable)
+        }
+
+    private fun openBrowserSettings(): String? =
+        try {
+            startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
+            null
+        } catch (error: Exception) {
+            getString(R.string.browser_settings_failed, message(error))
         }
 
     private fun forceExecutor(
@@ -233,6 +252,7 @@ class MainActivity : ComponentActivity() {
 
 internal data class LocalManagementReadings(
     val batteryExempt: Boolean?,
+    val browserSupportEnabled: Result<Boolean>?,
     val shizukuState: String,
     val pairingDisplay: PairingDisplay?,
     val pairs: Result<List<PairingSummary>>,

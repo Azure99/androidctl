@@ -89,10 +89,20 @@ UI/Shell/File resource counts, including when the management page is in the
 background. Unavailable status is shown explicitly. Turning Gateway off removes
 the notification; the worker, lease and jobs may continue.
 
+For Chromium browser page access, open **Browser support** in AndroidCtl and tap
+**Accessibility settings**. Select **AndroidCtl browser support** and enable it,
+then return to AndroidCtl. The app shows whether the service is enabled in Android
+settings; this does not establish that a page was fully collected. If Android
+blocks a sideloaded app's service as a restricted setting,
+open AndroidCtl's App info menu and allow restricted settings before enabling it.
+Gateway does not change this system service setting.
+
 AndroidCtl's management screen and dialogs are hidden from ordinary screenshots,
 screen recordings and screen sharing, including captures by other tools.
 AndroidCtl also withholds its own management UI's accessibility content and
 rejects node actions and App-directed keys into those windows.
+Use repeated `snapshot --windows ID` or `snapshot --all-windows` to read a window
+collection within the same collection budget; unread roots remain explicit gaps.
 
 ## Ask Your Agent
 

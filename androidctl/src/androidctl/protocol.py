@@ -10,11 +10,13 @@ from pydantic.alias_generators import to_camel
 
 VERSION = version("androidctl")
 MAX_MESSAGE = 256 * 1024
-JSON_UTF8_BYTES = 96 * 1024
+REQUEST_JSON_BYTES = 96 * 1024
+REPLY_JSON_BYTES = 192 * 1024
 CHUNK_BYTES = 32 * 1024
+UI_CHUNK_BYTES = 64 * 1024
 MAX_CONNECTIONS = 16
 PAIRING_NAME_UNITS = 100
-TREE_BYTES = 4 * 1024 * 1024
+TREE_BYTES = 8 * 1024 * 1024
 IMAGE_BYTES = 8 * 1024 * 1024
 OUTPUT_BYTES = 128 * 1024
 MAX_RUN_MS = 600000
@@ -115,13 +117,20 @@ def is_local_transfer(identifier: str) -> bool:
     return identifier.startswith(LOCAL_JOB_PREFIX)
 
 
-def decode_chunk(encoded: str, offset: int, size: int, *, code: str) -> bytes:
+def decode_chunk(
+    encoded: str,
+    offset: int,
+    size: int,
+    *,
+    code: str,
+    chunk_bytes: int = CHUNK_BYTES,
+) -> bytes:
     try:
         chunk = base64.b64decode(encoded, validate=True)
     except ValueError as error:
         raise Fault(code, "Invalid base64 chunk") from error
     if (
-        len(chunk) > CHUNK_BYTES
+        len(chunk) > chunk_bytes
         or offset + len(chunk) > size
         or not chunk
         and offset < size

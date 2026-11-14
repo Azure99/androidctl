@@ -19,9 +19,9 @@ from websockets.protocol import State
 from .identity import DeviceIdentity, device_certificate, endpoint, trust_context
 from .protocol import (
     CONNECT_SECONDS,
-    JSON_UTF8_BYTES,
     MAX_MESSAGE,
     PAIRING_NAME_UNITS,
+    REQUEST_JSON_BYTES,
     VERSION,
     Fault,
     Problem,
@@ -505,7 +505,7 @@ class Peer:
             encoded = json.dumps(complete_request, ensure_ascii=False).replace(
                 "/", r"\/"
             )
-            if len(encoded.encode("utf-8")) > JSON_UTF8_BYTES:
+            if len(encoded.encode("utf-8")) > REQUEST_JSON_BYTES:
                 raise Fault(
                     "jsonLimit", "Complete request exceeds the JSON UTF-8 budget"
                 )

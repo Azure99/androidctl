@@ -1,3 +1,10 @@
+Pass the printed ref: `e` followed by ASCII digits, such as `e15`, with one optional `@` prefix.
+Refs address usable targets in the current collected sample, with fresh identity
+and readiness checks before input. A missing or unusable target rejects.
+A recently published ref can survive temporary absence when the same complete
+window/source, role/name and row identity returns. Connection or lease end clears
+that history. Treat refs as belonging to their original device/session.
+
 ## Navigation
 
 `apps [QUERY]` filters launchable names/packages by case-insensitive substring.

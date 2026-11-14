@@ -1,5 +1,7 @@
 package com.rainng.androidctl
 
+import org.json.JSONObject
+
 internal object RpcMethods {
     // Short-latency scheduling includes cancellation; this is not read-only authorization.
     val QUERY_METHODS =
@@ -37,6 +39,13 @@ internal object RpcMethods {
                 "dismiss",
                 "ime",
             )
+
+    fun publishesObservation(
+        command: String,
+        args: JSONObject,
+    ): Boolean =
+            command in UI_COMMANDS &&
                 command != "wake" &&
                 command != "apps" &&
+        }
 }

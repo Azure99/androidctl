@@ -51,6 +51,79 @@ class UiObservationTest {
         reordered.getJSONArray("nodes").getJSONObject(0).put("actions", JSONArray(listOf("focus", "click")))
         assertEquals("changed", ObservedChange.compare(before, reordered).getString("state"))
         assertNotEquals(UiSnapshot.signature(before), UiSnapshot.signature(reordered))
+    @Test fun refAssignmentSequenceAndCoverageDoNotChangeTheImageSignature() {
+        val nodes =
+            listOf(
+                node("root").put("drawingOrder", 0),
+                node("target", "Target", "root").put("drawingOrder", 0).put("clickable", true),
+                node("overlay", "Overlay", "root").put("drawingOrder", 1).put("clickable", true),
+            )
+        UiSemantics.project(nodes)
+        val collected = sampledTree(nodes = nodes)
+        val beforeAssembly = UiSnapshot.signature(collected)
+        val refs = UiRefs(10)
+        refs.replace(collected)
+        collected.put("sequence", 2)
+        UiSnapshot.coverage(nodes)
+        assertEquals("e10", nodes[0].getString("ref"))
+        assertEquals("e10", nodes[1].getString("parent"))
+        assertEquals(nodes[2].getString("ref"), nodes[1].getString("covered"))
+        assertEquals(beforeAssembly, UiSnapshot.signature(collected))
+    }
+
+    @Test fun coverageKeepsTheFirstCoveringSiblingInCollectionOrder() {
+        val target = node("target", parent = "root").put("clickable", true).put("drawingOrder", 0)
+        val hidden = node("hidden", parent = "root").put("clickable", true).put("visible", false).put("drawingOrder", 1)
+        val notClickable = node("not-clickable", parent = "root").put("drawingOrder", 1)
+        val empty =
+            node("empty", parent = "root")
+                .put("clickable", true)
+                .put("drawingOrder", 1)
+                .put("bounds", JSONArray(listOf(50, 50, 50, 50)))
+        val inverted =
+            node("inverted", parent = "root")
+                .put("clickable", true)
+                .put("drawingOrder", 1)
+                .put("bounds", JSONArray(listOf(60, 60, 40, 40)))
+        val first = node("first", parent = "root").put("clickable", true).put("drawingOrder", 1)
+        val highest = node("highest", parent = "root").put("clickable", true).put("drawingOrder", 2)
+        val nodes = listOf(node("root"), target, hidden, notClickable, empty, inverted, first, highest)
+        UiSemantics.project(nodes)
+
+        UiSnapshot.coverage(nodes)
+
+        assertEquals("first", target.getString("covered"))
+    }
+
+    @Test fun coverageChecksZeroAreaTargetsWithHalfOpenCoveringBounds() {
+        val inside =
+            node("inside", parent = "root")
+                .put("clickable", true)
+                .put("drawingOrder", 0)
+                .put("bounds", JSONArray(listOf(50, 50, 50, 50)))
+        val right =
+            node("right", parent = "root")
+                .put("clickable", true)
+                .put("drawingOrder", 0)
+                .put("bounds", JSONArray(listOf(100, 50, 100, 50)))
+        val bottom =
+            node("bottom", parent = "root")
+                .put("clickable", true)
+                .put("drawingOrder", 0)
+                .put("bounds", JSONArray(listOf(50, 100, 50, 100)))
+        val overlay =
+            node("overlay", parent = "root")
+                .put("clickable", true)
+                .put("drawingOrder", 1)
+                .put("bounds", JSONArray(listOf(50, 50, 100, 100)))
+        val nodes = listOf(node("root"), inside, right, bottom, overlay)
+        UiSemantics.project(nodes)
+
+        UiSnapshot.coverage(nodes)
+
+        assertEquals("overlay", inside.getString("covered"))
+        assertFalse(right.has("covered"))
+        assertFalse(bottom.has("covered"))
     }
 
     @Test fun platformFeedbackParticipatesInCompleteObservationChanges() {
@@ -71,6 +144,24 @@ class UiObservationTest {
             assertNotEquals(UiSnapshot.signature(before), UiSnapshot.signature(after))
             assertEquals(UiSnapshot.signature(after), UiSnapshot.signature(copy(after)))
         }
+    }
+
+    @Test fun parentAddressesIncludeTheirWindowWhileRefRenumberingDoesNotChangeFacts() {
+        val nodes =
+            listOf(
+                node("p1").put("sourceId", "same").put("windowId", 1),
+                node("p2").put("sourceId", "same").put("windowId", 2),
+                node("child", parent = "p1"),
+            )
+        UiSemantics.project(nodes)
+        val before = sampledTree(nodes = nodes)
+        val renumbered = copy(before)
+        renumbered.getJSONArray("nodes").getJSONObject(0).put("ref", "new-parent")
+        renumbered.getJSONArray("nodes").getJSONObject(2).put("parent", "new-parent")
+        assertEquals(UiSnapshot.signature(before), UiSnapshot.signature(renumbered))
+        val reparented = copy(before)
+        reparented.getJSONArray("nodes").getJSONObject(2).put("parent", "p2")
+        assertNotEquals(UiSnapshot.signature(before), UiSnapshot.signature(reparented))
     }
 
     @Test fun endpointChangeRequiresCompleteObservationsInTheSameConnectionAndScope() {

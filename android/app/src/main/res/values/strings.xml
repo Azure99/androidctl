@@ -25,6 +25,16 @@
     <string name="battery_unchecked">Battery optimization: not checked</string>
     <string name="battery_settings">Battery optimization settings</string>
     <string name="battery_settings_unavailable">Open Android Settings and find Battery optimization for AndroidCtl.</string>
+    <string name="browser_support">Browser support</string>
+    <string name="browser_support_service">AndroidCtl browser support</string>
+    <string name="browser_support_description">Expose supported browser content.</string>
+    <string name="browser_support_enabled">Enabled in Android settings</string>
+    <string name="browser_support_disabled">Disabled in Android settings</string>
+    <string name="browser_support_unchecked">Enablement unknown</string>
+    <string name="browser_status_failed">Cannot read enablement: %1$s</string>
+    <string name="browser_settings">Accessibility settings</string>
+    <string name="browser_settings_instruction">In Accessibility settings, select AndroidCtl browser support.</string>
+    <string name="browser_settings_failed">Cannot open Accessibility settings: %1$s</string>
     <string name="current_session">Current session</string>
     <string name="session_idle">Idle %1$ds</string>
     <string name="session_resources">UI: %1$d / Shell: %2$d / File: %3$d</string>

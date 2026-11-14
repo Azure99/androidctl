@@ -1,7 +1,8 @@
 # Shared Wire Samples
 
-`wire-contract.json` contains published raw node facts, their reviewed projection,
+`wire-contract.json` contains full node inputs, their reviewed sparse projection,
 and complete responses from the Kotlin producers described below.
+
 `reason-codes.json` registers each reason code with a next-action category.
 Categories are `done`, `adjust`, `observe`, `alternative`,
 `retry`, `prepare`, `user`, `verify`, `report` and `internal`; `internal` also covers
@@ -22,6 +23,17 @@ it with its offline selector choices. Kotlin also checks actual node classificat
 device selectors and host find; candidate order is not significant.
 `refAvailable` and `refReason` are published input facts here; their production
 and stability across snapshots are checked separately.
+
+`nodeEncoding` records the node defaults, the device's complete action-name map,
+and encoded cases for unknown fields, empty text, duplicate/custom actions and
+null/empty labels. Both production tables must match this contract. The device's
+single `NodeEncoding.node` function serves raw collection accounting, final fit,
+content signatures and tree publication; internal facts and Fresh checks remain
+complete. Python reads sparse facts directly in its view layer. Raw output and
+diff baselines retain the received sparse objects.
+`nodeTargets` carries small device-produced sparse nodes and their actual public
+target classification. Python checks the same facts in default, interactive and
+all-node reading, including ordinary context-click and unlabeled custom actions.
 
 The Kotlin JVM test compares the current projector and producer with the reviewed
 fixture, preserving JSON types, numeric values and array order while ignoring

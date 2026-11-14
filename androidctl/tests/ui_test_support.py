@@ -150,7 +150,7 @@ def node(ref, role="button", name="Pay & finish", **fields):
         "clickable": True,
         "visible": True,
         "enabled": True,
-        "actions": ["click"],
+        "actions": [16] if fields.get("clickable", True) else [],
         "unavailable": [],
         **fields,
     }
@@ -161,7 +161,67 @@ def tree():
         "sequence": 7,
         "keyboard": "hidden",
         "finishedMs": 100,
-        "scope": {"window": 12, "package": "example.shop"},
-        "windows": [{"id": 12, "title": "Cart", "active": True}],
+        "connection": 3,
+        "target": {"displayId": 0},
+        "scope": [{"window": 12, "package": "example.shop", "state": "full"}],
+        "windows": [
+            {
+                "id": 12,
+                "title": "Cart",
+                "active": True,
+                "content": {"state": "full", "packageName": "example.shop"},
+            }
+        ],
         "nodes": [node("e15")],
+        "selectionScope": {},
+        "partial": False,
+        "missing": [],
+    }
+
+
+def artifact_body(kind, facts):
+    source = {
+        key: facts[key]
+        for key in ("target", "connection", "sequence", "startedMs", "finishedMs")
+        if key in facts
+    }
+    fields = (
+        ("windows", "keyboard", "recentEvents")
+        if kind == "windows"
+        else (
+            "selectionScope",
+            "scope",
+            "display",
+            "nodes",
+            "missing",
+            "partial",
+            "collectionCutoff",
+        )
+    )
+    body = {"source": source, **{key: facts[key] for key in fields if key in facts}}
+    if kind == "windows":
+        body.setdefault("keyboard", "hidden")
+        body["windows"] = [
+            {"content": {"state": "notRead"}, **window}
+            for window in facts.get("windows", [])
+        ]
+    else:
+        body = {"partial": False, "missing": [], **body}
+    return body
+
+
+def observation(facts, *, image=None):
+    if facts is None:
+        return None
+    return {
+        "windows": artifact_body("windows", facts),
+        "tree": artifact_body("tree", facts),
+        "artifacts": artifact_states(image=image is not None),
+    }
+
+
+def artifact_states(*, image=False):
+    return {
+        "windows": {"state": "available"},
+        "tree": {"state": "available"},
     }

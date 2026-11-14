@@ -11,6 +11,7 @@ import typer
 from androidctl import app as cli
 from androidctl import (
     job_commands,
+    node_facts,
     protocol,
     ui_client,
     ui_view,
@@ -22,6 +23,7 @@ from androidctl.protocol import CHUNK_BYTES, Problem, Result
 from androidctl.ui_client import UiClient
 from androidctl.ui_commands import LOCATE_ACTIONS, ROLES
 from ui_test_support import (
+    artifact_body,
     load_wire_contract,
 )
 
@@ -334,6 +336,15 @@ FILE_FAILURE_EXPECTED = {
         (
             CAPTURES,
             {
+                "window-directory",
+                "projected-tree",
+                "large-tree",
+                "minimal-tree",
+                "recent-event-directory",
+                "complete-forest-tree",
+                "complete-forest-directory",
+                "mixed-forest-tree",
+                "mixed-forest-directory",
             },
         ),
         (
@@ -406,13 +417,17 @@ def constant(source, name):
 def test_wire_limits_agree_across_boundaries():
     limits = {
         "MESSAGE_BYTES": protocol.MAX_MESSAGE,
-        "JSON_UTF8_BYTES": protocol.JSON_UTF8_BYTES,
+        "REQUEST_JSON_BYTES": protocol.REQUEST_JSON_BYTES,
+        "REPLY_JSON_BYTES": protocol.REPLY_JSON_BYTES,
         "CHUNK_BYTES": protocol.CHUNK_BYTES,
+        "UI_CHUNK_BYTES": protocol.UI_CHUNK_BYTES,
         "TREE_BYTES": protocol.TREE_BYTES,
         "IMAGE_BYTES": protocol.IMAGE_BYTES,
         "OUTPUT_BYTES": protocol.OUTPUT_BYTES,
         "MAX_RUN_MS": protocol.MAX_RUN_MS,
         "PAIRING_NAME_UNITS": protocol.PAIRING_NAME_UNITS,
+        "MAX_POINTERS": pointer_plan.MAX_POINTERS,
+        "MAX_GESTURE_MS": pointer_plan.MAX_GESTURE_MS,
     }
     assert WIRE_CONTRACT["limits"].keys() == limits.keys() | {"HELPER_PAYLOAD_BYTES"}
     for device, host in limits.items():
@@ -437,6 +452,16 @@ def test_device_shell_cleanup_overrides_the_public_exit_without_losing_execution
 def test_offline_selector_choices_match_device_classification_and_actions():
     assert sorted(ROLES) == WIRE_CONTRACT["vocabulary"]["roles"]
     assert sorted(LOCATE_ACTIONS) == WIRE_CONTRACT["vocabulary"]["actions"]
+def test_sparse_defaults_and_action_names_match_the_device_contract():
+    encoding = WIRE_CONTRACT["nodeEncoding"]
+    assert_json(encoding["defaults"], node_facts.DEFAULTS)
+    assert encoding["actionNames"] == {
+        str(identifier): name for identifier, name in node_facts.ACTION_NAMES.items()
+    }
+    assert node_facts.fact(facts, "checked") == "false"
+    assert node_facts.fact(facts, "heading") is None
+
+
 
 
 def test_query_pools_share_the_expected_control_methods():
@@ -474,12 +499,59 @@ def test_host_consumes_device_produced_chunks_without_reencoding(capture, monkey
         assert_json(chunks[0]["data"]["image"], metadata)
         return
     tree = json.loads(body)
+    if expected.get("tree", expected.get("body")) in {
+        "complete-forest",
+        "mixed-forest",
+    }:
+        mixed = expected.get("tree", expected.get("body")) == "mixed-forest"
+        if capture["kind"] == "windows":
+            assert [item["id"] for item in tree["windows"]] == (
+                [1, 2, 3] if mixed else [1, 2]
+            )
+            assert tree["keyboard"] == "shown"
+            assert tree["recentEvents"]["range"]["endInclusive"] == 4
+            if mixed:
+                assert tree["windows"][-1]["content"]["state"] == "protected"
+            return
+        assert tree["selectionScope"] == (
+            {"windows": [1, 2, 3, 99]} if mixed else {"allWindows": True}
+        )
+        assert tree["partial"] is mixed
+        roots = [item for item in tree["nodes"] if item["parent"] is None]
+        assert [item["windowId"] for item in roots] == [1, 2]
+        assert [item["sourceId"] for item in roots] == ["same", "same"]
+        assert tree["nodes"][1]["parent"] == roots[0]["ref"]
+        assert all(item["refAvailable"] for item in tree["nodes"])
+        if mixed:
+            absent = tree["scope"][-1]
+            assert absent["window"] == 99
+            assert absent["state"] == "failed"
+            assert absent["problem"]["code"] == "windowUnavailable"
+        assert "recentEvents" not in tree
+        return
+    if capture["kind"] == "windows":
+        if expected["body"] == "windows-with-recent":
+            recent = tree.pop("recentEvents")
+            assert recent["range"]["endInclusive"] == 4
+            assert recent["range"]["listenedBeforeStart"] is False
+            assert recent["retained"]["evictedThrough"] == 1
+            assert recent["incomplete"] is True
+            assert [event["seq"] for event in recent["events"]] == [3, 4]
+            assert recent["events"][0]["contentState"] == "protected"
+            assert recent["events"][0]["receivedMs"] == 30
+            assert recent["events"][0]["eventTime"] == 27
+            assert recent["events"][0]["windowChanges"] != 0
+            assert recent["events"][1]["contentChangeTypes"] != 0
+            assert recent["events"][1]["type"] == 32
+            assert "text" not in recent["events"][0]
+        assert_json(artifact_body("windows", WIRE_CONTRACT["projected"]), tree)
+        return
     if expected["tree"] == "minimal":
-        assert tree == {"sequence": 9}
+        assert tree["source"]["sequence"] == 9
+        assert tree["nodes"] == []
+        assert tree["scope"] == [{"window": 1, "package": "fixture", "state": "full"}]
         return
     if expected["tree"] == "projected-with-noise":
-        assert len(tree["nodes"][0].pop("stateDescription")) > protocol.CHUNK_BYTES
-    assert_json(WIRE_CONTRACT["projected"], tree)
     screen = ui_view.screen(tree, ui_view.project(tree))
     assert screen.attrib["unreadable"] == "true"
     button = screen.find(".//button[@name='Pay & finish']")
@@ -498,6 +570,12 @@ def test_host_consumes_device_produced_chunks_without_reencoding(capture, monkey
     prefix = screen.find(".//text[@name='Readable prefix']")
     assert prefix is not None
     assert prefix.attrib["unreadable"] == "true"
+        for node in tree["nodes"][:2]:
+            assert protocol.CHUNK_BYTES < len(node.pop("stateDescription")) <= 65536
+    assert_json(artifact_body("tree", WIRE_CONTRACT["projected"]), tree)
+    assert "dataSensitive" not in tree["nodes"][0]
+    assert "dataSensitive" not in button
+    assert "roleDescription" not in tree["nodes"][1]
 
 
 @pytest.mark.parametrize("name", COMPOUND_EXPECTED)

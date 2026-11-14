@@ -65,6 +65,11 @@ A lost registration reply stays UNKNOWN; another explicit pair checks the saved
 candidate credential before registration. Preserve that record rather than
 assuming failure. A failed replacement preserves the old active pairing.
 
+For Chromium page access, use AndroidCtl's Browser support → Accessibility
+settings, enable AndroidCtl browser support, then return. For sideload restrictions,
+allow restricted settings in App info first. Enabled does not prove complete
+page collection. Other Apps work without this service; Gateway does not control it.
+
 ### Device Setup And ADB Route
 
 For an explicit route, choose an identified device and unused host port:

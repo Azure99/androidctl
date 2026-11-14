@@ -11,21 +11,22 @@ internal const val UNCERTAIN_EXIT = 3
 internal object Limits {
     const val MESSAGE_BYTES = 256 * 1024
     const val UPGRADE_BYTES = 16 * 1024
-    const val JSON_UTF8_BYTES = 96 * 1024
+    const val REQUEST_JSON_BYTES = 96 * 1024
+    const val REPLY_JSON_BYTES = 192 * 1024
     const val CHUNK_BYTES = 32 * 1024
+    const val UI_CHUNK_BYTES = 64 * 1024
     const val CONNECTIONS = 16
     const val QUEUE = 8
     const val NETWORK_HANDSHAKE_MS = 5000L
     const val IDLE_MS = 60000L
-    const val TREE_BYTES = 4 * 1024 * 1024
+    const val TREE_BYTES = 8 * 1024 * 1024
     const val IMAGE_BYTES = 8 * 1024 * 1024
     const val TEXT_BYTES = 65536
     const val OUTPUT_BYTES = 128 * 1024
     const val OUTPUTS = 8
     const val OUTPUT_MS = 120000L
     const val MAX_RUN_MS = 600000L
-    const val NODES = 1024
-    const val WINDOWS = 20
+    const val NODES = 8192
     const val PORT = 18843
 }
 
@@ -67,9 +68,10 @@ internal fun sha256(bytes: ByteArray): String = MessageDigest.getInstance("SHA-2
 internal fun encodeChunk(
     bytes: ByteArray,
     offset: Int,
+    chunkBytes: Int = Limits.CHUNK_BYTES,
 ): String {
     if (offset !in 0..bytes.size) throw Rejected("offset", "Offset outside retained bytes")
-    return Base64.getEncoder().encodeToString(bytes.copyOfRange(offset, minOf(bytes.size, offset + Limits.CHUNK_BYTES)))
+    return Base64.getEncoder().encodeToString(bytes.copyOfRange(offset, minOf(bytes.size, offset + chunkBytes)))
 }
 
 internal fun rootCause(error: Throwable): Throwable = if (error is InvocationTargetException) error.targetException else error

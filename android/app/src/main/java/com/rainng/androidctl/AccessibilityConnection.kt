@@ -21,26 +21,34 @@ import java.util.concurrent.TimeUnit
 internal class AccessibilityConnection(
     automation: UiAutomation,
     private val context: Context,
+    generation: Int,
     private val displayId: Int,
 ) {
+    private val connectionId = HiddenApi.automationConnectionId.invoke(automation) as Int
     private val connection =
-        HiddenApi.clientConnection.invoke(null, HiddenApi.automationConnectionId.invoke(automation))
+        HiddenApi.clientConnection.invoke(null, connectionId)
             ?: throw Rejected("backendConnection", "The UI service connection is unavailable")
     val signals = UiSignals(generation, context.packageName)
 
     init {
         // App events and late prefetch callbacks must not supply a previous observation.
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            val cache =
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.VANILLA_ICE_CREAM) {
-                    HiddenApi.automationCache.invoke(automation)
-                } else {
-                    HiddenApi.clientCache.invoke(null, HiddenApi.automationConnectionId.invoke(automation))
-                } ?: throw Rejected("backendCache", "The UI node cache cannot be configured")
-            HiddenApi.method(cache.javaClass, "setEnabled", Boolean::class.javaPrimitiveType!!).invoke(cache, false)
+        val cache =
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.VANILLA_ICE_CREAM) {
+                HiddenApi.automationCache.invoke(automation)
+            } else {
+                HiddenApi.clientCache.invoke(null, connectionId)
+            } ?: throw Rejected("backendCache", "The UI node cache cannot be configured")
+        HiddenApi.method(cache.javaClass, "setEnabled", Boolean::class.javaPrimitiveType!!).invoke(cache, false)
         }
     }
 
+
+    fun collection(
+        budget: UiBudget,
+        until: Long,
+    ): CollectionNodes = CollectionNodes(connection, connectionId, until, budget)
+
+    @Suppress("DEPRECATION")
     fun windows(): List<AccessibilityWindowInfo> {
         val all =
             HiddenApi.windows.invoke(connection) as? SparseArray<*>

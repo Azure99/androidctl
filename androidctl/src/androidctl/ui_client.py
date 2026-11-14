@@ -27,6 +27,7 @@ from .local_call import LocalCall, close_preserving_result
 from .protocol import (
     IMAGE_BYTES,
     TREE_BYTES,
+    UI_CHUNK_BYTES,
     Fault,
     Result,
     decode_chunk,
@@ -87,8 +88,6 @@ class CaptureMetadata(NamedTuple):
     encoding: str
     decoded_size: int
     decoded_sha256: str
-
-
     compound = command == "fill"
     steps = (
         [
@@ -282,10 +281,57 @@ class UiClient:
             return result, None, None
         return result, observation, image_bytes
 
+    async def attachments(
+        self, result: Result, command: str, args: dict[str, Any]
+    ) -> tuple[dict[str, Any] | None, bytes | None]:
+        observation, image_bytes = None, None
+        capture = result.data.get("capture")
+        if capture is not None:
+            started = time.monotonic()
+            states = result.data.get("artifacts", {})
+            observation = {
+                "windows": None,
+                "tree": None,
+                "image": None,
+                "artifacts": states,
+            }
+                else (
+                    *(("tree", "windows") if wants_body else ()),
+                )
+            )
+            errors = {
+                "tree": "snapshotError",
+                "windows": "windowsError",
+            }
+            for kind in order:
+                if states.get(kind, {}).get("state") in {
+                    "not requested",
+                    "notApplicable",
+                }:
+                    continue
+                try:
+                    if time.monotonic() >= self.deadline:
+                        raise Fault(
+                            "timeout",
+                            "Request budget exhausted before artifact delivery",
+                        )
+                    body, meta = await self.blob(capture, kind)
+                    else:
+                        value = json.loads(body)
+                        if not isinstance(value, dict):
+                            raise Fault(
+                                "captureMismatch",
+                                "Observation artifact must be a JSON object",
+                            )
+                        observation[kind] = value
+                except (Fault, OSError, ValueError, KeyError, TypeError) as error:
+                    result.data[errors[kind]] = str(error)
+                    states.setdefault(kind, {}).update(deliveryError=str(error))
+            result.data["deliveryMs"] = int((time.monotonic() - started) * 1000)
     async def blob(self, capture: str, kind: str) -> tuple[bytes, dict[str, Any]]:
         data = bytearray()
         metadata: CaptureMetadata | None = None
-        bound = TREE_BYTES if kind == "tree" else IMAGE_BYTES
+        bound = IMAGE_BYTES if kind == "image" else TREE_BYTES
         while True:
             response = await self.call(
                 "ui.read", {"capture": capture, "kind": kind, "offset": len(data)}
@@ -299,7 +345,11 @@ class UiClient:
                 )
                 continue
             if chunk["state"] != "available":
-                raise Fault("captureUnavailable", chunk["state"])
+                issue = chunk.get("problem", {})
+                raise Fault(
+                    issue.get("code", chunk.get("code", "captureUnavailable")),
+                    issue.get("message", chunk["state"]),
+                )
             if chunk.get("capture") != capture or chunk.get("offset") != len(data):
                 raise Fault(
                     "captureMismatch",
@@ -325,7 +375,7 @@ class UiClient:
                 or not 0 <= current.size <= bound
                 or not 0 <= current.decoded_size <= bound
                 or current.encoding
-                not in ({"raw", "zlib"} if kind == "tree" else {"raw"})
+                not in ({"raw"} if kind == "image" else {"raw", "zlib"})
             ):
                 raise Fault(
                     "captureMismatch",
@@ -333,7 +383,11 @@ class UiClient:
                 )
             data.extend(
                 decode_chunk(
-                    chunk["bytes"], len(data), current.size, code="captureMismatch"
+                    chunk["bytes"],
+                    len(data),
+                    current.size,
+                    code="captureMismatch",
+                    chunk_bytes=UI_CHUNK_BYTES,
                 )
             )
             if len(data) == current.size:
@@ -446,24 +500,13 @@ def execute(
                 )
             if requested is not None:
                 result.data["requested"] = requested
-            capture = result.data.get("capture")
-            if capture is not None:
-                started = time.monotonic()
                 try:
-                    body, _ = await client.blob(capture, "tree")
-                    value = json.loads(body)
-                    if not isinstance(value, dict):
-                        raise Fault("captureMismatch", "Snapshot must be a JSON object")
-                    tree = value
-                except (Fault, OSError, ValueError, KeyError, TypeError) as error:
-                    result.data["snapshotError"] = str(error)
                 if wants_image and not result.data.get("imageError"):
                     try:
                         png, meta = await client.blob(capture, "image")
                         result.data["image"] = meta
                     except (Fault, OSError, ValueError, KeyError, TypeError) as error:
                         result.data["imageError"] = str(error)
-                result.data["deliveryMs"] = int((time.monotonic() - started) * 1000)
             elif wants_image:
                 result.data.setdefault(
                     "imageError",

@@ -6,6 +6,7 @@ import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertSame
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class PostActionFactsTest {
@@ -45,6 +46,15 @@ class PostActionFactsTest {
         val change = SettledSamples(before).report(current, 1000).getJSONObject("observedChange")
         assertEquals("No before observation for change comparison", change.getString("reason"))
         backend.snapshots.close(null)
+    }
+
+    @Test fun usableTreesRequireRetainedSelectedRootFacts() {
+        val valid = tree(node("e1", "Ready"))
+        assertTrue(usableTree(valid))
+        assertTrue(usableTree(copy(valid).put("partial", true).put("scope", JSONArray(listOf(json("window" to 1, "state" to "partial"))))))
+        assertFalse(usableTree(copy(valid).put("nodes", JSONArray())))
+        assertFalse(usableTree(copy(valid).put("scope", JSONArray(listOf(json("window" to 1, "state" to "failed"))))))
+        assertFalse(usableTree(copy(valid).apply { getJSONArray("nodes").getJSONObject(0).put("parent", "absent") }))
     }
 
 }

@@ -59,6 +59,13 @@ Identifier = Annotated[
 ]
 Package = Annotated[str | None, typer.Option("--in", help="Task package.")]
 Window = Annotated[int | None, typer.Option("--window", help="Task window ID.")]
+Windows = Annotated[
+    list[int] | None,
+    typer.Option("--windows", help="Select a window ID; repeat for a collection."),
+]
+AllWindows = Annotated[
+    bool, typer.Option("--all-windows", help="Read all current target-display windows.")
+]
 Timeout = Annotated[
     int,
     typer.Option(
@@ -112,16 +119,34 @@ Out = Annotated[
 Ref = Annotated[str | None, typer.Argument(help="Ref in the current snapshot.")]
 
 
-def scope(package: str | None, window: int | None) -> dict[str, Any]:
-    if package is not None and window is not None:
-        raise Fault("arguments", "Use --in or --window, not both")
-    return (
-        {"package": package}
-        if package is not None
-        else {"window": window}
-        if window is not None
-        else {}
-    )
+def scope(
+    package: str | None,
+    window: int | None,
+    windows: list[int] | None = None,
+    all_windows: bool = False,
+) -> dict[str, Any]:
+    if (
+        sum((package is not None, window is not None, windows is not None, all_windows))
+        > 1
+    ):
+        raise Fault(
+            "arguments",
+            "Use only one of --in, --window, --windows or --all-windows; "
+            "for example, --window 1",
+        )
+    if windows is not None:
+        if not windows or any(not -(2**31) <= value < 2**31 for value in windows):
+            raise Fault(
+                "arguments",
+                "--windows requires platform integer IDs; "
+                "for example, --windows 1 --windows 2",
+            )
+        return {"windows": sorted(set(windows))}
+    if all_windows:
+        return {"allWindows": True}
+    if package is not None:
+        return {"package": package}
+    return {"window": window} if window is not None else {}
 
 
 def selector(
@@ -206,6 +231,8 @@ def register(app: typer.Typer) -> None:
         boxes: Annotated[
             bool, typer.Option("--boxes", help="Include node bounds in XML.")
         ] = False,
+        windows: Windows = None,
+        all_windows: AllWindows = False,
         raw: Annotated[
             bool,
             typer.Option(

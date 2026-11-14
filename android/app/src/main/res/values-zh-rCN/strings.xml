@@ -25,6 +25,16 @@
     <string name="battery_unchecked">电池优化：未检查</string>
     <string name="battery_settings">电池优化设置</string>
     <string name="battery_settings_unavailable">请打开 Android 设置，查找 AndroidCtl 的电池优化设置。</string>
+    <string name="browser_support">浏览器支持</string>
+    <string name="browser_support_service">AndroidCtl 浏览器支持</string>
+    <string name="browser_support_description">公开受支持浏览器的内容。</string>
+    <string name="browser_support_enabled">系统设置中已启用</string>
+    <string name="browser_support_disabled">系统设置中未启用</string>
+    <string name="browser_support_unchecked">启用状态未知</string>
+    <string name="browser_status_failed">无法读取启用状态：%1$s</string>
+    <string name="browser_settings">无障碍设置</string>
+    <string name="browser_settings_instruction">请在无障碍设置中选择“AndroidCtl 浏览器支持”。</string>
+    <string name="browser_settings_failed">无法打开无障碍设置：%1$s</string>
     <string name="current_session">当前会话</string>
     <string name="session_idle">空闲 %1$d 秒</string>
     <string name="session_resources">UI: %1$d / Shell: %2$d / 文件: %3$d</string>

@@ -16,6 +16,7 @@ from androidctl import app as cli
 from androidctl import local_call, ui_commands
 from androidctl.protocol import CHUNK_BYTES, Result, completed
 from androidctl.output import Output
+from androidctl.protocol import UI_CHUNK_BYTES, Result, completed
 from connection_test_support import connections
 from ui_test_support import load_wire_contract, node, raw_read_data, tree, xml_metadata
 

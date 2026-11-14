@@ -7,7 +7,7 @@ internal class UiDelivery(
     private val sessions: Sessions,
     private val workerId: String,
 ) {
-    internal class Blob(
+    private class Blob(
         raw: ByteArray,
         val bytes: ByteArray = raw,
     ) {
@@ -17,42 +17,74 @@ internal class UiDelivery(
         val decodedHash = if (bytes === raw) hash else sha256(raw)
     }
 
-    internal data class PreparedTree(
-        val sequence: Long,
-        val blob: Blob?,
-    ) {
-        val size: Int get() = blob?.bytes?.size ?: 0
-    }
+    private sealed interface Artifact {
+        data object NotRequested : Artifact
 
-    private sealed interface ImageState {
-        data object NotRequested : ImageState
+        data object Pending : Artifact
 
-        data object Pending : ImageState
+        data class NotApplicable(
+            val window: Int,
+        ) : Artifact
 
         data class Unavailable(
-            val reason: String,
-        ) : ImageState
+            val issue: JSONObject,
+        ) : Artifact
 
         data class Available(
             val blob: Blob,
-            val meta: JSONObject,
-        ) : ImageState
+            val meta: JSONObject? = null,
+        ) : Artifact
     }
 
     private data class Capture(
         val id: String,
         val lease: Lease,
+        val sequence: Long?,
+        val connection: Int?,
+        var windows: Artifact,
+        val tree: Artifact,
+        var image: Artifact,
+        var events: EventPublication?,
+    ) {
+        fun sizes(includeImage: Boolean = true): List<Int> =
+            listOf(windows, tree, image.takeIf { includeImage }).filterIsInstance<Artifact.Available>().map { it.blob.bytes.size }
+    }
+
+    private class EventPublication(
+        val candidate: String?,
+        val freeze: Boolean,
+    ) {
+        var body: JSONObject? = null
+    }
+
+    private data class PublishedEvents(
+        val lease: Lease,
+        val connection: Int,
         val sequence: Long,
-        val tree: Blob,
-        var image: ImageState,
+        val encoded: String?,
+    )
+
+    private data class PublishedTree(
+        val lease: Lease,
+        val capture: String,
+        val sequence: Long,
     )
 
     private var next = 0L
     private var current: Capture? = null
+    private var publishedEvents: PublishedEvents? = null
+    private var publishedTree: PublishedTree? = null
 
     @Synchronized fun clear() {
         current = null
+        publishedEvents = null
+        publishedTree = null
     }
+
+    @Synchronized fun sizes(
+        lease: Lease,
+        sequence: Long?,
+    ): List<Int>? = current?.takeIf { it.lease === lease && it.sequence == sequence }?.sizes(includeImage = false)
 
     fun publishedBaseline(
         lease: Lease,
@@ -81,32 +113,186 @@ internal class UiDelivery(
 
     fun cached(
         lease: Lease,
-        prepared: PreparedTree,
-    ): String =
-        sessions.withCurrentLease(lease) {
-            synchronized(this) {
-                current?.takeIf { it.lease === lease && it.sequence == prepared.sequence }?.id
-                    ?: createCapture(lease, prepared, false)
+        observation: JSONObject,
+        budget: UiBudget,
+        treePublished: (() -> Unit)? = null,
+    ): String {
+        val sequence = observation.getLong("sequence")
+        val existing: String? =
+            sessions.withCurrentLease(lease) {
+                synchronized(this) {
+                    val capture = current
+                    if (capture != null && capture.lease === lease && capture.sequence == sequence) {
+                        budget.reserveDelivery(capture.sizes())
+                        budget.checkDelivery(capture.sizes())
+                        capture.id
+                    } else {
+                        null
+                    }
+                }
             }
-        }
+        if (existing != null) return existing
+        val frozen =
+            synchronized(this) {
+                publishedEvents
+                    ?.takeIf {
+                        it.lease === lease && it.connection == observation.getInt("connection") && it.sequence == sequence
+                    }?.encoded
+            }
+        return publish(lease, observation, Artifact.NotRequested, budget, EventPublication(frozen, false), treePublished = treePublished)
+    }
 
     fun createCapture(
         lease: Lease,
-        prepared: PreparedTree,
+        observation: JSONObject,
         screenshot: Boolean,
+        budget: UiBudget,
+        events: String? = null,
+        treePublished: (() -> Unit)? = null,
     ): String =
+        publish(
+            lease,
+            observation,
+            if (screenshot) Artifact.Pending else Artifact.NotRequested,
+            budget,
+            EventPublication(events, true),
+            treePublished = treePublished,
+        )
+
+    @Suppress("CyclomaticComplexMethod") // Admit each artifact and its image installation under the same lease.
+    private fun publish(
+        lease: Lease,
+        observation: JSONObject,
+        requestedImage: Artifact,
+        budget: UiBudget,
+        events: EventPublication?,
+        treePublished: (() -> Unit)? = null,
+    ): String {
+        sessions.requireCurrent(lease)
+        val sizes = mutableListOf<Int>()
+
+        fun admit(artifact: Artifact): Artifact {
+            if (artifact !is Artifact.Available) return artifact
+            return try {
+                budget.checkDelivery(sizes + artifact.blob.bytes.size)
+                sizes.add(artifact.blob.bytes.size)
+                budget.reserveDelivery(sizes)
+                artifact
+            } catch (error: Exception) {
+                Artifact.Unavailable(problem(error))
+            }
+        }
+
+        fun encoded(body: () -> JSONObject): Artifact =
+            try {
+                if (sizes.isNotEmpty()) budget.check()
+                admit(Artifact.Available(prepareJson(body())))
+            } catch (error: Exception) {
+                Artifact.Unavailable(problem(error))
+            }
+
+        val absentWindow = UiScope.absentWindow(observation)
+        val tree =
+            when {
+                !observation.optBoolean("treeRequested", true) -> Artifact.NotRequested
+                observation.has("nodes") -> encoded { NodeEncoding.tree(treePayload(observation)) }
+                absentWindow != null -> Artifact.NotApplicable(absentWindow)
+                else -> Artifact.Unavailable(observation.getJSONObject("treeProblem"))
+            }
+        val windowsBody = observation.takeIf { it.has("windows") }?.let { windowsPayload(it) }
+        events?.body = windowsBody
+        val windows =
+            if (!observation.optBoolean("windowsRequested", true)) {
+                Artifact.NotRequested
+            } else if (windowsBody != null) {
+                encoded { windowsBody }
+            } else {
+                Artifact.Unavailable(observation.getJSONObject("windowsProblem"))
+            }
+        budget.reserveDelivery(sizes)
+        val capture =
+            sessions.withCurrentLease(lease) {
+                synchronized(this) {
+                    budget.checkDelivery(sizes)
+                    val capture =
+                        Capture(
+                            "$workerId:${++next}",
+                            lease,
+                            observation.takeIf { it.has("sequence") }?.getLong("sequence"),
+                            observation.takeIf { it.has("connection") }?.getInt("connection"),
+                            windows,
+                            tree,
+                            image,
+                            events,
+                        )
+                    current = capture
+                    if (capture.tree is Artifact.Available && capture.sequence != null) {
+                        publishedTree = PublishedTree(lease, capture.id, capture.sequence)
+                        treePublished?.invoke()
+                    }
+                    capture
+                }
+            }
+        if (capture.image != Artifact.Pending) completeEvents(capture, budget)
+        return capture.id
+    }
+
+    private fun completeEvents(
+        capture: Capture,
+        budget: UiBudget,
+    ) {
+        val publication = capture.events ?: return
+        val original = capture.windows
+        var windows = original
+        var delivered: String? = null
+        val body = publication.body
+        if (original is Artifact.Available && body != null && publication.candidate != null) {
+            try {
+                // This is optional new encoding after the actual primary blobs, including any image.
+                budget.check()
+                val propertyBytes = ("," + JSONObject.quote("recentEvents") + ":").toByteArray().size
+                val room = Limits.TREE_BYTES - original.blob.decodedSize - propertyBytes
+                val selected =
+                    if (publication.freeze) {
+                        fitRecentEvents(publication.candidate, room, "artifactByteLimit")
+                    } else {
+                        publication.candidate.takeIf { it.toByteArray().size <= room }
+                    }
+                if (selected != null) {
+                    body.put("recentEvents", JSONObject(selected))
+                    val replacement = prepareJson(body)
+                    val sizes =
+                        listOf(capture.tree, capture.image).filterIsInstance<Artifact.Available>().map { it.blob.bytes.size } +
+                            replacement.bytes.size
+                    budget.checkDelivery(sizes)
+                    budget.reserveDelivery(sizes)
+                    windows = Artifact.Available(replacement)
+                    delivered = selected
+                }
+            } catch (_: Exception) {
+                // The previously admitted directory, tree and actual image remain available.
+            }
+        }
+        sessions.withCurrentLease(capture.lease) {
+            synchronized(this) {
+                if (current !== capture || capture.events !== publication) return@synchronized
+                capture.windows = windows
+                capture.events = null
+                if (publication.freeze && capture.sequence != null && capture.connection != null) {
+                    publishedEvents = PublishedEvents(capture.lease, capture.connection, capture.sequence, delivered)
+                }
+            }
+        }
+    }
+
+    fun describe(
+        lease: Lease,
+        id: String,
+    ): JSONObject =
         sessions.withCurrentLease(lease) {
             synchronized(this) {
-                val capture =
-                    Capture(
-                        "$workerId:${++next}",
-                        lease,
-                        prepared.sequence,
-                        prepared.blob ?: throw Rejected("treeByteLimit", "Snapshot exceeds its transfer budget"),
-                        image = if (screenshot) ImageState.Pending else ImageState.NotRequested,
-                    )
-                current = capture
-                capture.id
+                val capture = requireCapture(lease, id)
+                json("windows" to descriptor(capture.windows), "tree" to descriptor(capture.tree), "image" to descriptor(capture.image))
             }
         }
 
@@ -142,57 +328,65 @@ internal class UiDelivery(
         val lease = sessions.acquire(owner)
         return sessions.withCurrentLease(lease) {
             synchronized(this) {
-                val capture =
-                    current?.takeIf { it.lease === lease && it.id == request.getString("capture") }
-                        ?: throw Rejected("captureUnavailable", "Capture is no longer current")
+                val capture = requireCapture(lease, request.getString("capture"))
                 val kind = request.getString("kind")
-                val image = capture.image
-                val blob: Blob? =
+                val artifact =
                     when (kind) {
+                        "windows" -> capture.windows
                         "tree" -> capture.tree
-                        "image" -> (image as? ImageState.Available)?.blob
-                        else -> throw Rejected("artifact", "Expected tree or image")
+                        "image" -> capture.image
+                        else -> throw Rejected("artifact", "Expected windows, tree or image")
                     }
-                if (blob == null) {
-                    val state =
-                        when (image) {
-                            ImageState.NotRequested -> "not requested"
-                            ImageState.Pending -> "pending"
-                            is ImageState.Unavailable -> image.reason
-                            is ImageState.Available -> "available"
-                        }
-                    outcome("ui.read", data = json("capture" to capture.id, "state" to state))
-                } else {
-                    val bytes = blob.bytes
+                val data = descriptor(artifact).put("capture", capture.id)
+                if (artifact is Artifact.Available) {
+                    val blob = artifact.blob
                     val offset = request.getInt("offset")
-                    outcome(
-                        "ui.read",
-                        data =
-                            json(
-                                "capture" to capture.id,
-                                "state" to "available",
-                                "offset" to offset,
-                                "size" to bytes.size,
-                                "sha256" to blob.hash,
-                                "encoding" to blob.encoding,
-                                "decodedSize" to blob.decodedSize,
-                                "decodedSha256" to blob.decodedHash,
                                 "image" to if (kind == "image") (image as ImageState.Available).meta else null,
-                                "bytes" to encodeChunk(bytes, offset),
-                            ),
-                    )
+                    data
+                        .put("offset", offset)
+                        .put("size", blob.bytes.size)
+                        .put("sha256", blob.hash)
+                        .put("encoding", blob.encoding)
+                        .put("decodedSize", blob.decodedSize)
+                        .put("decodedSha256", blob.decodedHash)
+                        .put("bytes", encodeChunk(blob.bytes, offset, Limits.UI_CHUNK_BYTES))
+                } else if (artifact is Artifact.Unavailable) {
+                    data.put("problem", artifact.issue)
                 }
+                outcome("ui.read", data = data)
             }
         }
     }
 
-    companion object {
-        fun prepareTree(tree: JSONObject): PreparedTree {
-            val sequence = tree.getLong("sequence")
-            val raw = tree.toString().toByteArray()
-            if (raw.size > Limits.TREE_BYTES) return PreparedTree(sequence, null)
+    private fun requireCapture(
+        lease: Lease,
+        id: String,
+    ): Capture =
+        current?.takeIf { it.lease === lease && it.id == id } ?: throw Rejected("captureUnavailable", "Capture is no longer current")
+
+    private companion object {
+        fun descriptor(artifact: Artifact): JSONObject =
+            when (artifact) {
+                Artifact.NotRequested -> json("state" to "not requested")
+                Artifact.Pending -> json("state" to "pending")
+                is Artifact.NotApplicable ->
+                    json(
+                        "state" to "notApplicable",
+                        "basis" to "windowAbsent",
+                        "windowId" to artifact.window,
+                        "reason" to "Window ${artifact.window} is absent from the current directory; it may be obscured",
+                    )
+                is Artifact.Unavailable ->
+                    json("state" to "unavailable", "code" to artifact.issue.getString("code")).apply {
                         artifact.issue.opt("argument")?.let { put("argument", it) }
                         artifact.issue.opt("subject")?.let { put("subject", it) }
+                    }
+                is Artifact.Available -> json("state" to "available").apply { artifact.meta?.let { put("mimeType", it.opt("mimeType")) } }
+            }
+
+        fun prepareJson(body: JSONObject): Blob {
+            val raw = body.toString().toByteArray()
+            if (raw.size > Limits.TREE_BYTES) throw Rejected("treeByteLimit", "Observation artifact exceeds its transfer budget")
             val compressor = Deflater(1)
             val compressed = ByteArray(raw.size)
             val bytes =
@@ -200,14 +394,16 @@ internal class UiDelivery(
                     compressor.setInput(raw)
                     compressor.finish()
                     var count = 0
-                    while (!compressor.finished() && count < compressed.size) {
+                    while (!compressor.finished() &&
+                        count < compressed.size
+                    ) {
                         count += compressor.deflate(compressed, count, compressed.size - count)
                     }
                     if (compressor.finished() && count < raw.size) compressed.copyOf(count) else raw
                 } finally {
                     compressor.end()
                 }
-            return PreparedTree(sequence, Blob(raw, bytes))
+            return Blob(raw, bytes)
         }
     }
 }

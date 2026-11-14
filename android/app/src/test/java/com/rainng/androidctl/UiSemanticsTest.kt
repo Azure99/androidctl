@@ -58,18 +58,20 @@ class UiSemanticsTest {
             )
         for ((id, name) in pages) assertEquals(name, UiSemantics.actionName(id))
         for (name in listOf("copy", "cut", "paste", "select", "clear-focus", "set-selection", "unknown") + pages.values) {
-            assertEquals("action", assertThrows(Rejected::class.java) { UiAction.parse(name).platformId }.code)
+            val error = assertThrows(Rejected::class.java) { UiAction.parse(name).platformId }
+            assertEquals("arguments", error.code)
+            assertEquals("action", error.argument)
         }
     }
 
     @Test fun onlyNamedActionChildrenStopNameAbsorption() {
-        for (action in listOf("expand", "collapse", "dismiss", "select")) {
+        for (action in listOf("expand", "collapse", "dismiss", "select", "context-click")) {
             val parent = node("parent").put("clickable", true)
             val child = node("child", "Panel", "parent")
             val nodes = listOf(parent, child)
             UiSemantics.project(nodes)
             val key = UiSemantics.identity(parent)
-            child.put("actions", JSONArray(listOf(action)))
+            child.put("actions", testActions(action))
             UiSemantics.project(nodes)
             val named = action in listOf("expand", "collapse", "dismiss")
             assertEquals(if (named) "" else "Panel", parent.getJSONObject("view").getString("name"))
@@ -89,7 +91,7 @@ class UiSemanticsTest {
 
     @Test fun namedBoundaryDoesNotExpandRootNamingOrAbsorbItsGrandchildren() {
         val parent = node("parent").put("clickable", true)
-        val child = node("child", parent = "parent").put("actions", JSONArray(listOf("expand")))
+        val child = node("child", parent = "parent").put("actions", testActions("expand"))
         val grandchild = node("grandchild", "Detail", "child")
         UiSemantics.project(listOf(parent, child, grandchild))
         assertEquals("", parent.getJSONObject("view").getString("name"))
@@ -162,7 +164,7 @@ class UiSemanticsTest {
         chain[8].put("collectionItemInfo", JSONObject.NULL)
         chain.last().put("visible", false)
         UiSemantics.project(nodes)
-        assertTrue(target.getJSONObject("row").isNull("label"))
+        assertEquals("Record A", target.getJSONObject("row").getString("label"))
         chain.last().put("visible", true)
         row.put("unavailable", JSONArray().put(json("field" to "description")))
         UiSemantics.project(nodes)
@@ -223,13 +225,35 @@ class UiSemanticsTest {
         assertEquals("Ready", view.getString("name"))
         assertTrue(view.getBoolean("nameComplete"))
         assertFalse(view.getBoolean("detailComplete"))
-        assertEquals("p", children.first().getJSONObject("view").getString("selectionTarget"))
-        assertTrue(children[1].getJSONObject("view").isNull("selectionTarget"))
+        assertTrue(view.getString("detail").isNotEmpty())
+        assertTrue(children.all { !it.getJSONObject("view").getBoolean("nameConsumed") })
+        assertTrue(children.all { it.getJSONObject("view").isNull("selectionTarget") })
         assertEquals(true, UiSelector(json("name" to "Ready")).matches(parent))
         children.first().getJSONArray("unavailable").put(json("field" to "text"))
         UiSemantics.project(listOf(parent) + children)
         assertFalse(parent.getJSONObject("view").getBoolean("nameComplete"))
         assertNull(UiSemantics.identity(parent))
+    }
+
+    @Test fun aCappedParentDoesNotEraseAnotherParentsAbsorptionOrConfuseUnknownDetailsWithALimit() {
+        val root = node("root")
+        val normal = node("normal", parent = "root").put("clickable", true)
+        val label = node("label", "Stable", "normal")
+        label.getJSONArray("unavailable").put(json("field" to "description"))
+        val capped = node("capped", parent = "root").put("clickable", true)
+        val children = (0..70).map { node("large$it", "Value $it", "capped") }
+        children.first().put("resourceId", "example:id/firstHeading")
+        val nodes = listOf(root, normal, label, capped) + children
+        UiSemantics.project(nodes)
+        assertFalse(normal.getJSONObject("view").getBoolean("detailComplete"))
+        assertTrue(label.getJSONObject("view").getBoolean("nameConsumed"))
+        assertEquals("normal", label.getJSONObject("view").getString("selectionTarget"))
+        assertEquals("Value 0", capped.getJSONObject("view").getString("name"))
+        assertTrue(capped.getJSONObject("view").getBoolean("nameComplete"))
+        assertFalse(capped.getJSONObject("view").getBoolean("detailComplete"))
+        assertTrue(children.all { !it.getJSONObject("view").getBoolean("nameConsumed") })
+        val selected = UiSelector(json("id" to "firstHeading")).inSample(sampledTree(nodes = nodes))
+        assertEquals(listOf("large0"), selected.targets.map { it.getString("ref") })
     }
 
     @Test fun absorptionDoesNotCombineSelectorFieldsOrCrossItemBoundaries() {
@@ -271,17 +295,32 @@ class UiSemanticsTest {
         assertNotEquals(identity, UiSemantics.identity(parent))
     }
 
-    @Test fun unreadablePrefixesAndVisibleChildrenRemainInTheProjection() {
+    @Test fun unreadablePrefixesAndHiddenChildrenRemainInTheProjection() {
         val truncated = node("prefix", "Readable prefix")
         truncated.getJSONArray("unavailable").put(json("field" to "text", "reason" to "truncated"))
         val parent = node("parent").put("clickable", true).put("visible", false)
-        val child = node("child", "Visible child", "parent")
+        val child = node("child", "Known child", "parent").put("visible", false).put("description", "Known detail")
         UiSemantics.project(listOf(truncated, parent, child))
         assertEquals("Readable prefix", truncated.getJSONObject("view").getString("name"))
         assertFalse(truncated.getJSONObject("view").getBoolean("nameComplete"))
         assertNull(UiSemantics.identity(truncated))
-        assertEquals("Visible child", child.getJSONObject("view").getString("name"))
+        assertEquals("Known child", parent.getJSONObject("view").getString("name"))
+        assertEquals("Known detail", parent.getJSONObject("view").getString("detail"))
+        assertEquals("parent", child.getJSONObject("view").getString("selectionTarget"))
         assertFalse(child.getJSONObject("view").getBoolean("nameConsumed"))
+        val identity = UiSemantics.identity(parent)
+        assertNotNull(identity)
+        parent.put("visible", true).put("bounds", JSONArray(listOf(0, 10, 100, 110)))
+        child.put("visible", true)
+        UiSemantics.project(listOf(parent, child))
+        assertEquals(identity, UiSemantics.identity(parent))
+        assertTrue(child.getJSONObject("view").getBoolean("nameConsumed"))
+        child.put("visible", false)
+        child.getJSONArray("unavailable").put(json("field" to "text", "reason" to "truncated"))
+        UiSemantics.project(listOf(parent, child))
+        assertEquals("Known child", parent.getJSONObject("view").getString("name"))
+        assertFalse(parent.getJSONObject("view").getBoolean("nameComplete"))
+        assertNull(UiSemantics.identity(parent))
     }
 
     @Test fun outerCollectionIndicesStayInFullIdentityBeyondThirtyTwoAncestors() {
@@ -344,7 +383,7 @@ class UiSemanticsTest {
         assertNull(UiSemantics.identity(target))
     }
 
-    @Test fun hiddenOwnTextGapsDoNotDiscardVisibleDescendantRowLabels() {
+    @Test fun hiddenOwnLabelGapsInvalidateRowIdentityBeforeVisibleDescendants() {
         for (field in listOf("text", "description")) {
             val row = node("row").put("collectionItemInfo", json("rowIndex" to 0, "columnIndex" to 0))
             val hidden = node("hidden", parent = "row").put("visible", false)
@@ -356,9 +395,10 @@ class UiSemanticsTest {
             assertNotNull(key)
             hidden.getJSONArray("unavailable").put(json("field" to field))
             UiSemantics.project(nodes)
-            assertEquals("Record A", target.getJSONObject("row").getString("label"))
-            assertEquals(key, UiSemantics.identity(target))
+            assertFalse(target.getJSONObject("row").getBoolean("complete"))
+            assertNull(UiSemantics.identity(target))
             hidden
+                .put("unavailable", JSONArray())
                 .put("childrenIncomplete", true)
                 .put("missingChildIndex", 0)
             UiSemantics.project(nodes)
@@ -366,25 +406,49 @@ class UiSemanticsTest {
         }
     }
 
-    @Test fun selectionCountsEachAdmittedNodeOnceIncludingTheRoot() {
-        for (count in listOf(33, 34, 64, 65)) {
-            val root = node("root").put("clickable", true)
-            val children = (2..count).map { node("n$it", if (it == count) "Last" else "", "root") }
-            val value = UiSemantics.selection(root, { if (it === root) children.asSequence() else emptySequence() }).view
-            assertEquals(if (count <= 64) "Last" else "", value.getString("name"))
-            assertEquals(count <= 64, value.getBoolean("nameComplete"))
-            assertEquals(count <= 64, value.getBoolean("detailComplete"))
+    @Test fun knownRowLabelsKeepIdentityWhenTheyBecomeVisible() {
+        for (field in listOf("text", "description")) {
+            val row = node("row").put("collectionItemInfo", json("rowIndex" to 0, "columnIndex" to 0)).put("visible", false)
+            val label = node("label", parent = "row").put(field, "Record A").put("visible", false)
+            val target = node("target", "Run", "row").put("className", "android.widget.Button").put("clickable", true)
+            val nodes = listOf(row, label, target)
+            UiSemantics.project(nodes)
+            val identity = UiSemantics.identity(target)
+            assertNotNull(identity)
+            assertEquals("Record A", target.getJSONObject("row").getString("label"))
+            row.put("visible", true)
+            label.put("visible", true)
+            UiSemantics.project(nodes)
+            assertEquals(identity, UiSemantics.identity(target))
+            label.put(field, "Record B")
+            UiSemantics.project(nodes)
+            assertNotEquals(identity, UiSemantics.identity(target))
         }
     }
 
-    @Test fun selectionKeepsFilteringNameOnlyAndDepthBoundaries() {
+    @Test fun selectionCountsHiddenNodesIncludingTheRoot() {
+        for (count in listOf(33, 34, 64, 65)) {
+            val root = node("root").put("clickable", true)
+            val children = (2..count).map { node("n$it", if (it == count) "Last" else "", "root").put("visible", false) }
+            UiSemantics.project(listOf(root) + children)
+            val value = root.getJSONObject("view")
+            assertEquals(if (count <= 64) "Last" else "", value.getString("name"))
+            assertEquals(count <= 64, value.getBoolean("nameComplete"))
+            assertEquals(count <= 64, value.getBoolean("detailComplete"))
+            assertEquals(count <= 64, children.last().getJSONObject("view").getBoolean("nameConsumed"))
+            assertEquals(count > 64, children.last().getJSONObject("view").isNull("selectionTarget"))
+        }
+    }
+
+    @Test fun selectionKeepsPublicTargetWindowNameOnlyAndDepthBoundaries() {
         val root = node("root").put("clickable", true)
         val skipped =
-            (1..70).map { node("hidden$it", "Hidden", "root").put("visible", false) } +
-                node("independent", "Button", "root").put("clickable", true) +
-                node("otherWindow", "Other", "root").put("windowId", 2) +
-                node("namedAction", "Action", "root").put("actions", JSONArray(listOf("expand")))
-        val names = (2..65).map { node("n$it", "Name $it", "root") }
+            listOf(
+                node("independent", "Button", "root").put("clickable", true),
+                node("otherWindow", "Other", "root").put("windowId", 2),
+                node("namedAction", "Action", "root").put("actions", testActions("expand")),
+            )
+        val names = (2..65).map { node("n$it", "Name $it", "root").put("visible", false) }
         val children = { current: JSONObject -> if (current === root) (skipped + names).asSequence() else emptySequence() }
         val full = UiSemantics.selection(root, children).view
         assertEquals("Name 2", full.getString("name"))
@@ -393,20 +457,18 @@ class UiSemanticsTest {
         val first = UiSemantics.selection(root, children, nameOnly = true).view
         assertEquals("Name 2", first.getString("name"))
         assertTrue(first.getBoolean("detailComplete"))
-        val chain = listOf(root) + (1..10).map { node("depth$it", if (it == 9) "Depth 9" else "") }
-        val deep =
-            UiSemantics
-                .selection(
-                    root,
-                    { current ->
-                        chain
-                            .dropWhile { it !== current }
-                            .drop(1)
-                            .take(1)
-                            .asSequence()
-                    },
-                ).view
-        assertEquals("Depth 9", deep.getString("name"))
-        assertFalse(deep.getBoolean("detailComplete"))
+        for (depth in listOf(8, 9)) {
+            val chain =
+                listOf(root) +
+                    (1..depth).map {
+                        node("depth$it", if (it == depth) "Depth $depth" else "", if (it == 1) "root" else "depth${it - 1}")
+                    }
+            UiSemantics.project(chain)
+            val deep = root.getJSONObject("view")
+            assertEquals("Depth $depth", deep.getString("name"))
+            assertEquals(depth == 8, deep.getBoolean("detailComplete"))
+            assertEquals(depth == 8, chain.last().getJSONObject("view").getBoolean("nameConsumed"))
+            assertEquals(depth == 9, chain.last().getJSONObject("view").isNull("selectionTarget"))
+        }
     }
 }

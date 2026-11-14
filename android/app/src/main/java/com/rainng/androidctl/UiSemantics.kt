@@ -22,12 +22,14 @@ internal enum class Role(
 internal data class SelectionProjection(
     val view: JSONObject,
     val nameSource: String?,
+    val consumptionCandidates: Set<String>,
+    val limitReached: Boolean,
 )
 
 internal object UiSemantics {
     private const val MAX_CONTEXT_NODES = 64
     private const val MAX_CONTEXT_DEPTH = 8
-    private val actionNames =
+    val actionNames =
         UiAction.entries.associate { it.platformId to it.platformName } +
             mapOf(
                 AccessibilityNodeInfo.ACTION_CLEAR_FOCUS to "clear-focus",
@@ -37,6 +39,9 @@ internal object UiSemantics {
                 AccessibilityNodeInfo.ACTION_CUT to "cut",
                 AccessibilityNodeInfo.ACTION_PASTE to "paste",
                 AccessibilityNodeInfo.ACTION_SET_SELECTION to "set-selection",
+                NodeActions.SHOW_ON_SCREEN to "show-on-screen",
+                android.R.id.accessibilityActionContextClick to "context-click",
+                NodeActions.SET_EXTENDED_SELECTION to "set-extended-selection",
                 android.R.id.accessibilityActionPageUp to "page-up",
                 android.R.id.accessibilityActionPageDown to "page-down",
                 android.R.id.accessibilityActionPageLeft to "page-left",
@@ -49,6 +54,9 @@ internal object UiSemantics {
 
     fun independent(node: JSONObject): Boolean =
         listOf("editable", "checkable", "clickable", "longClickable", "scrollable").any { node.optBoolean(it) }
+
+    fun publicTarget(node: JSONObject): Boolean =
+        independent(node) || NodeActions.independent(node) || UiAction.RANGE.platformId in NodeActions.ids(node)
 
     fun role(node: JSONObject): Role =
         when {
@@ -73,10 +81,9 @@ internal object UiSemantics {
     fun selection(
         root: JSONObject,
         children: (JSONObject) -> Sequence<JSONObject>,
-        consumed: MutableSet<String> = mutableSetOf(),
         nameOnly: Boolean = false,
     ): SelectionProjection {
-        val context = Selection(root, children, consumed, nameOnly)
+        val context = Selection(root, children, nameOnly)
         val role = role(root)
         if (role == Role.TEXTBOX) context.own(root, listOf("description", "hint")) else context.own(root, listOf("text", "description"))
         if (context.values.isEmpty() && independent(root) && role !in listOf(Role.TEXTBOX, Role.LIST, Role.SCROLL)) context.visit(root, 0)
@@ -90,19 +97,23 @@ internal object UiSemantics {
                     "detailComplete" to context.detailComplete,
                 ),
             nameSource = context.nameSource,
+            consumptionCandidates = context.consumptionCandidates,
+            limitReached = context.limitReached,
         )
     }
 
     private class Selection(
         val root: JSONObject,
         val children: (JSONObject) -> Sequence<JSONObject>,
-        val consumed: MutableSet<String>,
         val nameOnly: Boolean,
     ) {
         val values = mutableListOf<String>()
+        val consumptionCandidates = mutableSetOf<String>()
         var nameComplete = true
         var detailComplete = true
         var nameSource: String? = null
+        var limitReached = false
+            private set
         private var visited = 1
 
         fun missing() {
@@ -124,7 +135,7 @@ internal object UiSemantics {
                 if (value.isNotBlank() && value !in values) {
                     if (values.isEmpty()) nameSource = node.getString("ref")
                     values.add(value)
-                    if (consume && node !== root && root.optBoolean("visible")) consumed.add(node.getString("ref"))
+                    if (consume && node !== root && root.optBoolean("visible")) consumptionCandidates.add(node.getString("ref"))
                 }
             }
         }
@@ -136,6 +147,7 @@ internal object UiSemantics {
         ) {
             if (nameOnly && values.isNotEmpty()) return
             if (depth > MAX_CONTEXT_DEPTH) {
+                limitReached = true
                 missing()
                 return
             }
@@ -151,10 +163,10 @@ internal object UiSemantics {
             depth: Int,
             consume: Boolean,
         ): Boolean {
-            val hidden = !child.getBoolean("visible")
-            if (hidden || independent(child) || namedAction(child)) return true
+            if (publicTarget(child)) return true
             if (child.opt("windowId") == root.opt("windowId")) {
                 if (++visited > MAX_CONTEXT_NODES) {
+                    limitReached = true
                     missing()
                     return false
                 }
@@ -163,11 +175,6 @@ internal object UiSemantics {
                 visit(child, depth + 1, withinItem)
             }
             return !nameOnly || values.isEmpty()
-        }
-
-        private fun namedAction(node: JSONObject): Boolean {
-            val actions = node.getJSONArray("actions")
-            return (0 until actions.length()).any { actions.getString(it) in listOf("expand", "collapse", "dismiss") }
         }
     }
 
@@ -235,12 +242,10 @@ internal object UiSemantics {
                 return
             }
             if (excluded(node)) return
-            if (node.unavailable("className") ||
-                (node.optBoolean("visible") && node.unavailable("text"))
-            ) {
+            if (node.unavailable("className", "text")) {
                 complete = false
             }
-            if (node.optBoolean("visible") && node.text("text").isNotBlank()) {
+            if (node.text("text").isNotBlank()) {
                 value = node.text("text")
                 return
             }
@@ -284,11 +289,11 @@ internal object UiSemantics {
                 return
             }
             if (outside(node)) return
-            if (node.optBoolean("visible") && node.unavailable("description")) {
+            if (node.unavailable("description")) {
                 complete = false
                 return
             }
-            if (node.optBoolean("visible") && node.text("description").isNotBlank()) {
+            if (node.text("description").isNotBlank()) {
                 value = node.text("description")
                 return
             }
@@ -334,9 +339,12 @@ internal object UiSemantics {
         val consumed = mutableSetOf<String>()
         val nameSources = mutableMapOf<String, String?>()
         for (node in nodes) {
-            val projection = selection(node, { children[it.getString("ref")].orEmpty().asSequence() }, consumed)
+            val projection = selection(node, { children[it.getString("ref")].orEmpty().asSequence() })
             node.put("view", projection.view)
-            nameSources[node.getString("ref")] = projection.nameSource
+            if (!projection.limitReached) {
+                consumed.addAll(projection.consumptionCandidates)
+                nameSources[node.getString("ref")] = projection.nameSource
+            }
             node.put("row", row(node, { byRef[it.text("parent")] }, { children[it.getString("ref")].orEmpty().asSequence() }))
         }
         for (node in nodes) {
@@ -361,7 +369,7 @@ internal object UiSemantics {
     ): Boolean {
         var current: JSONObject? = source
         while (current != null && current !== parent) {
-            if (independent(current) || !current.isNull("collectionItemInfo")) {
+            if (publicTarget(current) || !current.isNull("collectionItemInfo")) {
                 return false
             }
             if (current.opt("windowId") != parent.opt("windowId")) return false

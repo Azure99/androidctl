@@ -122,6 +122,9 @@ image, selection or container.
 `{ref, role, name, windowId, bounds}`. Names keep the first 256 UTF-16 units,
 then append `... (N chars omitted)` when longer. Read the original observation
 for other node facts.
+Values are under data unless top-level in Result. Oversized readable values can
+be replaced with a named Summary containing preview, original UTF-16 length and
+omitted count; internal verification still uses the full value. A summary is
 
 Durations use nonnegative integers with `ms`, `s`, `m` or `h`; only `0` may
 omit its unit. Each option retains its own range. Use `--run` for shell/transfer
@@ -157,12 +160,6 @@ fields; cached reads do not replay old timing. `deliveryMs` covers fetching and
 local processing through file saving, before output encoding. Stages can overlap;
 they exclude subsequent reading/model work and cannot be added as total task time.
 
-## Observations And Targets
-
-A published observation is the capture available for delivery in the device's
-current session. Publication does not mean the client has received or downloaded
-it; completeness and collection policy remain separate facts.
-
 `snapshot` without REF or `--cached` collects a new sample, including when scope,
 boxes or global `--json` are specified. `snapshot --cached [REF]`, `snapshot REF`
 and `find` reuse the current sample.
@@ -193,14 +190,6 @@ with `observationWarning` for partial sampling or completeness gaps.
 `timing=before-action` remains meaningful even if saving fails.
 Reported unavailable fields remain in raw JSON. An empty `actions=""` means no
 exposed actions.
-
-Raw `checked` uses `"false"`, `"true"` or `"mixed"`; check/uncheck verification
-reports the same strings in `actualValue` when readable. Unknown raw checked
-integers remain decimal strings.
-Raw `checkedModel` identifies the node's binary or tri-state platform reading;
-XML omits the checkable node's reported `triState` default below.
-Window `type` uses application, inputMethod, system, accessibilityOverlay,
-splitScreenDivider or magnificationOverlay, with unknown integers as decimal strings.
 
 ### XML Defaults And Gaps
 
@@ -252,10 +241,6 @@ existing PNG; a later image cannot establish the old visual state. Raw has no XM
 source header, so the raw file alone cannot complete this capture check. Once the
 cache has changed, fresh raw cannot recover an old XML's summarized distribution.
 
-Fresh partial samples replace previous ones. Reliable local refs and value facts
-remain usable; gaps cannot prove selector uniqueness, whole-page stability or
-absence. When repeated source expansion is stopped, the observation records the
-gap and provides no usable refs because uniqueness can no longer be established.
 `observedChange` compares the existing observation signatures of complete before/final
 endpoints in the same connection and actual scope. Missing or partial endpoints
 report unknown. Unchanged endpoints do not prove that no effects occurred between them. If an explicitly

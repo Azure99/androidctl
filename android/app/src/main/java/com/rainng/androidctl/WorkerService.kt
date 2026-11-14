@@ -171,11 +171,7 @@ class WorkerService(
     private fun guarded(action: () -> JSONObject): String =
         try {
             if (Binder.getCallingUid() != appUid) throw SecurityException("Only the gateway App can call this worker")
-            val value = json("result" to action()).toString()
-            if (value.toByteArray().size > Limits.JSON_UTF8_BYTES) {
-                throw Rejected("jsonLimit", "Reply exceeds the JSON budget", uncertain = true)
-            }
-            value
+            encodeWorkerResult(action())
         } catch (error: Exception) {
             json("error" to problem(error), "uncertain" to uncertain(error)).toString()
         }

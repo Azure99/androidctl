@@ -257,6 +257,29 @@ def test_done_reason_is_visible_when_the_result_has_a_nonzero_exit(capsys, exit_
     assert result.exit_code() == exit_code
 
 
+@pytest.mark.parametrize(
+    ("command", "state"),
+    [("snapshot", "failed"), ("click", "done"), ("click", "UNKNOWN")],
+)
+def test_collection_protocol_code_is_visible_without_replacing_the_primary(
+    capsys, command, state
+):
+    problem = {"code": "collectionProtocol", "message": "Unexpected callback layout"}
+    result = Result(
+        command=command,
+        result=state,
+        data={"snapshotError": problem["message"], "snapshotProblem": problem},
+    )
+    ui_output.result_line(result, command, Output())
+    text = capsys.readouterr().out
+    receipt = parse_result_line(text)
+    assert receipt["command"] == command
+    assert receipt["result"] == state
+    assert receipt["snapshotProblem"]["code"] == "collectionProtocol"
+    assert result.result == state
+    assert result.data["snapshotProblem"] == problem
+
+
 async def test_unexpected_failure_after_dispatch_is_not_replaced_by_close_fault(
     tmp_path, monkeypatch
 ):

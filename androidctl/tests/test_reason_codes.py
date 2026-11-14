@@ -10,11 +10,16 @@ PYTHON_FORWARDED = {
     "identity.py": {"error.problem.code"},
     "protocol.py": {"code"},
     "transport.py": {"code"},
+    "ui_client.py": {
+        "issue.get('code', chunk.get('code', 'captureUnavailable'))",
+    },
 }
 
 # Forwarded problems and serialization-budget placeholders do not mint codes.
 KOTLIN_FORWARDED = {
     "NetworkGateway.kt": {"client.rejection))"},
+    "TreeCollector.kt": {"it"},
+    "UiDelivery.kt": {'artifact.issue.getString("code")).apply {'},
     "WorkerConnection.kt": {"error.code", 'error.getString("code")'},
 }
 

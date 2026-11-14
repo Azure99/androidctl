@@ -11,7 +11,7 @@ from androidctl import local_server as local_server_module
 from androidctl.cli_options import CliOptions
 from androidctl.private_files import write_json
 from androidctl.protocol import (
-    JSON_UTF8_BYTES,
+    REQUEST_JSON_BYTES,
     Fault,
     Problem,
     Result,
@@ -88,7 +88,7 @@ async def test_added_device_budget_counts_toward_json_limit_before_send(
             # timeoutMs=2000, both identity fields and the largest deadlineMs.
             # Reserve 300 UTF-8 name bytes; each slash consumes two encoded bytes.
             envelope_bytes = 535 + len(method) - len("snapshot")
-            query = prefix + "x" * (JSON_UTF8_BYTES - envelope_bytes - encoded_bytes)
+            query = prefix + "x" * (REQUEST_JSON_BYTES - envelope_bytes - encoded_bytes)
             assert (
                 await peer.request(
                     method,
