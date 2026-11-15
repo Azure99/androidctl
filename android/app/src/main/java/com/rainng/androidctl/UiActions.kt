@@ -205,7 +205,7 @@ internal class UiActions(
 
     fun key(
         run: UiRun,
-        send: () -> JSONObject,
+        send: (JSONObject) -> JSONObject,
     ): JSONObject =
         UiRefRepair.perform(ui.snapshots, run, { ui.capture(run) }) { source, method ->
             keyOnTarget(run, source, method, send)
@@ -215,25 +215,25 @@ internal class UiActions(
         run: UiRun,
         source: UiTarget,
         method: String,
-        send: () -> JSONObject,
+        send: (JSONObject) -> JSONObject,
     ): JSONObject {
         val report =
             { target: JSONObject ->
                 run.resolve(method, target)
-                run.select("key", target, run.args.getString("key"))
+                run.select(run.command, target, run.args.text("key").takeIf { run.command == "key" })
             }
         return withOriginalTarget(run, source, report) { original, node ->
             val current = run.measure("preWaitMs") { awaitInputFocus(run, node, original) }
             val reported = copy(current).put("ref", original.getString("ref"))
             report(reported)
             val before = ui.snapshots.cached()
-            val result = send()
+            val result = send(reported)
             run.remember(result)
-            val observed = ui.postAction.settle(run, before)
-            val answer = observed.appliedTo(result)
-            run.remember(answer)
-            answer
+            if (!run.mayHaveDispatched(result)) return@withOriginalTarget result
+            finishAction(run, before, result, reported, reported)
         }
+    }
+
     private fun setRange(
         run: UiRun,
         node: AccessibilityNodeInfo,
@@ -811,16 +811,9 @@ internal class UiActions(
         run: UiRun,
         node: AccessibilityNodeInfo,
         original: JSONObject,
+        expectedRoot: Pair<Int, String>? = null,
+        until: Long = run.budget.deadline,
     ): JSONObject {
-        var reason = "Original target is not ready within the request budget"
-        while (run.budget.remaining() > 0) {
-            val fresh = readOriginal(run, node, original, requireInputFocus = true)
-            val condition = UiAction.inputFocusNotReadyReason(fresh) ?: return fresh
-            reason = "Original target is not ready for input focus: $condition"
-            run.budget.pause()
-        }
-        throw Rejected("notReady", reason)
-    }
     internal fun awaitFocusedFill(
         run: UiRun,
         node: AccessibilityNodeInfo,
@@ -836,6 +829,28 @@ internal class UiActions(
             run.budget.pause()
         }
         throw Rejected("notReady", reason)
+        var reason: String? = null
+        var ready: JSONObject? = null
+        var check: UiCheck? = null
+        pollOriginal(run.budget, until, read = { readUntil ->
+            val fresh =
+                readWithLastNotReady(reason) {
+                    readOriginal(
+                        run,
+                        node,
+                        original,
+                        requireInputFocus = true,
+                        expectedRoot = expectedRoot,
+                        until = readUntil,
+                        checking = { check = it },
+                    )
+                }
+            val condition = UiAction.inputFocusNotReadyReason(fresh)
+            if (condition == null) ready = fresh else reason = "Original target is not ready for input focus: $condition"
+            condition == null
+        }, awaitNext = { ui.awaitNextCheck(run, check, until = until) })
+        ready?.let { return it }
+        throw Rejected("notReady", reason ?: "Original target is not ready within the request budget")
     }
 
     private fun captureSuggestedRow(

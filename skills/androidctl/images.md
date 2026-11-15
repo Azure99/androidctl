@@ -47,3 +47,5 @@ receiving UID condition. Before dispatch, a live-task query rejects visible
 tasks identifying AndroidCtl through base/top, real/original Activity, base Intent
 or top ActivityInfo; query failure also sends nothing. Settings launched by its
 management task are blocked. This is not a receiver/hit guarantee.
+REF keys and fill's Enter fallback retain their original-target UID condition.
+

@@ -1596,9 +1596,13 @@ def test_action_change_without_a_baseline_does_not_use_the_snapshot_age(capsys):
 @pytest.mark.parametrize(
     ("command", "requested", "extra"),
     [
+        ("back", {}, {}),
         ("home", {}, {}),
         ("recents", {}, {}),
         ("open", {}, {}),
+        ("key", {"target": None}, {}),
+        ("key", {"target": {"ref": "e15"}}, {}),
+        ("type", {}, {"textLength": 1}),
         ("click", {}, {}),
     ],
 )

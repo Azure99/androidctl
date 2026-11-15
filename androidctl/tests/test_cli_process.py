@@ -35,6 +35,7 @@ def test_piped_help_preserves_copyable_options_and_action_values(
         ["snapshot"],
         ["shell"],
         ["job", "output"],
+        ["type"],
         ["help"],
     ):
         value = subprocess.run(

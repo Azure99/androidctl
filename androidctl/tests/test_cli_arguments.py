@@ -594,7 +594,7 @@ def test_invalid_read_conditions_never_connect(monkeypatch, capsys, args):
 )
 def test_invalid_key_rejects_before_connection(monkeypatch, capsys, args):
     run_main(monkeypatch, args)
-    assert "not sent" in capsys.readouterr().out
+    assert parse_result_line(capsys.readouterr().out)["result"] == "not sent"
 
 
 @pytest.mark.parametrize(
@@ -918,6 +918,7 @@ def test_pair_syntax_is_checked_before_daemon_and_preserves_leading_zeros(
 @pytest.mark.parametrize(
     ("arguments", "option"),
     [
+        (["type", "hello", "--via", "keys"], "--via"),
         (["wait", "--idle"], "--idle"),
         (["wait", "--any-of", '[{"text":"Ready"}]'], "--any-of"),
         (["open", "--extra", "string:name=value"], "--extra"),

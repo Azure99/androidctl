@@ -54,6 +54,10 @@ import java.util.concurrent.ConcurrentHashMap
  *   WindowTransformationSpec.transformationMatrix: float[], magnificationSpec: MagnificationSpec
  *   are declared in IAccessibilityManager AIDL [AOSP14/15/16 revisions above, A17 r1].
  *   android.view.MagnificationSpec.scale/offsetX/offsetY: float. [SDK36]
+ * - android.view.InputEvent.setDisplayId(int): void [SDK36];
+ *   android.hardware.input.IInputManager.Stub: static asInterface(IBinder): IInputManager;
+ *   IInputManager.injectInputEventToTarget(InputEvent,int,int): boolean [AOSP14 service override].
+ *   AppInput/KeySequence/PointerGesture/SystemActions/UiBackend send input and wake.
  * - android.app.IActivityTaskManager.getTasks(int,boolean,boolean,int): List<ActivityManager.RunningTaskInfo>;
  *   startActivityAsUser(IApplicationThread,String,String,Intent,String,IBinder,String,int,int,
  *   ProfilerInfo,Bundle,int): int. ActivityTasks/ActivityLaunch/DisplayTasks. [AOSP14 r1;
@@ -179,12 +183,15 @@ internal object HiddenApi {
     }
 
     val displayId: Method by lazy { InputEvent::class.java.getMethod("setDisplayId", Int::class.javaPrimitiveType) }
-    val injectInput: Method by lazy {
-        UiAutomation::class.java.getMethod(
-            "injectInputEvent",
+    val inputInterface: Method by lazy {
+        Class.forName("android.hardware.input.IInputManager\$Stub").getMethod("asInterface", IBinder::class.java)
+    }
+    val targetedInput: Method by lazy {
+        Class.forName("android.hardware.input.IInputManager").getMethod(
+            "injectInputEventToTarget",
             InputEvent::class.java,
-            Boolean::class.javaPrimitiveType,
-            Boolean::class.javaPrimitiveType,
+            Int::class.javaPrimitiveType,
+            Int::class.javaPrimitiveType,
         )
     }
     val activityService: Method by lazy { Class.forName("android.app.ActivityTaskManager").getMethod("getService") }

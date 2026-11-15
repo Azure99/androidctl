@@ -1,6 +1,8 @@
 package com.rainng.androidctl
 
 import android.os.Process
+import android.view.InputEvent
+import android.view.KeyEvent
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertThrows
@@ -64,6 +66,60 @@ class AppInputTest {
                 inputUid("missing.app", "controller.app", 10001) { throw missing }
             },
         )
+    }
+
+    @Test fun mismatchRequiresTheActualPlatformCauseAndCompletePidAndUidMessage() {
+        val message = "Targeted input event injection from pid 321 was not directed at a window owned by uid 10089."
+        assertTrue(isTargetMismatch(IllegalArgumentException(message), 321, 10089))
+        assertFalse(isTargetMismatch(IllegalStateException(message), 321, 10089))
+        assertFalse(isTargetMismatch(IllegalArgumentException(message), 322, 10089))
+        assertFalse(isTargetMismatch(IllegalArgumentException(message), 321, 10090))
+        val globalMessage = "Targeted input event injection from pid 321 was not directed at a window owned by uid -1."
+        assertFalse(isTargetMismatch(IllegalArgumentException(globalMessage), 321, Process.INVALID_UID))
+        for (text in listOf("mode is invalid", "$message more", message.removeSuffix("."), "Targeted input event injection from pid ")) {
+            assertFalse(isTargetMismatch(IllegalArgumentException(text), 321, 10089))
+        }
+    }
+
+    class InputService {
+        val calls = mutableListOf<Triple<InputEvent, Int, Int>>()
+
+        fun inject(
+            event: InputEvent,
+            mode: Int,
+            uid: Int,
+        ): Boolean {
+            calls.add(Triple(event, mode, uid))
+            return false
+        }
+    }
+
+    @Test fun senderPassesTheExplicitUidForNormalAndCleanupCalls() {
+        val method = InputService::class.java.getMethod("inject", InputEvent::class.java, Int::class.java, Int::class.java)
+        val event = KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_BACK)
+        for (uid in listOf(Process.INVALID_UID, 10089)) {
+            val service = InputService()
+            val sender = InputSender(service, uid, method)
+            for (mode in listOf(InputSender.WAIT_FOR_RESULT, InputSender.ASYNC)) {
+                val receipt = sender.send(event, mode)
+                assertTrue(receipt.attempted)
+                assertEquals(false, receipt.returned)
+                assertFalse(receipt.mismatch)
+            }
+            assertEquals(listOf(Triple(event, 1, uid), Triple(event, 0, uid)), service.calls)
+        }
+    }
+
+    @Test fun localReflectionArgumentRejectionDoesNotInventAPlatformAttempt() {
+        val method = InputService::class.java.getMethod("inject", InputEvent::class.java, Int::class.java, Int::class.java)
+        val sender = InputSender(Any(), 10089, method)
+        val event = KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_BACK)
+        val receipt = sender.send(event, InputSender.WAIT_FOR_RESULT)
+        assertFalse(receipt.attempted)
+        assertFalse(receipt.mayHaveSent)
+        assertFalse(receipt.mismatch)
+        assertEquals(null, receipt.returned)
+        assertTrue(receipt.error != null)
     }
 
 }

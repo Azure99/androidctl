@@ -17,6 +17,7 @@ from typing import Any, NamedTuple
 from . import (
     activity_intents,
     history,
+    input_keys,
     ui_output,
     ui_view,
 )
@@ -58,6 +59,8 @@ def requested_action(command: str, args: dict[str, Any]) -> dict[str, Any]:
         requested["value"] = args["value"]
     if command == "key":
         requested["key"] = args["key"]
+    if command == "type":
+        requested["textLength"] = len(args["value"].encode("utf-16-le")) // 2
     if command == "open":
         requested["intent"] = activity_intents.request_facts(args)
         requested["moveExisting"] = args.get("moveExisting", False)
@@ -174,13 +177,6 @@ def step_facts(
     return ", ".join(facts)
 
 
-        if (
-            not compound
-            and requested.get("key")
-            and selected.get("key")
-            and requested["key"] != selected["key"]
-        ):
-            changed = True
 
 
 class UiClient:
@@ -425,6 +421,7 @@ def prepare_ui(request: UiInvocation, context: CliOptions) -> PreparedUi:
     example_ref = args.get("ref") or "e15"
     if command == "open":
         activity_intents.validate(args)
+    input_keys.validate(command, args)
     if command == "range":
         value = args.get("value")
         valid = False

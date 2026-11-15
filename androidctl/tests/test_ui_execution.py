@@ -62,6 +62,7 @@ def construct(argv, context):
                 "dismiss",
             )
         ],
+        ["key", "enter", "e1"],
         *[[name] for name in ("back", "home", "recents", "notifications", "wake")],
         ["open", "--url", "https://example.test/a"],
         ["scroll", "e1", "down"],

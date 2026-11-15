@@ -64,6 +64,7 @@ internal fun summarizeUiReceipt(result: JSONObject): JSONObject {
                 "action", "reveal", "range" -> actionReceiptTexts(projected)
                 else -> emptyList()
             }
+    val keyTexts = holders.flatMap(::keyReceiptTexts)
     for (text in (candidates + keyTexts).sortedByDescending { json("value" to it.value).toString().toByteArray().size }) {
         if (text.summarize() && json("result" to projected).toString().toByteArray().size <= Limits.REPLY_JSON_BYTES) break
     }
@@ -111,3 +112,13 @@ private fun actionReceiptTexts(result: JSONObject): List<ReceiptText> {
     return texts
 }
 
+private fun keyReceiptTexts(data: JSONObject): List<ReceiptText> {
+    val keys = data.optJSONObject("keys") ?: return emptyList()
+    val events =
+        listOfNotNull(keys.optJSONObject("lastReturned"), keys.optJSONObject("failure")) + keys.optJSONArray("cleanup")?.objects().orEmpty()
+    return events.mapNotNull { event ->
+        event.optJSONObject("error")?.let { error ->
+            (error.opt("message") as? String)?.let { ReceiptText(error, "message", it, inline = true) }
+        }
+    }
+}

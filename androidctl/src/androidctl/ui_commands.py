@@ -781,36 +781,85 @@ def register(app: typer.Typer) -> None:
 
     @app.command(
         "key",
-        cls=CliCommand,
+        cls=UiCommand,
         help=(
-            "Send enter, tab, del or escape once; a REF must already be focused "
+            "Send one editing key or ctrl/alt/shift chord, "
+            "e.g. enter or ctrl+a; "
+            "a REF must already be focused "
             "in the input-focus window. App results are not verified."
         ),
     )
     def key(
-        ctx: typer.Context,
         name: Annotated[str, typer.Argument(metavar="KEY")],
         ref: Ref = None,
         package: Package = None,
         window: Window = None,
+        windows: Windows = None,
+        all_windows: AllWindows = False,
         timeout: Timeout = DEFAULT_TIMEOUT_MS,
         settle_ms: Settle = DEFAULT_SETTLE_MS,
         screenshot: Screenshot = False,
-        image_out: ImageOut = None,
-        print_body: Print = False,
-    ) -> None:
-        if name not in ("enter", "tab", "del", "escape"):
-            raise Fault("arguments", "Use key enter|tab|del|escape [REF]")
-        args: dict[str, Any] = {"key": name, "scope": scope(package, window)}
+        no_print: NoPrint = False,
+    ) -> UiInvocation:
+        input_keys.validate_chord(name)
+        args: dict[str, Any] = {
+            "key": name,
+            "scope": scope(package, window, windows, all_windows),
+        }
         if ref is None and args["scope"]:
             raise Fault(
-                "arguments", "A scoped key requires a REF; omit scope for global input"
+                "arguments",
+                "A scoped key requires a REF; use androidctl key enter e15 "
+                "--window 1, or omit scope: androidctl key enter",
             )
         if ref is not None:
             args["ref"] = ref
-        run_action(
-            ctx, "key", args, timeout, settle_ms, screenshot, image_out, print_body
+        return run_action(
+            "key",
+            args,
+            timeout,
+            settle_ms,
+            screenshot,
+            no_print,
+        )
 
+    @app.command(
+        "type",
+        cls=UiCommand,
+        help="Insert text through keys.",
+    )
+    def type_text(
+        values: Annotated[list[str], typer.Argument(metavar="[REF] TEXT")],
+        package: Package = None,
+        window: Window = None,
+        windows: Windows = None,
+        all_windows: AllWindows = False,
+        timeout: Timeout = DEFAULT_TIMEOUT_MS,
+        settle_ms: Settle = DEFAULT_SETTLE_MS,
+        screenshot: Screenshot = False,
+        no_print: NoPrint = False,
+    ) -> UiInvocation:
+        if len(values) not in (1, 2):
+            raise Fault(
+                "arguments",
+                "Use type [REF] TEXT; for example, "
+                "androidctl type hello or "
+                "androidctl type e15 hello",
+            )
+        args: dict[str, Any] = {
+            "value": values[-1],
+            "scope": scope(package, window, windows, all_windows),
+        }
+        if len(values) == 2:
+            args["ref"] = values[0]
+        input_keys.validate("type", args)
+        return run_action(
+            "type",
+            args,
+            timeout,
+            settle_ms,
+            screenshot,
+            no_print,
         )
 
     def add_global(command: str, help_text: str) -> None:

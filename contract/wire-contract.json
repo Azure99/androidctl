@@ -2557,6 +2557,179 @@
     },
     {
       "request": {
+        "args": {
+          "ref": "e7",
+          "key": "enter"
+        },
+        "command": "key"
+      },
+      "response": {
+        "result": "not sent",
+        "reason": "Keys targetMismatch",
+        "data": {
+          "dispatchStarted": true,
+          "keys": {
+            "lastReturned": null,
+            "stop": "targetMismatch",
+            "possibleDown": [],
+            "cleanup": [],
+            "failure": {
+              "downTime": 100,
+              "possibleDown": [],
+              "pending": false,
+              "index": 0,
+              "targetMismatch": true,
+              "mode": 1,
+              "keyCode": 66,
+              "metaState": 0,
+              "eventTime": 100,
+              "action": 0,
+              "returnedAt": 102,
+              "attempted": true,
+              "callTime": 101
+            },
+            "plannedEvents": 2,
+            "omitted": {
+              "through": null,
+              "count": 0,
+              "from": null
+            },
+            "inFlight": null,
+            "attempted": 1,
+            "successfulPrefix": null,
+            "returned": 0
+          },
+          "inputTarget": {
+            "uid": 10089,
+            "package": "pkg",
+            "source": "node",
+            "displayId": 0,
+            "userId": 0
+          },
+          "selected": {
+            "action": "key",
+            "key": "enter",
+            "target": {
+              "ref": "e7",
+              "role": "button",
+              "name": "Search",
+              "bounds": [
+                0,
+                0,
+                100,
+                100
+              ],
+              "windowId": 1
+            }
+          }
+        },
+        "command": "key"
+      },
+      "name": "node-key-target-mismatch"
+    },
+    {
+      "request": {
+        "args": {
+          "ref": "e7",
+          "key": "enter"
+        },
+        "command": "key"
+      },
+      "response": {
+        "result": "UNKNOWN",
+        "reason": "Keys inputUnconfirmed",
+        "data": {
+          "dispatchStarted": true,
+          "keys": {
+            "lastReturned": {
+              "downTime": 100,
+              "mode": 1,
+              "keyCode": 66,
+              "metaState": 0,
+              "pending": false,
+              "eventTime": 103,
+              "index": 1,
+              "action": 1,
+              "returnedAt": 105,
+              "attempted": true,
+              "returned": false,
+              "callTime": 104
+            },
+            "stop": "inputUnconfirmed",
+            "possibleDown": [66],
+            "cleanup": [{
+              "downTime": 100,
+              "mode": 0,
+              "keyCode": 66,
+              "metaState": 0,
+              "pending": false,
+              "eventTime": 106,
+              "index": 0,
+              "action": 1,
+              "returnedAt": 108,
+              "attempted": true,
+              "returned": false,
+              "callTime": 107
+            }],
+            "failure": {
+              "downTime": 100,
+              "possibleDown": [66],
+              "pending": false,
+              "index": 1,
+              "mode": 1,
+              "keyCode": 66,
+              "metaState": 0,
+              "eventTime": 103,
+              "action": 1,
+              "returnedAt": 105,
+              "attempted": true,
+              "returned": false,
+              "callTime": 104
+            },
+            "plannedEvents": 2,
+            "omitted": {
+              "through": 0,
+              "count": 1,
+              "from": 0
+            },
+            "inFlight": null,
+            "attempted": 2,
+            "successfulPrefix": [
+              0,
+              0
+            ],
+            "returned": 2
+          },
+          "inputTarget": {
+            "uid": 10089,
+            "package": "pkg",
+            "source": "node",
+            "displayId": 0,
+            "userId": 0
+          },
+          "selected": {
+            "action": "key",
+            "key": "enter",
+            "target": {
+              "ref": "e7",
+              "role": "button",
+              "name": "Search",
+              "bounds": [
+                0,
+                0,
+                100,
+                100
+              ],
+              "windowId": 1
+            }
+          }
+        },
+        "command": "key"
+      },
+      "name": "key-up-failure"
+    },
+    {
+      "request": {
         "args": {"point": [
           10,
           20
@@ -2632,6 +2805,58 @@
         "command": "click"
       },
       "name": "node-touch-protected"
+    },
+    {
+      "request": {
+        "args": {},
+        "command": "back"
+      },
+      "response": {
+        "result": "done",
+        "reason": "Platform key dispatch returned; App outcome is not verified",
+        "data": {
+          "dispatchStarted": true,
+          "keys": {
+            "lastReturned": {
+              "downTime": 100,
+              "mode": 1,
+              "keyCode": 4,
+              "metaState": 0,
+              "pending": false,
+              "eventTime": 103,
+              "index": 1,
+              "action": 1,
+              "returnedAt": 105,
+              "attempted": true,
+              "returned": true,
+              "callTime": 104
+            },
+            "stop": "completed",
+            "possibleDown": [],
+            "cleanup": [],
+            "failure": null,
+            "plannedEvents": 2,
+            "omitted": {
+              "through": 0,
+              "count": 1,
+              "from": 0
+            },
+            "inFlight": null,
+            "attempted": 2,
+            "successfulPrefix": [
+              0,
+              1
+            ],
+            "returned": 2
+          },
+          "selected": {
+            "action": "back",
+            "target": null
+          }
+        },
+        "command": "back"
+      },
+      "name": "global-back"
     },
     {
       "request": {
@@ -3123,6 +3348,217 @@
         "command": "range"
       },
       "name": "range-unobservable"
+    },
+    {
+      "request": {
+        "args": {"key": "ctrl+a"},
+        "command": "key"
+      },
+      "response": {
+        "result": "done",
+        "reason": "Platform key dispatch returned; App outcome is not verified",
+        "data": {
+          "dispatchStarted": true,
+          "keys": {
+            "lastReturned": {
+              "downTime": 100,
+              "mode": 1,
+              "keyCode": 113,
+              "metaState": 0,
+              "pending": false,
+              "eventTime": 109,
+              "index": 3,
+              "action": 1,
+              "returnedAt": 111,
+              "attempted": true,
+              "returned": true,
+              "callTime": 110
+            },
+            "stop": "completed",
+            "possibleDown": [],
+            "cleanup": [],
+            "failure": null,
+            "plannedEvents": 4,
+            "omitted": {
+              "through": 2,
+              "count": 3,
+              "from": 0
+            },
+            "inFlight": null,
+            "attempted": 4,
+            "successfulPrefix": [
+              0,
+              3
+            ],
+            "returned": 4
+          },
+          "selected": {
+            "action": "key",
+            "key": "ctrl+a",
+            "target": null
+          }
+        },
+        "command": "key"
+      },
+      "name": "chord-done"
+    },
+    {
+      "request": {
+        "args": {"value": "Aa"},
+        "command": "type"
+      },
+      "response": {
+        "result": "done",
+        "reason": "Platform key dispatch returned; App outcome is not verified",
+        "data": {
+          "dispatchStarted": true,
+          "keys": {
+            "lastReturned": {
+              "downTime": 112,
+              "mode": 1,
+              "keyCode": 29,
+              "metaState": 0,
+              "pending": false,
+              "eventTime": 115,
+              "index": 5,
+              "action": 1,
+              "returnedAt": 117,
+              "attempted": true,
+              "returned": true,
+              "callTime": 116
+            },
+            "stop": "completed",
+            "possibleDown": [],
+            "cleanup": [],
+            "failure": null,
+            "plannedEvents": 6,
+            "omitted": {
+              "through": 4,
+              "count": 5,
+              "from": 0
+            },
+            "inFlight": null,
+            "attempted": 6,
+            "successfulPrefix": [
+              0,
+              5
+            ],
+            "returned": 6
+          },
+          "textLength": 2,
+          "selected": {
+            "action": "type",
+            "target": null
+          }
+        },
+        "command": "type"
+      },
+      "name": "type-done"
+    },
+    {
+      "request": {
+        "args": {"value": "Aa"},
+        "command": "type"
+      },
+      "response": {
+        "result": "UNKNOWN",
+        "reason": "Keys pending",
+        "data": {
+          "dispatchStarted": true,
+          "keys": {
+            "lastReturned": {
+              "downTime": 100,
+              "mode": 1,
+              "keyCode": 59,
+              "metaState": 65,
+              "pending": false,
+              "eventTime": 100,
+              "index": 0,
+              "action": 0,
+              "returnedAt": 102,
+              "attempted": true,
+              "returned": true,
+              "callTime": 101
+            },
+            "stop": "pending",
+            "possibleDown": [
+              59,
+              29
+            ],
+            "cleanup": [],
+            "failure": null,
+            "plannedEvents": 6,
+            "omitted": {
+              "through": null,
+              "count": 0,
+              "from": null
+            },
+            "inFlight": {
+              "downTime": 103,
+              "mode": 1,
+              "keyCode": 29,
+              "metaState": 65,
+              "pending": true,
+              "eventTime": 103,
+              "index": 1,
+              "action": 0,
+              "attempted": true,
+              "callTime": 104
+            },
+            "attempted": 2,
+            "successfulPrefix": [
+              0,
+              0
+            ],
+            "returned": 1
+          },
+          "textLength": 2,
+          "snapshotError": "Request budget exhausted before snapshot delivery",
+          "selected": {
+            "action": "type",
+            "target": null
+          }
+        },
+        "command": "type"
+      },
+      "name": "type-pending"
+    },
+    {
+      "request": {
+        "args": {"value": "Aa"},
+        "command": "type"
+      },
+      "response": {
+        "result": "not sent",
+        "reason": "Keys unmappable",
+        "data": {
+          "dispatchStarted": false,
+          "keys": {
+            "lastReturned": null,
+            "stop": "unmappable",
+            "possibleDown": [],
+            "cleanup": [],
+            "failure": null,
+            "plannedEvents": null,
+            "omitted": {
+              "through": null,
+              "count": 0,
+              "from": null
+            },
+            "inFlight": null,
+            "attempted": 0,
+            "successfulPrefix": null,
+            "returned": 0
+          },
+          "textLength": 2,
+          "selected": {
+            "action": "type",
+            "target": null
+          }
+        },
+        "command": "type"
+      },
+      "name": "type-unmappable"
     },
     {
       "request": {
@@ -4955,6 +5391,25 @@
     "target": {"displayId": 0}
   },
   "vocabulary": {
+    "keys": [
+      "a",
+      "c",
+      "del",
+      "down",
+      "enter",
+      "escape",
+      "forward-del",
+      "left",
+      "move-end",
+      "move-home",
+      "right",
+      "tab",
+      "up",
+      "v",
+      "x",
+      "y",
+      "z"
+    ],
     "roles": [
       "button",
       "checkbox",
@@ -4967,6 +5422,10 @@
       "text",
       "textbox"
     ],
+    "modifiers": [
+      "alt",
+      "ctrl",
+      "shift"
     ],
     "actions": [
       "check",

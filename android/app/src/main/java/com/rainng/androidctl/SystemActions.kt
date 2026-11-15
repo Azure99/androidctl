@@ -3,9 +3,12 @@ package com.rainng.androidctl
 import android.accessibilityservice.AccessibilityService
 import android.annotation.SuppressLint
 import android.content.Intent
+import android.os.Process
 import android.os.SystemClock
 import android.view.InputDevice
 import android.view.KeyEvent
+import android.view.accessibility.AccessibilityNodeInfo
+import android.view.accessibility.AccessibilityWindowInfo
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -43,8 +46,8 @@ internal class SystemActions(
             when (run.command) {
                 "open" -> return open(run)
                 "notifications" -> notifications(run)
-                "key" -> key(run, keyCode(run))
-                "back" -> key(run, KeyEvent.KEYCODE_BACK)
+                "key", "type" -> keys(run, requestPlan(run))
+                "back" -> keys(run, KeyPlan.single(KeyEvent.KEYCODE_BACK))
                 "home" -> policyKey(run, KeyEvent.KEYCODE_HOME)
                 "recents" -> policyKey(run, KeyEvent.KEYCODE_APP_SWITCH)
                 else -> error("Unexpected system action: ${run.command}")
@@ -58,18 +61,8 @@ internal class SystemActions(
         return result
     }
 
-    fun keyCode(run: UiRun): Int {
-        if (!run.args.has("ref") && (run.args.optJSONObject("scope")?.length() ?: 0) > 0) {
-            throw Rejected("scope", "A scoped key requires a REF; omit scope for global input")
-        }
-        return when (run.args.optString("key")) {
-            "enter" -> KeyEvent.KEYCODE_ENTER
-            "tab" -> KeyEvent.KEYCODE_TAB
-            "del" -> KeyEvent.KEYCODE_DEL
-            "escape" -> KeyEvent.KEYCODE_ESCAPE
-            else -> throw Rejected("key", "Use key enter|tab|del|escape [REF]")
-        }
-    }
+    fun requestPlan(run: UiRun): List<KeyStroke>? =
+        if (run.command == "type") KeyPlan.text(run.args.getString("value")) else KeyPlan.chord(run.args.getString("key"))
 
     private fun notifications(run: UiRun): JSONObject {
         val automation = ui.automation(run)
@@ -92,17 +85,55 @@ internal class SystemActions(
         return state
     }
 
+    fun keys(
+        run: UiRun,
+        plan: List<KeyStroke>?,
+        target: JSONObject? = null,
+        data: JSONObject = JSONObject(),
+        wrap: (JSONObject) -> JSONObject = { it },
+        started: () -> Unit = {},
+    ): JSONObject {
         val state = ready(run)
+        val inputTarget = keyInputTarget(run, target, state)
+        val sender = ui.appInput.sender(inputTarget?.uid ?: Process.INVALID_UID)
+        val facts =
+            copy(data).apply {
+                inputTarget?.let { put("inputTarget", it.json()) }
+                if (run.command == "type") put("textLength", run.args.getString("value").length)
             }
+        return KeySequence(
+            run,
+            facts,
+            plan,
+            { frame ->
+                val event = prepareKey(frame, state.getInt("displayId"))
+                val send = { sender.send(event, frame.mode) }
+                send
+            },
+            { pending ->
+                ui.targetInputReady(run)
+                ui.beginDispatch(run, pending)
+            },
+            wrap,
+            started,
+        ).perform()
     }
 
-    fun key(
+    private fun keyInputTarget(
+        run: UiRun,
+        target: JSONObject?,
+        state: JSONObject,
+    ): InputTarget? {
+        if (target == null) {
+            requireExternalInputWindow(run)
+            return null
+        }
+        return ui.appInput.target(target.text("packageName"), "node", state.getInt("displayId"), state.getInt("userId"))
+    }
+
     private fun policyKey(
         run: UiRun,
         code: Int,
-        data: JSONObject = JSONObject(),
-        pending: JSONObject? = null,
-        started: (() -> Unit)? = null,
     ): JSONObject {
         val automation = ui.automation(run)
         val display = HiddenApi.displayId
@@ -124,7 +155,6 @@ internal class SystemActions(
             ).also { display.invoke(it, 0) }
         val pressed = event(KeyEvent.ACTION_DOWN)
         val released = event(KeyEvent.ACTION_UP)
-        started?.invoke()
         ui.dispatch(run, outcome(run.command, Outcome.UNKNOWN, "System policy key input pending"))
         var up = false
         val accepted =
@@ -140,7 +170,18 @@ internal class SystemActions(
     }
 
     @Suppress("DEPRECATION")
+    private fun requireExternalInputWindow(run: UiRun) {
+        val sampled = ui.platform(run).windows()
+        try {
+            val focused: AccessibilityWindowInfo =
+                sampled.singleOrNull { it.isFocused }
+                    ?: throw Rejected("sourceUnknown", "One current input-focus window is required before sending an App key")
+            val root: AccessibilityNodeInfo =
+                focused.root ?: throw Rejected("rootUnavailable", "Current input-focus window root is unavailable")
             requireExternalRoot(root.packageName?.toString(), ui.ownPackage)
+        } finally {
+            sampled.forEach { it.recycle() }
+        }
     }
 
     private fun open(run: UiRun): JSONObject {

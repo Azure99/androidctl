@@ -10,6 +10,7 @@ import typer
 
 from androidctl import app as cli
 from androidctl import (
+    input_keys,
     job_commands,
     node_facts,
     protocol,
@@ -270,11 +271,17 @@ CONTEXT_WAITS = {
     "gone-window-absent",
     "screen-change-directory-without-scope",
 }
+INPUT_ACTIONS = {
+    "node-key-target-mismatch": "not sent",
+    "key-up-failure": "UNKNOWN",
+    "global-back": "done",
+}
 COORDINATE_ADMISSION_ACTIONS = {
     "coordinate-protected": "protected",
     "coordinate-inspection-failed": "workerFailure",
     "node-touch-protected": "protected",
 }
+KEY_ACTIONS = {"chord-done", "type-done", "type-pending", "type-unmappable"}
 SCROLL_ACTIONS = {
     "scroll-until-initial-found": ("done", 0, False),
     "scroll-until-last-step-found": ("done", 1, True),
@@ -384,6 +391,8 @@ FILE_FAILURE_EXPECTED = {
             | COORDINATE_ADMISSION_ACTIONS.keys()
             | CONTEXT_ACTIONS
             | SCROLL_ACTIONS.keys()
+            | INPUT_ACTIONS.keys()
+            | KEY_ACTIONS
             | OPEN_ACTIONS
             | SESSION_CLOSE_ACTIONS.keys()
             | {
@@ -500,6 +509,10 @@ def test_device_shell_cleanup_overrides_the_public_exit_without_losing_execution
 def test_offline_selector_choices_match_device_classification_and_actions():
     assert sorted(ROLES) == WIRE_CONTRACT["vocabulary"]["roles"]
     assert sorted(LOCATE_ACTIONS) == WIRE_CONTRACT["vocabulary"]["actions"]
+    assert sorted(input_keys.KEYS) == WIRE_CONTRACT["vocabulary"]["keys"]
+    assert sorted(input_keys.MODIFIERS) == WIRE_CONTRACT["vocabulary"]["modifiers"]
+
+
 def test_sparse_defaults_and_action_names_match_the_device_contract():
     encoding = WIRE_CONTRACT["nodeEncoding"]
     assert_json(encoding["defaults"], node_facts.DEFAULTS)
@@ -743,6 +756,48 @@ def test_host_consumes_device_action_facts_including_pending_responses(name, cap
     lines = capsys.readouterr().out.splitlines()
     assert_json(parse_result_line(expected_lines[0]), parse_result_line(lines[0]))
     assert lines[1:] == expected_lines[1:]
+    assert_json(original, result.wire())
+
+
+@pytest.mark.parametrize(("name", "state"), INPUT_ACTIONS.items())
+def test_host_preserves_input_conditions_in_text_json_and_requested_action(
+    name, state, capsys
+):
+    sample = ACTION_RESULTS[name]
+    request = sample["request"]
+    result = Result.model_validate(sample["response"])
+    result.data["requested"] = ui_client.requested_action(
+        request["command"], request["args"]
+    )
+    original = result.wire()
+    assert result.result == state
+    assert result.data["dispatchStarted"] is True
+    assert "expect" not in request["args"]
+    assert "expect" not in result.data["requested"]
+    if name == "global-back":
+        assert "inputTarget" not in result.data
+        assert result.data["selected"] == {"action": "back", "target": None}
+        assert result.data["keys"]["returned"] == 2
+        assert result.data["keys"]["successfulPrefix"] == [0, 1]
+    elif name in {"node-key-target-mismatch", "key-up-failure"}:
+        assert result.data["inputTarget"]["uid"] == 10089
+        assert result.data["inputTarget"]["source"] == "node"
+    if name == "node-key-target-mismatch":
+        assert result.data["keys"]["failure"]["targetMismatch"] is True
+        assert "gesture" not in result.data
+    if name == "key-up-failure":
+        assert result.data["keys"]["successfulPrefix"] == [0, 0]
+        assert result.data["keys"]["failure"]["returned"] is False
+        assert result.data["keys"]["cleanup"][0]["returned"] is False
+    ui_output.result_line(result, result.command, Output())
+    lines = capsys.readouterr().out
+    receipt = parse_result_line(lines)
+    assert ("inputTarget" in receipt) == (name != "global-back" and not concise_gesture)
+    assert ("keys" in receipt) == (
+        name in {"global-back", "node-key-target-mismatch", "key-up-failure"}
+        and not concise_gesture
+    )
+    assert ('"cleanup":[{' in lines) == (name == "key-up-failure")
     assert_json(original, result.wire())
 
 
@@ -1020,6 +1075,31 @@ def test_scroll_until_real_wire_keeps_search_and_step_facts(name, capsys):
     if not dispatched:
         assert "step" not in result.data
     assert_json(original, result.wire())
+
+
+@pytest.mark.parametrize(
+    "name", ["chord-done", "type-done", "type-pending", "type-unmappable"]
+)
+def test_text_key_wire_keeps_actual_progress(name, capsys):
+    sample = ACTION_RESULTS[name]
+    result = Result.model_validate(sample["response"])
+    request = sample["request"]
+    result.data["requested"] = ui_client.requested_action(
+        request["command"], request["args"]
+    )
+    before = result.wire()
+    ui_output.result_line(result, request["command"], Output())
+    text = capsys.readouterr().out
+    receipt = parse_result_line(text)
+    assert ("keys" in receipt) is (result.result != "done")
+    if name.startswith("type"):
+        assert "Aa" not in text
+    assert result.wire() == before
+    if name == "type-pending":
+        assert result.data["keys"]["inFlight"]["index"] == 1
+    if name == "type-unmappable":
+        assert result.data["keys"]["attempted"] == 0
+        assert result.data["dispatchStarted"] is False
 
 
 @pytest.mark.parametrize("name", sorted(OPEN_ACTIONS))

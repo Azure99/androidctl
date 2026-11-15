@@ -397,6 +397,8 @@ class WireContractTest {
         return json(
             "roles" to JSONArray(roles),
             "actions" to JSONArray(actions),
+            "keys" to JSONArray(KeyPlan.keys.keys.sorted()),
+            "modifiers" to JSONArray(KeyPlan.modifiers.keys.sorted()),
         )
     }
 
@@ -917,6 +919,7 @@ class WireContractTest {
                 scrollResult(),
             ) + resultContextSamples() + observedTargetResults() + scrollUntilResults() + inputResults(target) +
                 coordinateAdmissionResults() +
+                globalBackResult() +
                 advertisedResults() +
                 rangeResults() + timelineResults() + keyResults() + activityResults() +
                 permissionPromptResults() + permissionPromptFailureResults() + displayReleaseResults(),
@@ -1051,6 +1054,69 @@ class WireContractTest {
             )
         }
 
+    private fun keyResults(): List<JSONObject> =
+        listOf("chord-done", "type-done", "type-pending", "type-unmappable").map { name ->
+            val command = if (name == "chord-done") "key" else "type"
+            val args = if (command == "key") json("key" to "ctrl+a") else json("value" to "Aa")
+            val plan =
+                when (name) {
+                    "type-unmappable" -> null
+                    "chord-done" -> KeyPlan.chord("ctrl+a")
+                    else ->
+                        listOf(
+                            KeyStroke(59, 0, 65),
+                            KeyStroke(29, 0, 65),
+                            KeyStroke(29, 1, 65),
+                            KeyStroke(59, 1),
+                            KeyStroke(29, 0),
+                            KeyStroke(29, 1),
+                        )
+                }
+            val fixture = KeyFixture(plan, command)
+            for (field in args.keys()) fixture.run.args.put(field, args.get(field))
+            fixture.run.select(command, key = args.text("key").takeIf { command == "key" })
+            var response: JSONObject? = null
+            val result =
+                fixture.execute(
+                    data =
+                        if (command ==
+                            "type"
+                        ) {
+                            json("textLength" to 2)
+                        } else {
+                            JSONObject()
+                        },
+                ) { frame ->
+                    if (name == "type-pending" &&
+                        frame.index == 1 &&
+                        frame.mode == InputSender.WAIT_FOR_RESULT
+                    ) {
+                        response = fixture.run.response(true)
+                    }
+                    InputReceipt(attempted = true, returned = true)
+                }
+            fixture.run.remember(result)
+            json(
+                "name" to name,
+                "request" to json("command" to command, "args" to args),
+                "response" to (response ?: fixture.run.response()),
+            )
+        }
+
+    private fun globalBackResult(): JSONObject {
+        val run = contractRun("back", JSONObject())
+        run.select("back")
+        val fixture = KeyFixture(KeyPlan.single(4), "back")
+        val result = fixture.execute()
+        run.begin(result)
+        run.remember(result)
+        return json(
+            "name" to "global-back",
+            "request" to json("command" to "back", "args" to JSONObject()),
+            "response" to run.response(),
+        )
+    }
+
     private fun rangeResults(): List<JSONObject> =
         listOf("range-matches", "range-differs", "range-unobservable").map { name ->
             val requested = if (name == "range-matches") 0.1 else 12.5
@@ -1142,6 +1208,36 @@ class WireContractTest {
                     ),
                 )
             }
+            run.remember(result)
+            json("name" to name, "request" to json("command" to command, "args" to args), "response" to run.response())
+        }
+
+    private fun inputResults(target: JSONObject): List<JSONObject> =
+        listOf("node-touch", "coordinate-touch", "node-key-target-mismatch", "key-up-failure").map { name ->
+            val command =
+                when (name) {
+                    else -> "key"
+                }
+            val args =
+                when (command) {
+                    "key" -> json("ref" to "e7", "key" to "enter")
+                }
+            val run = pointer?.run ?: contractRun(command, args)
+            run.select(
+                if (command == "click") "touch" else command,
+                target.takeIf { args.has("ref") },
+                args.text("key").takeIf { args.has("key") },
+            )
+            val fixture = KeyFixture(KeyPlan.single(66))
+            val result =
+                fixture.execute(data = json("inputTarget" to InputTarget("pkg", 10089, "node", 0, 0).json())) { frame ->
+                    if (name == "node-key-target-mismatch") {
+                        InputReceipt(attempted = true, mismatch = true)
+                    } else {
+                        InputReceipt(attempted = true, returned = frame.stroke.action == 0)
+                    }
+                }
+            run.begin(result)
             run.remember(result)
             json("name" to name, "request" to json("command" to command, "args" to args), "response" to run.response())
         }

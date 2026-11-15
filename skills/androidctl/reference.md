@@ -191,12 +191,6 @@ post-processing error preserves that result and its step facts. `actualValue` is
 for exact comparison, with hint text treated as empty. It can include App formatting
 or labels and does not expose the App's private model or saved value. Fill does not
 strip labels, normalize formatting or automatically refill.
-`key enter|tab|del|escape [REF]` requires a supplied ref already focused in the
-input-focus window. Without a ref it is global and rejects scope. Platform input
-and animation waits can exceed the budget, and effects can arrive after UNKNOWN;
-they do not revise that result or authorize repetition. Key completion does not
-verify animation completion or the App's business result.
-
 Read actual saved content before relying on it; expand the same file when the
 host's display is truncated. If a decision depends on a new PNG, wait for the image
 tool's result to reach the model before choosing the action. Independent operations

@@ -230,6 +230,8 @@ internal class UiPostAction(
 
         fun waitsForFirstTree(run: UiRun): Boolean =
             run.command in setOf("open", "click", "long-click", "action") ||
+                run.command == "key" &&
+                run.args.has("ref") ||
 
         fun usesCurrentBaseline(run: UiRun): Boolean =
             run.command in setOf("back", "home", "recents", "notifications", "open") ||

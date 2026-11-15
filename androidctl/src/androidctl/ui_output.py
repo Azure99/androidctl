@@ -123,6 +123,8 @@ def result_line(
     parts.extend(input_facts(result.data, concise_success=concise_success))
     parts.extend(action_callback_facts(result.data))
     parts.extend(launch_facts(result, command))
+    if command == "type" and result.result != "done" and "textLength" in result.data:
+        parts.append("textLength=" + str(result.data["textLength"]))
     if result.data.get("predicate"):
         predicate = result.data["predicate"]
         if (
@@ -500,6 +502,8 @@ def input_facts(data: dict[str, Any], *, concise_success: bool = False) -> list[
     return [
         field + "=" + compact(data[field])
         for field in (
+            "inputTarget",
+            "keys",
             "reveal",
         )
         if field in data and not concise_success
@@ -534,6 +538,13 @@ def selection_lines(
             and selected.get("action")
             and expected_action != selected["action"]
             and not mapped_scroll_route(requested, selected)
+        ):
+            changed = True
+        if (
+            not compound
+            and requested.get("key")
+            and selected.get("key")
+            and requested["key"] != selected["key"]
         ):
             changed = True
     if not changed:

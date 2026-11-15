@@ -36,6 +36,7 @@ internal class UiBackend(
     val ownPackage: String = context.packageName
     val shellContext by lazy { context.createPackageContext("com.android.shell", 0) }
     val packages get() = shellContext.packageManager
+    val appInput = AppInput(context, this)
     val connectionGeneration: Int get() = generation
 
     private val visuals = VisualInput(this, randomStart())
@@ -182,6 +183,7 @@ internal class UiBackend(
         args: JSONObject,
     ) {
         if (command == "scroll-until") validateScrollUntil(args)
+        InputRequest.validate(command, args)
         NodeActions.validate(command, args)
         if (command == "range") NodeRange.validate(args)
         val scope = UiScope.normalize(args.optJSONObject("scope") ?: JSONObject())
@@ -204,13 +206,6 @@ internal class UiBackend(
                     outcome("screenshot")
                 }
                 "tap", "swipe" -> visuals.perform(run)
-                "key" ->
-                    if (run.args.has("ref")) {
-                        val code = system.keyCode(run)
-                        actions.key(run) { system.key(run, code) }
-                    } else {
-                        system.perform(run)
-                    }
         val result = observedOperation(run)
         finish(run, result)
     }
@@ -234,10 +229,18 @@ internal class UiBackend(
             "locate" -> actions.locate(run)
             "wait" -> waitUiCondition(this, run)
             "scroll-until" -> actions.scrollUntil(run)
+            "key", "type" -> textOrKey(run)
             in RpcMethods.SYSTEM_ACTIONS -> system.perform(run)
             else -> actions.act(run)
         }
 
+    private fun textOrKey(run: UiRun): JSONObject =
+        if (run.args.has("ref")) {
+            val plan = system.requestPlan(run)
+            actions.key(run) { target -> system.keys(run, plan, target) }
+        } else {
+            system.perform(run)
+        }
 
     private fun finish(
         run: UiRun,
