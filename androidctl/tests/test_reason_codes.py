@@ -19,6 +19,10 @@ PYTHON_FORWARDED = {
 KOTLIN_FORWARDED = {
     "ClipboardProjection.kt": {"worst"},
     "NetworkGateway.kt": {"client.rejection))"},
+    "NotificationProjection.kt": {
+        "worstText",
+        'notificationDiagnostic(getString("code"))',
+    },
     "TreeCollector.kt": {"it"},
     "UiActions.kt": {"limits.first()"},
     "UiCondition.kt": {"code", "limits.first()"},

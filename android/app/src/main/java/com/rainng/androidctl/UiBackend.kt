@@ -43,6 +43,7 @@ internal class UiBackend(
     private val actions = UiActions(this)
     private val system = SystemActions(this)
     private val publication = UiPublication(this, sessions, visuals)
+    private val notifications = NotificationOperations()
     val targets = TargetManagement(this, sessions, executor)
 
     private val pendingCleanup = mutableListOf<PendingUiCleanup>()
@@ -57,6 +58,7 @@ internal class UiBackend(
             )
         }
 
+    val notificationCleanupFailure: String? get() = notifications.cleanupFailure
 
     fun submitEnter(
         run: UiRun,
@@ -130,6 +132,14 @@ internal class UiBackend(
             } catch (error: Exception) {
                 if (ImageRegion.requested(run.command, run.args) || run.command in ClipboardMethods.commands) {
                     run.remember(run.failure(error))
+                } else if (run.command in NotificationMethods.commands) {
+                    run.remember(
+                        outcome(
+                            run.command,
+                            Outcome.NOT_SENT,
+                            notificationDiagnostic(message(error)),
+                        ).put("error", notificationProblem(error)),
+                    )
                 } else {
                     finish(run, run.failure(error))
                 }
@@ -191,6 +201,7 @@ internal class UiBackend(
         args: JSONObject,
     ) {
         if (command == "scroll-until") validateScrollUntil(args)
+        NotificationMethods.validate(command, args)
         ClipboardMethods.validate(command, args)
         ImageFormat.validateRequest(command, args)
         ImageMarks.validateRequest(command, args)
@@ -221,6 +232,17 @@ internal class UiBackend(
                 { current(run) },
                 { pending -> dispatch(run, pending) },
             ).execute { HiddenApi.currentUser.invoke(null) as Int }
+            return
+        }
+        if (run.command in NotificationMethods.commands) {
+            val result =
+                notifications.execute(
+                    run,
+                    { current(run) },
+                    { HiddenApi.currentUser.invoke(null) as Int },
+                    operation = { read -> readNotifications(run, { current(run) }, read) },
+                )
+            finish(run, result)
             return
         }
         if (run.command == "apps") {
@@ -587,6 +609,8 @@ internal class UiBackend(
             try {
                 lease.expiry?.recordTasks(lease) { expiryTasks(shellContext) }
                 clean(pending, SystemClock.elapsedRealtime() + CLEANUP_MS)
+            } finally {
+                notifications.endLease()
             }
         }
     }

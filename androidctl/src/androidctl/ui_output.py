@@ -43,6 +43,13 @@ COMMAND_FIELDS: dict[str, tuple[tuple[str, ...], tuple[str, ...]]] = {
             ("read", "clipboard", "write", "readback"),
         ),
     ),
+    **dict.fromkeys(
+        NOTIFICATION_READS,
+        (
+            ("supportedCount", "deliveredCount", "omittedCount", "partial", "omitted"),
+            ("supportedCount", "deliveredCount", "omittedCount", "partial", "omitted"),
+        ),
+    ),
     "select": (
         ("beforeSelection", "afterSelection"),
         (
@@ -203,7 +210,14 @@ def result_line(
     parts.extend(image_facts(result))
     parts.extend(delivery_problem_facts(result, command))
     parts.extend(unknown_facts(result, command))
+    if command in NOTIFICATION_READS:
+        parts.extend(declared_field_facts(result, command))
+        if result.error is not None and result.error.message != result.reason:
+            parts.append("errorMessage=" + structured_json(result.error.message))
     output.echo("; ".join(parts) + output.context(result))
+    if command in NOTIFICATION_READS:
+        for item in result.data.get("notifications", []):
+            output.echo("notification=" + structured_json(item))
     for line in selection_lines(result.data, compound=compound, steps=steps):
         output.echo(line)
 

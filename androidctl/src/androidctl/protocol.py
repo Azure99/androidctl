@@ -25,6 +25,7 @@ CONNECT_SECONDS = 5.0
 RPC_SECONDS = 10.0
 LOCAL_JOB_PREFIX = "t"
 UNCERTAIN_EXIT = 3
+NOTIFICATION_READS = {"notifications.list", "notifications.get"}
 CLIPBOARD_COMMANDS = {"clipboard.get", "clipboard.set", "clipboard.clear"}
 READ_ONLY_COMMANDS = {
     "clipboard.get",
@@ -33,6 +34,7 @@ READ_ONLY_COMMANDS = {
     "locate",
     "wait",
     "screenshot",
+} | NOTIFICATION_READS
 
 
 class WireModel(BaseModel):

@@ -19,6 +19,7 @@
     <string name="worker_snapshot">Status captured when this confirmation opened:</string>
     <string name="worker_identity">Worker %1$s</string>
     <string name="ui_cleanup">UI cleanup: %1$s</string>
+    <string name="notification_cleanup">Notification listener unregister was not confirmed; it may remain registered: %1$s</string>
     <string name="helper_jobs">Helpers: %1$s</string>
     <string name="battery_unrestricted">Battery optimization: unrestricted</string>
     <string name="battery_optimized">Battery optimization: enabled</string>

@@ -195,6 +195,7 @@ internal class UiRun(
         when (command) {
             "wake", "apps" -> "Request budget exhausted before the $command receipt"
             in ClipboardMethods.commands -> "Request budget exhausted before a clipboard receipt"
+            in NotificationMethods.commands -> "Request budget exhausted before a notification receipt"
             "screenshot" -> "Request budget exhausted before image production"
             else -> "Request budget exhausted; snapshot unavailable"
         }

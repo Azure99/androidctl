@@ -164,7 +164,12 @@ class WorkerService(
             "session" to session,
             "helpers" to shell.snapshot(owner),
             "capabilities" to ui.capabilities(owner),
-            "diagnostics" to json("uiCleanup" to ui.cleanupFailure, "maintenance" to JSONObject(maintenanceFailures)),
+            "diagnostics" to
+                json(
+                    "uiCleanup" to ui.cleanupFailure,
+                    "notificationCleanup" to ui.notificationCleanupFailure,
+                    "maintenance" to JSONObject(maintenanceFailures),
+                ),
         )
 
     // Binder returns structured platform failures to the gateway.

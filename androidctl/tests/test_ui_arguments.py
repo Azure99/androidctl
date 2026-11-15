@@ -73,6 +73,11 @@ def captured_ui_calls(monkeypatch):
             "androidctl snapshot --screenshot",
             ["snapshot", "--screenshot"],
         ),
+        (
+            ["notifications", "get", ""],
+            "androidctl notifications get -- '0|com.example.app|1|null|10123'",
+            ["notifications", "get", "--", "0|com.example.app|1|null|10123"],
+        ),
     ],
 )
 def test_argument_rejections_offer_usable_cli_examples(
@@ -156,6 +161,7 @@ def test_only_reference_parameters_drop_the_at_prefix(
 @pytest.mark.parametrize(
     ("arguments", "field"),
     [
+        (["notifications", "get", "@key"], "key"),
         (["tap", "1", "2", "--image", "@image"], "image"),
     ],
 )

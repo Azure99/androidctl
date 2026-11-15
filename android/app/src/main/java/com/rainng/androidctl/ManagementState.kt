@@ -138,12 +138,14 @@ internal data class HelperStatus(
 
 internal data class WorkerDiagnostics(
     val uiCleanup: String?,
+    val notificationCleanup: String?,
     val maintenance: Map<String, String>,
 ) {
     companion object {
         fun fromJson(value: JSONObject): WorkerDiagnostics =
             WorkerDiagnostics(
                 value.nullableString("uiCleanup"),
+                value.nullableString("notificationCleanup"),
                 value.getJSONObject("maintenance").let { entries -> entries.keys().asSequence().associateWith(entries::getString) },
             )
     }

@@ -32,6 +32,7 @@ class ManagementStateTest {
                 getJSONObject("session").put("name", JSONObject.NULL).put("leaseId", JSONObject.NULL).put("ui", 2)
                 getJSONObject("diagnostics")
                     .put("uiCleanup", "UiAutomation disconnect failed")
+                    .put("notificationCleanup", "Notification listener unregister failed")
             }
         val worker = WorkerStatus.fromJson(source)
         val state = ManagementState(executor = AttachedWorker("worker", worker))
@@ -39,6 +40,8 @@ class ManagementStateTest {
         assertTrue(observed.getJSONObject("session").isNull("leaseId"))
         assertEquals(2, observed.getJSONObject("session").getInt("ui"))
         assertEquals("UiAutomation disconnect failed", observed.getJSONObject("diagnostics").getString("uiCleanup"))
+        assertEquals("Notification listener unregister failed", worker.diagnostics.notificationCleanup)
+        assertEquals("Notification listener unregister failed", observed.getJSONObject("diagnostics").getString("notificationCleanup"))
         assertTrue(state.executorControlsEnabled)
     }
 

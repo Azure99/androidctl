@@ -189,6 +189,14 @@ def emit_status(facts: dict[str, Any], output: Output) -> None:
         },
         output,
     )
+    emit_fields(
+        {
+            key: value
+            for key, value in facts.get("diagnostics", {}).items()
+            if key != "maintenance" or value
+        },
+        output,
+    )
 
 
 def emit_diagnostics(result: Result, output: Output) -> None:
@@ -1053,9 +1061,15 @@ def main() -> None:
             message = "Missing command; choose " + ", ".join(
                 context.command.list_commands(context)
             )
-            and not any(
-                option in parameter.opts + parameter.secondary_opts
-                for parameter in context.command.params
+        elif (
+            isinstance(error, NoSuchOption)
+            and command == "notifications get"
+            and error.option_name.startswith("-")
+            and error.option_name[1:].isdigit()
+        ):
+            message += (
+                "; put -- before a notification KEY beginning with '-': "
+                "androidctl notifications get -- KEY"
             )
         elif isinstance(error, MissingParameter) and error.param is not None:
             if command == "fill" and error.param.name == "values":

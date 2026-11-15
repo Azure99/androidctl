@@ -696,6 +696,7 @@ def test_action_and_reading_help_describe_only_their_own_options():
         ),
         (["wait", "--gone", "--contains", "x"], "--gone requires"),
         (["wait", "--contains", ""], "nonempty wait condition"),
+        (["notifications", "get", "-1|a|7|null|1"], "notifications get -- KEY"),
     ],
 )
 def test_invalid_conditions_and_negative_notification_keys_offer_specific_fixes(
@@ -706,6 +707,16 @@ def test_invalid_conditions_and_negative_notification_keys_offer_specific_fixes(
     assert result["result"] == "not sent"
     assert result["error"]["code"] == "arguments"
     assert hint in result["reason"]
+
+
+@pytest.mark.parametrize("option", ["--timeuot", "-t"])
+def test_misspelled_notification_options_do_not_suggest_treating_them_as_keys(
+    monkeypatch, capsys, option
+):
+    run_main(monkeypatch, ["notifications", "get", option, "5s"])
+    output = capsys.readouterr().out
+    assert "No such option" in output
+    assert "notifications get -- KEY" not in output
 
 
 @pytest.mark.parametrize(

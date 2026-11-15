@@ -7754,4 +7754,241 @@
     "HELPER_PAYLOAD_BYTES": 2040,
     "MAX_RUN_MS": 600000
   },
+  "notificationResults": [
+    {
+      "request": {
+        "args": {"timeoutMs": 5000},
+        "command": "notifications.list"
+      },
+      "response": {
+        "result": "done",
+        "reason": null,
+        "data": {
+          "supportedCount": 1,
+          "omitted": [],
+          "deliveredCount": 1,
+          "omittedCount": 0,
+          "partial": false,
+          "notifications": [{
+            "isGroupSummary": false,
+            "actionCount": 1,
+            "package": "example.notify",
+            "channel": "messages",
+            "flags": 0,
+            "title": null,
+            "userId": 0,
+            "groupKey": "0|example.notify|g:thread",
+            "uid": 10123,
+            "overrideGroupKey": null,
+            "postTime": 1770000000123,
+            "omitted": [],
+            "id": 7,
+            "tag": null,
+            "text": "正文\n第二行",
+            "category": null,
+            "partial": false,
+            "key": "0|example.notify|7|null|10123",
+            "group": "thread"
+          }]
+        },
+        "command": "notifications.list"
+      },
+      "name": "list-current"
+    },
+    {
+      "request": {
+        "args": {
+          "timeoutMs": 5000,
+          "key": "0|example.notify|7|null|10123"
+        },
+        "command": "notifications.get"
+      },
+      "response": {
+        "result": "done",
+        "reason": null,
+        "data": {
+          "supportedCount": 1,
+          "omitted": [],
+          "deliveredCount": 1,
+          "omittedCount": 0,
+          "partial": false,
+          "notifications": [{
+            "isGroupSummary": false,
+            "actionCount": 1,
+            "package": "example.notify",
+            "textLines": [
+              "第一行",
+              null,
+              "line\n2"
+            ],
+            "channel": "messages",
+            "flags": 0,
+            "title": null,
+            "userId": 0,
+            "subText": null,
+            "groupKey": "0|example.notify|g:thread",
+            "bigText": null,
+            "remoteInputHistory": null,
+            "uid": 10123,
+            "overrideGroupKey": null,
+            "postTime": 1770000000123,
+            "omitted": [],
+            "id": 7,
+            "tag": null,
+            "text": "正文\n第二行",
+            "category": null,
+            "actions": [{
+              "omitted": [],
+              "title": "回复",
+              "partial": false
+            }],
+            "partial": false,
+            "key": "0|example.notify|7|null|10123",
+            "group": "thread"
+          }]
+        },
+        "command": "notifications.get"
+      },
+      "name": "get-current"
+    },
+    {
+      "request": {
+        "args": {
+          "timeoutMs": 5000,
+          "key": "0|example.notify|7|null|10123"
+        },
+        "command": "notifications.get"
+      },
+      "response": {
+        "result": "done",
+        "reason": null,
+        "data": {
+          "supportedCount": 1,
+          "omitted": [],
+          "deliveredCount": 1,
+          "omittedCount": 0,
+          "partial": false,
+          "notifications": [{
+            "isGroupSummary": false,
+            "actionCount": 1,
+            "package": "example.notify",
+            "textLines": [
+              "第一行",
+              null,
+              "line\n2"
+            ],
+            "channel": "messages",
+            "flags": 0,
+            "title": null,
+            "userId": 0,
+            "subText": null,
+            "groupKey": "0|example.notify|g:thread",
+            "bigText": null,
+            "remoteInputHistory": null,
+            "uid": 10123,
+            "overrideGroupKey": null,
+            "postTime": 1770000000123,
+            "omitted": [],
+            "id": 7,
+            "tag": null,
+            "text": null,
+            "category": null,
+            "actions": [{
+              "omitted": [],
+              "title": "回复",
+              "partial": false
+            }],
+            "partial": false,
+            "key": "0|example.notify|7|null|10123",
+            "group": "thread"
+          }]
+        },
+        "command": "notifications.get"
+      },
+      "name": "get-custom-null"
+    },
+    {
+      "request": {
+        "args": {
+          "timeoutMs": 5000,
+          "key": "0|example.notify|7|null|10123"
+        },
+        "command": "notifications.get"
+      },
+      "response": {
+        "result": "done",
+        "reason": null,
+        "data": {
+          "supportedCount": 1,
+          "omitted": [],
+          "deliveredCount": 1,
+          "omittedCount": 0,
+          "partial": true,
+          "notifications": [{
+            "isGroupSummary": false,
+            "actionCount": 1,
+            "package": "example.notify",
+            "textLines": [
+              "第一行",
+              null,
+              "line\n2"
+            ],
+            "channel": "messages",
+            "flags": 0,
+            "title": null,
+            "userId": 0,
+            "subText": null,
+            "groupKey": "0|example.notify|g:thread",
+            "bigText": null,
+            "remoteInputHistory": null,
+            "uid": 10123,
+            "overrideGroupKey": null,
+            "postTime": 1770000000123,
+            "omitted": [{
+              "reason": "jsonBudget",
+              "unit": "utf16",
+              "field": "text",
+              "length": 200000
+            }],
+            "id": 7,
+            "tag": null,
+            "category": null,
+            "actions": [{
+              "omitted": [],
+              "title": "回复",
+              "partial": false
+            }],
+            "partial": true,
+            "key": "0|example.notify|7|null|10123",
+            "group": "thread"
+          }]
+        },
+        "command": "notifications.get"
+      },
+      "name": "get-text-omitted"
+    },
+    {
+      "request": {
+        "args": {
+          "timeoutMs": 5000,
+          "key": "0|example.notify|7|null|10123"
+        },
+        "command": "notifications.get"
+      },
+      "response": {
+        "result": "failed",
+        "reason": "The exact notification key was not present in this read",
+        "data": {
+          "supportedCount": 0,
+          "omitted": [],
+          "deliveredCount": 0,
+          "omittedCount": 0,
+          "partial": false,
+          "notifications": []
+        },
+        "command": "notifications.get"
+      },
+      "name": "get-not-present"
+    }
+  ]
 }

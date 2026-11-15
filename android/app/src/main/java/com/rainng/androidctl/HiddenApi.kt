@@ -2,6 +2,7 @@ package com.rainng.androidctl
 
 import android.annotation.SuppressLint
 import android.app.UiAutomation
+import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.os.Bundle
@@ -84,6 +85,14 @@ import java.util.concurrent.ConcurrentHashMap
  *   listener.getBuffer(): ScreenshotHardwareBuffer; buffer.getHardwareBuffer(): HardwareBuffer,
  *   asBitmap(): Bitmap. WorkDisplay capture. [AOSP14/15/16 android.window.ScreenCapture;
  *   A17 r1 ScreenCaptureInternal; CaptureArgs.declaringClass selects the actual owner]
+ * - android.app.INotificationManager.Stub / android.service.notification.INotificationListener.Stub:
+ *   static asInterface(IBinder) returns their interface; manager.registerListener(INotificationListener,
+ *   ComponentName,int): void, unregisterListener(INotificationListener,int): void,
+ *   getActiveNotificationsFromListener(INotificationListener,String[],int): ParceledListSlice.
+ *   NotificationAccess registration/read/cleanup. [manager AOSP14/15/16, listener A16 AIDL]
+ *   NotificationListenerService: static final TRIM_FULL: int [AOSP16 hidden/removed SystemApi];
+ *   android.os.UserHandle.getIdentifier(): int [SDK36 SystemApi]. NotificationAccess requests TRIM_FULL;
+ *   NotificationOperations filters users.
  * - android.content.IClipboard.Stub: static asInterface(IBinder): IClipboard;
  *   getPrimaryClip(String,String,int,int): ClipData, setPrimaryClip(ClipData,String,String,int,int):
  *   void, clearPrimaryClip(String,String,int,int): void. ClipboardAccess explicit read/write. [AOSP14]
@@ -110,7 +119,33 @@ internal object HiddenApi {
     val supportsMultiWindow: Method by lazy {
         Class.forName("android.app.ActivityTaskManager").getMethod("supportsMultiWindow", Context::class.java)
     }
+    const val NOTIFICATION_LISTENER_DESCRIPTOR = "android.service.notification.INotificationListener"
+    private val notificationManager: Class<*> by lazy { Class.forName("android.app.INotificationManager") }
+    private val notificationListener: Class<*> by lazy { Class.forName(NOTIFICATION_LISTENER_DESCRIPTOR) }
+    val notificationInterface: Method by lazy {
+        Class.forName("android.app.INotificationManager\$Stub").getMethod("asInterface", IBinder::class.java)
+    }
+    val notificationListenerInterface: Method by lazy {
+        Class.forName("$NOTIFICATION_LISTENER_DESCRIPTOR\$Stub").getMethod("asInterface", IBinder::class.java)
+    }
+    val registerNotificationListener: Method by lazy {
+        notificationManager.getMethod("registerListener", notificationListener, ComponentName::class.java, Int::class.javaPrimitiveType)
+    }
+    val unregisterNotificationListener: Method by lazy {
+        notificationManager.getMethod("unregisterListener", notificationListener, Int::class.javaPrimitiveType)
+    }
+    val activeNotifications: Method by lazy {
+        notificationManager.getMethod(
+            "getActiveNotificationsFromListener",
+            notificationListener,
+            Array<String>::class.java,
+            Int::class.javaPrimitiveType,
+        )
+    }
     val parceledListContents: Method by lazy { Class.forName("android.content.pm.ParceledListSlice").getMethod("getList") }
+    val notificationTrimFull: Int by lazy {
+        Class.forName("android.service.notification.NotificationListenerService").getField("TRIM_FULL").getInt(null)
+    }
     const val CALLBACK_DESCRIPTOR = "android.view.accessibility.IAccessibilityInteractionConnectionCallback"
 
     private val node = AccessibilityNodeInfo::class.java

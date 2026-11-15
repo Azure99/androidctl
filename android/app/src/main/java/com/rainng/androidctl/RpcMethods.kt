@@ -18,7 +18,7 @@ internal object RpcMethods {
     val ALLOWED_WHILE_STOPPING = setOf("job.get", "job.cancel", "output.read", "file.get", "file.cancel", "file.chunk", "file.finish")
 
     // UI mutation policy differs from query scheduling: wait still occupies the UI executor.
-    val UI_READ_ONLY = setOf("snapshot", "locate", "wait", "screenshot", "apps")
+    val UI_READ_ONLY = setOf("snapshot", "locate", "wait", "screenshot", "apps", "clipboard.get") + NotificationMethods.commands
     val DEVICE_UI_COMMANDS = setOf("wake")
     val SYSTEM_ACTIONS = setOf("open", "back", "home", "recents", "notifications", "key")
     val SESSION_COMMANDS = setOf("session.open", "session.close", "session.takeover")
@@ -54,6 +54,9 @@ internal object RpcMethods {
         command: String,
         args: JSONObject,
     ): Boolean =
+        if (command in NotificationMethods.commands) {
+            false
+        } else {
             command in UI_COMMANDS &&
                 !ImageRegion.requested(command, args) &&
                 command != "wake" &&

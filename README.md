@@ -98,6 +98,10 @@ blocks a sideloaded app's service as a restricted setting,
 open AndroidCtl's App info menu and allow restricted settings before enabling it.
 Gateway does not change this system service setting.
 
+Read current notification objects with `notifications list/get`, or expand the
+notification panel with bare `notifications`.
+See [notification commands](skills/androidctl/notifications.md).
+
 Use `androidctl select REF START END` for AX-text UTF-16 selection and
 `androidctl type REF "TEXT"` for key input. REF key input requires an already
 focused field. Check the field and saved business state independently; do not

@@ -70,6 +70,7 @@
   {"code": "method", "category": "report"},
   {"code": "nodeLimit", "category": "observe"},
   {"code": "noSnapshot", "category": "observe"},
+  {"code": "notificationsUnavailable", "category": "report"},
   {"code": "notReady", "category": "alternative"},
   {"code": "offset", "category": "report"},
   {"code": "output", "category": "report"},

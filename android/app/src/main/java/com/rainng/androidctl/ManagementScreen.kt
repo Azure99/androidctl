@@ -141,6 +141,9 @@ private fun GatewayControls(
 private fun ExecutorDiagnostics(facts: ManagementState) {
     facts.executor?.status?.diagnostics?.let { diagnostics ->
         diagnostics.uiCleanup?.let { Text(stringResource(R.string.ui_cleanup, it), color = MaterialTheme.colorScheme.error) }
+        diagnostics.notificationCleanup?.let {
+            Text(stringResource(R.string.notification_cleanup, it), color = MaterialTheme.colorScheme.error)
+        }
         diagnostics.maintenance.forEach { (key, value) -> Text("$key: $value", color = MaterialTheme.colorScheme.error) }
     }
 }

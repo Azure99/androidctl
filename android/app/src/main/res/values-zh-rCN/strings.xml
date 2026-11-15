@@ -19,6 +19,7 @@
     <string name="worker_snapshot">打开本次确认时取得的状态：</string>
     <string name="worker_identity">执行器 %1$s</string>
     <string name="ui_cleanup">UI 清理：%1$s</string>
+    <string name="notification_cleanup">通知监听器注销未确认，可能仍在登记：%1$s</string>
     <string name="helper_jobs">辅助任务：%1$s</string>
     <string name="battery_unrestricted">电池优化：不受限</string>
     <string name="battery_optimized">电池优化：已启用</string>

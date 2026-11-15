@@ -6,6 +6,7 @@ from pathlib import Path
 from typing import Annotated, Any, NoReturn
 
 import typer
+from typer.core import TyperGroup
 
 from . import activity_intents, input_keys
 from .cli_options import (
@@ -67,6 +68,36 @@ def deliver_invocation(invocation: UiInvocation, ctx: Any) -> NoReturn:
     )
     raise typer.Exit(execution.result.exit_code())
 
+
+class NotificationsGroup(TyperGroup):
+    """Keep the original panel command as a pure, executable group default."""
+
+    def validate_bare_options(self, ctx: Any, subcommand: bool) -> None:
+        if not subcommand:
+            return
+        for parameter in self.params:
+            if parameter.name is not None and parameter.name.startswith("_global_"):
+                continue
+            source = ctx.get_parameter_source(parameter.name)
+            if source is not None and source.name == "COMMANDLINE":
+                raise Fault(
+                    "arguments",
+                    f"{parameter.opts[0]} before a subcommand is a bare "
+                    "notifications option; put subcommand options after its name, "
+                    "for example: androidctl notifications list --timeout 5s",
+                )
+
+    def invoke(self, ctx: Any) -> Any:
+        try:
+            self.validate_bare_options(ctx, bool(ctx._protected_args or ctx.args))
+            result = super().invoke(ctx)
+            if isinstance(result, UiInvocation):
+                deliver_invocation(result, ctx)
+            return result
+        except Fault as error:
+            raise CommandFailure(
+                rejected(command_name(ctx), error), options(ctx).as_json
+            ) from error
 
 
 DEFAULT_TIMEOUT_MS = 5000
@@ -367,6 +398,66 @@ def register(app: typer.Typer) -> None:
     )
     def clipboard_clear(timeout: Timeout = DEFAULT_TIMEOUT_MS) -> UiInvocation:
         return UiInvocation("clipboard.clear", {"timeoutMs": timeout}, View())
+
+    notifications = typer.Typer(
+        cls=NotificationsGroup,
+        invoke_without_command=True,
+        no_args_is_help=False,
+        help="Read current notification objects; without a subcommand, "
+        "request panel expansion (panel state is not verified).",
+    )
+    app.add_typer(notifications, name="notifications")
+
+    @notifications.callback()
+    def notification_panel(
+        ctx: typer.Context,
+        timeout: Timeout = DEFAULT_TIMEOUT_MS,
+        settle_ms: Settle = DEFAULT_SETTLE_MS,
+        screenshot: Screenshot = False,
+        no_print: NoPrint = False,
+    ) -> UiInvocation | None:
+        if ctx.invoked_subcommand is not None:
+            return None
+        return run_action(
+            "notifications",
+            {},
+            timeout,
+            settle_ms,
+            screenshot,
+            no_print,
+        )
+
+    @notifications.command(
+        "list",
+        cls=UiCommand,
+        help="Read current user 0 and USER_ALL notification summaries "
+        "without UI capture.",
+    )
+    def notification_list(timeout: Timeout = DEFAULT_TIMEOUT_MS) -> UiInvocation:
+        return UiInvocation("notifications.list", {"timeoutMs": timeout}, View())
+
+    @notifications.command(
+        "get",
+        cls=UiCommand,
+        help="Read the current notification with this exact KEY, "
+        "including its text, messages, people and action titles. "
+        "For a KEY starting with -, use: "
+        "androidctl notifications get -- '-1|com.example.app|1|null|10123'",
+    )
+    def notification_get(
+        key: Annotated[str, typer.Argument(metavar="KEY")],
+        timeout: Timeout = DEFAULT_TIMEOUT_MS,
+    ) -> UiInvocation:
+        if not key:
+            raise Fault(
+                "arguments",
+                "Notification KEY must not be empty; copy a key from "
+                "androidctl notifications list, then use, for example: "
+                "androidctl notifications get -- '0|com.example.app|1|null|10123'",
+            )
+        return UiInvocation(
+            "notifications.get", {"key": key, "timeoutMs": timeout}, View()
+        )
 
     @app.command(
         "snapshot",

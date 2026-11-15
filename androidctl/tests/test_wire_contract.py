@@ -1237,6 +1237,31 @@ def test_text_key_wire_keeps_actual_progress(name, capsys):
         assert result.data["dispatchStarted"] is False
 
 
+@pytest.mark.parametrize(
+    "sample", WIRE_CONTRACT["notificationResults"], ids=lambda sample: sample["name"]
+)
+def test_notification_wire_preserves_objects_omissions_and_exit(sample, capsys):
+    result = Result.model_validate(sample["response"])
+    before = result.wire()
+    ui_output.result_line(result, result.command, Output(), observed=False)
+    text = capsys.readouterr().out
+    assert "run snapshot" not in text
+    assert "requested" not in result.data
+    assert "capture" not in result.data
+    assert "snapshotError" not in result.data
+    assert "cleanup=" not in text
+    assert "cleanup" not in result.data
+    if result.data.get("notifications"):
+        assert result.data["notifications"][0]["key"] in text
+        item = result.data["notifications"][0]
+        assert "selection" not in item
+    if sample["name"] == "get-text-omitted":
+        assert result.data["notifications"][0]["omitted"][0]["field"] == "text"
+        assert '"length":200000' in text
+        assert result.data["partial"] is True
+    assert result.wire() == before
+
+
 @pytest.mark.parametrize("name", sorted(CLIPBOARD_RESULTS))
 def test_clipboard_wire_preserves_structure_current_admission_and_write_receipts(
     name, capsys

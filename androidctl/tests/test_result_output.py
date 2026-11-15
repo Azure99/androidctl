@@ -634,17 +634,24 @@ def test_fill_without_device_step_results_keeps_compound_unknown_output(capsys):
         ("wait", None, "For a new sample, run snapshot"),
         ("clipboard.get", None, "Read-only reply unavailable; query again"),
         ("open", "unexpectedTaskMove", "apps were moved to the virtual display"),
+        (
+            "notifications.list",
+            "notifications",
+            "Read-only reply unavailable; query again",
+        ),
     ],
 )
 def test_unknown_guidance_has_no_period_before_appended_facts(
     capsys, command, error_code, guidance
 ):
+    notifications = command == "notifications.list"
     result = Result(
         command=command,
         result="UNKNOWN",
         reason="Reply unavailable",
         error=Fault(error_code, "Different message").problem if error_code else None,
         data={}
+        if notifications
         else {
             "context": {
                 "deviceSource": "sole",
@@ -657,6 +664,10 @@ def test_unknown_guidance_has_no_period_before_appended_facts(
     original = result.wire()
     ui_output.result_line(result, command, Output())
     first_line = capsys.readouterr().out.splitlines()[0]
+    suffix = (
+        '; errorMessage="Different message"'
+        if notifications
+        else '; device=phone(sole) session="task"(env)'
     )
     assert guidance + suffix in first_line
     assert ".;" not in first_line
@@ -1216,6 +1227,7 @@ def test_status_keeps_expiry_and_nonempty_cleanup_diagnostics(capsys):
             "capabilities": {"androidApi": 36},
             "diagnostics": {
                 "uiCleanup": "Unregister failed",
+                "notificationCleanup": "Listener cleanup failed",
                 "maintenance": {"sessionExpiry": "Timer failed"},
             },
         },
@@ -1227,6 +1239,7 @@ def test_status_keeps_expiry_and_nonempty_cleanup_diagnostics(capsys):
         "callerSession=expired",
         "androidApi=36",
         "uiCleanup=Unregister failed",
+        "notificationCleanup=Listener cleanup failed",
         'maintenance={"sessionExpiry": "Timer failed"}',
     ):
         assert fact in text
@@ -1788,6 +1801,7 @@ def test_action_change_without_a_baseline_does_not_use_the_snapshot_age(capsys):
         ("back", {}, {}),
         ("home", {}, {}),
         ("recents", {}, {}),
+        ("notifications", {}, {}),
         ("open", {}, {}),
         ("key", {"target": None}, {}),
         ("key", {"target": {"ref": "e15"}}, {}),
