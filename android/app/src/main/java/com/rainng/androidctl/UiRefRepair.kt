@@ -8,6 +8,7 @@ internal object UiRefRepair {
     private data class Match(
         val node: JSONObject,
         val score: Int,
+        val eligible: Boolean,
     )
 
     // At most one same-request repair, only after a definitely unsent first attempt rejects a changed target.
@@ -29,30 +30,36 @@ internal object UiRefRepair {
                 if (run.dispatchStarted) throw error
                 run.failure(error)
             }
-        if (first.getString("result") != Outcome.NOT_SENT || !repairable(run, first.optJSONObject("error")?.text("code"))) {
+        if (first.getString("result") != Outcome.NOT_SENT || !repairable(run, first.optJSONObject("error"))) {
             return first
         }
         run.remember(first)
-        val recovered =
-            run.measure("preWaitMs") {
-                snapshots.target(select(origin, capture()).getString("ref"))
-            }
+        val tree = run.measure("preWaitMs", capture)
+        run.repairedFrom(tree)
+        val recovered = run.measure("preWaitMs") { snapshots.target(select(origin, tree).getString("ref")) }
         run.clearUnsentAttempt()
         return action(recovered, "signature")
     }
 
-    private val repairableCodes = setOf("staleRef", "selectionChanged", "identityUnknown")
-
     private fun repairable(
         run: UiRun,
-        code: String?,
-    ): Boolean = !run.dispatchStarted && code in repairableCodes && run.budget.remaining() != 0L
+        error: JSONObject?,
+    ): Boolean {
+        val targetChanged =
+            when (error?.text("code")) {
+                "stale" -> error.text("subject") == "ref"
+                "changed" -> error.text("subject") == "selection"
+                "identityUnknown" -> true
+                else -> false
+            }
+        return !run.dispatchStarted && targetChanged && run.budget.remaining() != 0L
+    }
 
     fun select(
         source: JSONObject,
         tree: JSONObject,
     ): JSONObject {
-        if (tree.getBoolean("partial")) throw Rejected("identityUnknown", "Ref repair observation is incomplete")
+        if (!completeTree(tree)) throw Rejected("identityUnknown", "Ref repair observation is incomplete")
         val matches: List<Match> =
             tree
                 .getJSONArray("nodes")
@@ -61,11 +68,19 @@ internal object UiRefRepair {
                 .mapNotNull { match(source, it) }
                 .sortedByDescending { it.score }
         val best =
-            matches.firstOrNull()
-                ?: throw Rejected("staleRef", "No current target matches the original ref signature")
-        val second = matches.getOrNull(1)
-        if (second != null && best.score - second.score < 2) {
-            throw Rejected("ambiguous", "Original ref signature matches multiple current targets without a clear best match")
+            matches.firstOrNull { it.eligible }
+                ?: throw Rejected(
+                    "stale",
+                    "No current target matches the original ref signature; use the new observation or run snapshot",
+                    subject = "ref",
+                )
+        val competitor = matches.firstOrNull { it !== best }
+        if (competitor != null && best.score - competitor.score < 2) {
+            throw Rejected(
+                "ambiguous",
+                "Original ref signature has no clear best current match; inspect candidates before acting.\n" +
+                    UiSelector.ambiguity(matches.map { it.node }, incomplete = false),
+            )
         }
         return best.node
     }
@@ -102,15 +117,14 @@ internal object UiRefRepair {
         ) {
             return null
         }
-        val sharedActions = strings(source.optJSONArray("actions")).intersect(strings(node.optJSONArray("actions"))).size
+        val sharedActions = NodeActions.ids(source).intersect(NodeActions.ids(node)).size
         val nearBounds = closeBounds(source.optJSONArray("bounds"), node.optJSONArray("bounds"))
         val classAndRowMatch = sameClass && sameRow
         val supported = sharedActions > 0 || nearBounds || classAndRowMatch
-        if (anchors == 1 && !supported) return null
         val score =
             anchors * 8 + (if (sameClass) 3 else 0) + (if (sameRow) 3 else 0) +
-                sharedActions.coerceAtMost(2) * 2 + (if (nearBounds) 2 else 0)
-        return Match(node, score)
+                sharedActions.coerceAtMost(2) * 2
+        return Match(node, score, eligible = anchors > 1 || supported)
     }
 
     private fun same(
@@ -119,9 +133,6 @@ internal object UiRefRepair {
     ): Boolean = left.isNotBlank() && key(left) == key(right)
 
     private fun key(value: String): String = value.trim().replace(Regex("\\s+"), " ").lowercase(Locale.ROOT)
-
-    private fun strings(values: JSONArray?): Set<String> =
-        if (values == null) emptySet() else (0 until values.length()).map { values.getString(it) }.toSet()
 
     @Suppress("MagicNumber") // Compare all four coordinates with the reviewed total pixel-distance tolerance.
     private fun closeBounds(

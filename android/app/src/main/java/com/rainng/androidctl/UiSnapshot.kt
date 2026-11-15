@@ -19,6 +19,7 @@ internal class UiSnapshot {
     private val refs = UiRefs(randomStart())
     private var sequence = 0L
     private var targets = emptyMap<String, UiTarget>()
+    private var refreshBeforeFind = false
     var observation: JSONObject? = null
         private set
     val tree: JSONObject? get() = observation?.takeIf { it.has("nodes") }
@@ -54,10 +55,20 @@ internal class UiSnapshot {
             targets = assembled.targets
             observation = assembled.tree
             sequence = nextSequence
+            refreshBeforeFind = false
         }
         if (signals == null) change() else signals.sampleChanged(windows, change)
     }
 
+    fun defaultBaseline(
+        connection: Int,
+        displayId: Int,
+    ): JSONObject? =
+        tree?.takeIf {
+            completeTree(it) &&
+                it.optInt("connection", -1) == connection &&
+                it.optJSONObject("target")?.optInt("displayId", -1) == displayId &&
+                it.optJSONObject("selectionScope")?.length() == 0
         }
 
     fun targetOrNull(ref: String): UiTarget? = targets[ref]
@@ -77,6 +88,34 @@ internal class UiSnapshot {
 
     fun cachedObservation(): JSONObject = observation ?: throw Rejected("noSnapshot", "No current snapshot; run snapshot")
 
+    fun read(
+        args: JSONObject,
+        capture: () -> JSONObject,
+    ): JSONObject {
+        if (args.optBoolean("cached") && args.optBoolean("find") && refreshBeforeFind) {
+            args.put("cached", false)
+            args.put("scope", observation?.optJSONObject("selectionScope")?.let(::copy) ?: JSONObject())
+        }
+        return if (args.optBoolean("cached")) cachedObservation() else capture()
+    }
+
+    fun actionFinished(
+        run: UiRun,
+        result: JSONObject,
+    ) {
+        if (run.mayHaveDispatched(result)) {
+            val beforeSequence = run.beforeSequence
+            val postNodes =
+                run.observation
+                    ?.takeIf { beforeSequence == null || it.getLong("sequence") > beforeSequence }
+                    ?.optJSONArray("nodes")
+                    ?.objects()
+            refreshBeforeFind =
+                result.getJSONObject("data").text("settle") !in listOf("changed", "unchanged") ||
+                postNodes?.let { UiSemantics.loading(it) } == true
+        }
+    }
+
     fun cached(): JSONObject =
         tree ?: run {
             val issue = observation?.optJSONObject("treeProblem")
@@ -92,6 +131,7 @@ internal class UiSnapshot {
         val change = {
             targets = emptyMap()
             observation = null
+            refreshBeforeFind = false
         }
         if (signals == null) change() else signals.sampleChanged(emptySet(), change)
     }

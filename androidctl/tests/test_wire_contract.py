@@ -14,6 +14,7 @@ from androidctl import (
     node_facts,
     protocol,
     ui_client,
+    ui_output,
     ui_view,
 )
 from androidctl.cli_options import CliOptions
@@ -28,6 +29,7 @@ from ui_test_support import (
     load_wire_contract,
     observation,
     one_line,
+    parse_result_line,
 )
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -215,6 +217,14 @@ COMPOUND_EXPECTED = {
 
 ACTION_EXPECTED = {
     "plain-click": ("done", 0, ["click: done"]),
+    "platform-false": (
+        "failed",
+        1,
+        [
+            "click: failed; Platform returned false for the requested action; "
+            "dispatchStarted=true"
+        ],
+    ),
     "selector-click": ("done", 0, ["click: done; ref=e7"]),
     "coordinate-pending-at-expiry": (
         "UNKNOWN",
@@ -254,6 +264,12 @@ ACTION_EXPECTED = {
             '"name":"Results","bounds":[0,0,100,100],"windowId":1}}',
         ],
     ),
+}
+
+CONTEXT_ACTIONS = {
+    "ref-repair-refused",
+    "repair-ambiguous-click",
+}
 COORDINATE_ADMISSION_ACTIONS = {
     "coordinate-protected": "protected",
     "coordinate-inspection-failed": "workerFailure",
@@ -354,9 +370,18 @@ FILE_FAILURE_EXPECTED = {
             ACTION_RESULTS,
             ACTION_EXPECTED.keys()
             | COORDINATE_ADMISSION_ACTIONS.keys()
+            | CONTEXT_ACTIONS
             | OPEN_ACTIONS
             | SESSION_CLOSE_ACTIONS.keys()
             | {
+                "explicit-action-id",
+                "explicit-action-label",
+                "explicit-action-name",
+                "explicit-custom-name",
+                "reveal-offscreen",
+                "range-matches",
+                "range-differs",
+                "range-unobservable",
             },
         ),
         (FILE_FAILURES, FILE_FAILURE_EXPECTED.keys()),
@@ -694,8 +719,13 @@ def test_host_consumes_device_action_facts_including_pending_responses(name, cap
     original = result.wire()
     assert result.result == expected_result
     assert result.exit_code() == expected_exit
-    ui_client.result_line(result, result.command, Output())
-    assert capsys.readouterr().out.splitlines() == expected_lines
+    ui_output.result_line(result, result.command, Output())
+    lines = capsys.readouterr().out.splitlines()
+    assert_json(parse_result_line(expected_lines[0]), parse_result_line(lines[0]))
+    assert lines[1:] == expected_lines[1:]
+    assert_json(original, result.wire())
+
+
 @pytest.mark.parametrize(("name", "code"), COORDINATE_ADMISSION_ACTIONS.items())
 def test_host_preserves_coordinate_admission_failure_before_dispatch(
     name, code, capsys
@@ -793,6 +823,36 @@ def test_host_renders_device_file_failure_facts(name, capsys):
     assert stopped.value.exit_code == expected_exit
     assert capsys.readouterr().out.splitlines() == expected_lines
     assert_json(original, result.wire())
+
+
+@pytest.mark.parametrize("name", sorted(CONTEXT_ACTIONS))
+def test_host_consumes_production_context_without_replacing_execution_facts(
+    name, capsys
+):
+    result = Result.model_validate(ACTION_RESULTS[name]["response"])
+    original = result.wire()
+    ui_output.result_line(result, result.command, Output())
+    text = capsys.readouterr().out
+    receipt = parse_result_line(text)
+    elif name == "ref-repair-refused":
+        assert result.result == "not sent"
+        assert result.data["freshRepair"] is True
+        assert receipt["timing"] == "ref-repair"
+        assert ui_client.observation_body_needed(result.command, result)
+        assert not result.data.get("snapshotBeforeAction")
+        assert result.data["resolved"]["method"] == "original"
+        assert (
+            result.data["resolved"]["target"]["ref"]
+            == (ACTION_RESULTS[name]["request"]["args"]["ref"])
+        )
+        assert result.data["dispatchStarted"] is False
+    else:
+        assert result.result == "not sent"
+        assert result.error.code == "ambiguous"
+        assert "candidate ref=candidate1" in text
+        assert text.count("candidate ref=candidate1") == 1
+        assert "candidates omitted" in text
+    assert result.wire() == original
 
 
 @pytest.mark.parametrize("name", sorted(OPEN_ACTIONS))

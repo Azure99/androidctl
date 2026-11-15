@@ -38,6 +38,9 @@ internal object RpcMethods {
                 "collapse",
                 "dismiss",
                 "ime",
+                "action",
+                "reveal",
+                "range",
             )
 
     fun publishesObservation(

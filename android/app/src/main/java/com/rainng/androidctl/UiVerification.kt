@@ -19,6 +19,19 @@ internal class Verification(
 }
 
 internal object UiVerification {
+    fun requireOriginalIdentity(
+        original: JSONObject,
+        current: JSONObject,
+        afterValueWrite: Boolean = false,
+    ) {
+        val identity =
+            UiSemantics.identity(current)
+                ?: throw Rejected("identityUnknown", "Complete current selection identity is unavailable")
+        val expected = UiSemantics.identity(original)
+        val matches = if (afterValueWrite) expected?.copy(name = identity.name) == identity else expected == identity
+        if (!matches) throw Rejected("changed", "Original identity, name or row changed; run snapshot", subject = "selection")
+    }
+
     private fun state(
         action: UiAction,
         args: JSONObject,
@@ -50,6 +63,7 @@ internal object UiVerification {
         node: JSONObject,
     ): Verification {
         val verified = state(action, args, node)
+        if (action == UiAction.RANGE) return NodeRange.evaluate(args, node)
         val facts = JSONObject()
         if (verified == VerificationState.UNOBSERVABLE) {
             facts.put(
@@ -85,7 +99,15 @@ internal object UiVerification {
         val answer = copy(result)
         val facts = verified.json()
         val data = answer.getJSONObject("data")
-        for (field in listOf("verification", "actualValue", "checkedModel", "stateDescription", "verificationError")) {
+        for (field in listOf(
+            "verification",
+            "actualValue",
+            "checkedModel",
+            "stateDescription",
+            "verificationError",
+            "afterRange",
+            "afterName",
+        )) {
             data.remove(field)
             if (facts.has(field)) data.put(field, facts.get(field))
         }

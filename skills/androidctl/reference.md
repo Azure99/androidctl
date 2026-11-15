@@ -53,47 +53,29 @@ Known action/step facts remain even when delivery, interruption or cleanup fails
 | 3 | UNKNOWN | Dispatch, required receipt/verification or cleanup/persistence is uncertain. A known main result can remain done. |
 | 4 | still running | Query/cancel the original shell/transfer ID, or recheck daemon stop. |
 
-Follow the [UNKNOWN checklist](SKILL.md#unknown). For its snapshot-based UI
-resource release check, obtain each capture from the corresponding JSON
-`data.capture` or XML header's `source.capture`, for both the original UNKNOWN
-and the new snapshot. Both must share the worker UUID before the colon.
-For `--raw`, preserve its JSON result too; see the
-[same-sample diagnostics](#xml-defaults-and-gaps).
-The new snapshot must succeed on the same device/session without REF or
-`--cached`. Check JSON's explicit `snapshotCached=false`, or its equivalent
-omitted `source.snapshotCached` in this version's successful snapshot XML under
-the [exact default rules](#xml-defaults-and-gaps). Missing fields in other inputs
-do not establish false. A screenshot or unrelated old
-capture is insufficient. A partial sample can establish UI resource release,
-but cannot prove business absence or completion. Without the original capture,
-with a changed worker or after a failed snapshot, the check is inconclusive;
-waiting out the budget supplies no missing proof. Reliable business success
-permits continuing without this capture check. Read-only wait can be queried again.
 An explicit Result exit overrides defaults. Delivery errors change a computed
 zero to nonzero while preserving an existing nonzero/cleanup exit. Ordinary
 action-observation gaps alone do not change the main action result. A successfully
 printed plain body can replace only its automatic file; [other artifacts](images.md#files-and-delivery-failures)
 retain their requirements. Queued cleanup alone is not confirmed failure/release.
 
-Text headings use the same fixed command path as JSON `command`.
-Ordinary UI text results occupy one line with available action and verification
-facts, full `snapshotPath` / `imagePath`, image dimensions and delivery errors or
-warnings. String values use JSON quoting; embedded newlines stay escaped on that
-line. Done results omit `dispatchStarted=true` and each fill step's `sent=true`;
-explicit false and dispatch facts on non-done results remain visible. Missing
-dispatch facts on non-done results show unknown.
-A different existing ref or selected action expands Requested, Resolved, Selected
-and Verification target lines;
-refreshed names/bounds and ordinary selector resolution keep one line.
-Observed change uses `changed` / `semantic observation unchanged`, or
-`change=unknown` with its available reason; JSON retains comparison metadata.
-Missing facts are not inferred. `--print` then echoes the saved body. App lists and
-raw shell output retain their own lines.
 Do not repeat a known done action to repair delivery/cleanup. With no result line
 and a nonzero exit, preserve earlier results and treat the missing portion as
 UNKNOWN. Stdout failure may prevent any result line; retain the actual process
 exit. Late callbacks do not revise a terminal UNKNOWN.
 
+## UNKNOWN And Resource Release
+
+Follow the [homepage UNKNOWN rules](SKILL.md#unknown). For snapshot-based UI
+resource release, the original UNKNOWN capture and a new successful fresh
+snapshot on the same device/session must share the worker UUID before the colon
+in data.capture/source capture. The new snapshot must not use REF/--cached and
+must be uncached (snapshotCached=false, omitted in this version's normal text).
+A partial snapshot can establish resource release but not business absence.
+Without the original capture, with a changed worker or a failed fresh snapshot,
+this check is inconclusive. Elapsed time supplies no missing evidence.
+Reliable business success permits continuing without this capture check.
+Read-only wait can be queried again. Jobs use their own original-ID checks.
 
 ### JSON Field Guide
 
@@ -107,12 +89,7 @@ image, selection or container.
 | Field group | Read it for |
 | --- | --- |
 | `data.focus`, `fill`, `submit` | Fill reports separate focus/fill results and submit when requested. Failures before step results are recorded can omit them; text then shows `step results=unknown`. Fill and submit steps can contain `data.verification`, `actualValue`, `verificationError` and `verificationTarget`. Submit fields describe its pre-submit exact-value gate and do not overwrite fill facts. [Targets](#observations-and-targets) |
-| `data.requested`, `resolved` | Original target/action and the resolved target. `resolved.method` is original for a published ref, selector for selector discovery, or signature for same-request recovery; resolution does not prove admission or dispatch. |
-| `data.selected` | The single action's selected target/action. Selection alone does not prove dispatch. Global actions use target=null; key REF names its focus-admission target. Each fill step keeps its known selected and sent facts in its data. |
 | `data.focus.data.sent`, `fill.data.sent`, `submit.data.sent` | Whether that fill step entered dispatch. A later step that was not sent does not negate earlier dispatch. |
-| `data.dispatchStarted` | Whether any step entered dispatch. Missing device replies retain only known request facts and do not imply false dispatch. |
-| `data.verificationTarget`, `verification` | The object checked by a value operation, and matches/differs/unobservable. Combined steps keep their own fields; naming an object does not prove successful verification. |
-| `data.platform` | For semantic input receipts, `accepted` is the synchronous platform call's return value, `callback` is the platform action-completion callback value (null when unavailable), and `acceptedError` is an exception while obtaining acceptance. A positive receipt does not prove App business completion. |
 | `data.segments[]`, `cancel` | Coordinate input has no `data.platform`. Each event reports `returned` or `error` in `segments[]`; after UNKNOWN, the CANCEL attempt reports `accepted` or `error` in `cancel`. |
 | command/result/reason/error/exit | Fixed command path, primary outcome and explicit exit. |
 | requested/resolved/selected/dispatchStarted/platform | Resolution, actual selected route and dispatch/receipt facts. |
@@ -120,96 +97,27 @@ image, selection or container.
 | capture/snapshotCached/snapshotBeforeAction | Sample identity and timing; [observations](observations.md). |
 | context | Actual device/session selection sources; [connection](connection.md). |
 
-`resolved.target` and each non-null `selected.target` contain
-`{ref, role, name, windowId, bounds}`. Names keep the first 256 UTF-16 units,
-then append `... (N chars omitted)` when longer. Read the original observation
-for other node facts.
 Values are under data unless top-level in Result. Oversized readable values can
 be replaced with a named Summary containing preview, original UTF-16 length and
 omitted count; internal verification still uses the full value. A summary is
 
-Durations use nonnegative integers with `ms`, `s`, `m` or `h`; only `0` may
-omit its unit. Each option retains its own range. Use `--run` for shell/transfer
-execution limits and `--wait` for shell/transfer or `job get` waiting.
+## Budgets
 
-| Budget | Default / limit |
+Durations use nonnegative integers with ms/s/m/h; only 0 may omit the unit.
+
+| Budget | Default / accepted range |
 | --- | --- |
-| Ordinary UI | `5s`; explicit `--timeout` accepts `1ms`–`60s`. |
 | Standalone screenshot | `15s`; explicit timeout takes precedence. |
-| Action settling | `--settle` accepts `0`–`60s`, default cap `1500ms`; check/uncheck verification keeps the request budget. [Fill rules](#observations-and-targets) |
+| Ordinary UI --timeout | 5s / 1ms–60s. |
+| Action --settle | Cap 1500ms / 0–60s; check/uncheck verification uses the request budget. |
 | Shell execution / initial wait | 10s / 10s. |
 | Background shell execution / initial wait | 10m / 0. |
 | Transfer execution / initial wait | 10m / 10s. |
 | Shell/transfer --run | 1ms–10m. |
 | Shell/transfer/job get --wait | 0–60s; job get defaults to 0. Expiry does not cancel. |
 
-Connection, queueing, dispatch, callback, verification, observation and attachment
-delivery consume one remaining request budget, without restarting it at each step.
-An action's screenshot does not receive an extra 15 seconds. Requests return when
-complete. This budget is not a hard wall-clock CLI limit: local validation,
-decoding and file saving continue after complete attachments arrive, without a
-separate clock cutoff. Resources remain held until actual cleanup ends.
-Network requests and waiting for an occupied history lock keep the original
-deadline.
-
-The device checks the request's cutoff before entering the worker. This does not
-cancel an already started shell or file job; a later cancel request has its own
-budget.
-
-Measured JSON fields are `localConnectMs`, `deviceConnectMs`, `uiConnectMs`,
-`preWaitMs`, `settleMs`, `deliveryMs`. Unmeasured/reused connections omit their
-fields; cached reads do not replay old timing. `deliveryMs` covers fetching and
-local processing through file saving, before output encoding. Stages can overlap;
-they exclude subsequent reading/model work and cannot be added as total task time.
-
-`observedChange` compares the existing observation signatures of complete before/final
-endpoints in the same connection and actual scope. Missing or partial endpoints
-report unknown. Unchanged endpoints do not prove that no effects occurred between them. If an explicitly
-selected window was present before dispatch and is absent from the same
-connection's current default-display inventory, `absentWindow` identifies it and
-observation falls back to the default active scope. If that capture fails, the
-absence fact and error remain, and the old tree and attachments are unavailable.
-This does not prove the window
-closed or was destroyed. It neither repeats input nor redirects verification/IME.
-
-Refs resolve in the latest collected tree while node identity remains. For explicit
-REF actions, the App retains the target's current collected facts at action entry,
-before fresh action admission. Every successful fresh tree collection, including
-a partial sample, replaces the device's current facts even when the body omits
-that ref or delivery fails. These facts can differ from the last body received
-by the caller. Reading a node for admission does not itself replace the collected
-tree. `snapshot --cached`, `snapshot REF` and `find` do not collect new facts.
-If the ref is absent or unusable at entry, the action rejects without repair.
-If the entire first attempt is definitely not dispatched and rejects with staleRef,
-selectionChanged or identityUnknown, the App may make one repair attempt within
-the same request budget. Repair requires retained entry facts and a complete new
-observation, then selects a clear best match using name/ID and supporting facts.
-Conflicting nonempty names or row labels reject. This is a bounded selection aid,
-not a guarantee of business identity. UNKNOWN or any known dispatch never triggers
-repair. On a failed repair, error/reason can describe the repair failure while
-resolved/selected/verificationTarget still describe the first unsent attempt;
-these facts do not establish dispatch.
-`ref-unavailable` nodes have no usable ref. Filters (`--role`, `--name`, `--text`, `--id`) combine on one original
-node, with exact values and one XML-entity decode. Numeric entities decode only
-legal XML characters; literal candidates remain available. IDs accept full names or the
-suffix after `:id/`. A label maps to a parent only if it supplies that parent's
-name. Disabled/unavailable matches still count toward ambiguity; known invisible
-nodes do not. An earlier `--window` snapshot does not authorize a later action:
-repeat the matching explicit window for non-active targets.
-
-REF actions and selectors after discovery recheck the target's full identity
-and readiness through its ancestors. Admission does not repeat the whole-page
-uniqueness check. `observedChange` compares the published observation with the
-observation returned after the action.
-
-Actions wait for their target, with the current scroll-direction exception below,
-then dispatch once and normally return an observation.
 `locate` waits for the target's direct action readiness; check/uncheck can also use
 a qualified suggested row.
-A `notReady` reason explains the blocking condition checked for the target, or
-distinguishes no selector match from incomplete uniqueness. Before any completed
-check, it remains neutral.
-
 `scroll` accepts `forward`, `backward`, `up`, `down`, `left` or `right`; omitted
 direction defaults to `forward`.
 
@@ -228,19 +136,6 @@ This applies to REF actions and selectors after discovery. Observe again for
 current directions, or use a selector with `locate --action scroll-<dir>` to wait
 explicitly, then act on the ref returned at that time.
 
-`expand`, `collapse` and `dismiss` request the corresponding exposed platform
-action. Their names appear in `actions` and make the node a target, including when
-it is also clickable. Use the same name with `locate --action`; `done` confirms
-the platform receipt, so read the resulting observation to verify the App effect.
-These actions do not fall back to coordinates or expose custom actions.
-Noneditable, long-clickable nodes show `long-click` only when not clickable;
-editable nodes retain their full reported `actions` field.
-System actions without a before observation can stop sampling after two
-consecutive complete, identical, non-loading samples. At that stop, `settle` is
-`unsettled` and `observedChange` is `unknown`.
-`samplingStopped` means sampling stopped before the observation deadline because
-another sample was not expected to fit; the delivered fact is not a later recheck.
-
 Fill/check/uncheck require the original ref and full identity before dispatch.
 Check/uncheck also retain the verified control's ref and identity. After an ordinary
 fill is dispatched, verification permits a name change on the same unique source while
@@ -254,32 +149,6 @@ ordinary observation window for fill; check/uncheck verification can use the
 remaining request budget. Fill can verify a retained successful post-write sample
 even when a later collection fails: matches/done or differs/failed can coexist
 with the later top-level `snapshotError`.
-
-Dispatched check/uncheck verification reads the verification target's retained ref in each
-sample until that identity is lost. Its `actualValue`, `checkedModel` and
-`stateDescription`, when reported, belong to the sample used for verification.
-A matching no-op still uses the admission fresh read. Later collection failure
-can make verification unobservable and remove an earlier actualValue.
-If identity loss leaves a `rootUnavailable` tree in the default scope and ordinary
-settle and request time remain, one final observation is attempted. The original
-UNKNOWN and `verificationTarget` stay fixed; the delivered tree can show a later
-window.
-
-Already matching readable values require no input, even on disabled controls.
-Password masks prove neither equality nor a no-op; affirmative writes can be done
-with unobservable verification. Preserve the App's checked model/state description;
-platform binary values do not imply a business tri-state. If the control has no
-direct click action, check/uncheck can click its qualified collection row once and
-verify the row's unique checkable. A row label can be the requested target; resolved
-keeps that target, selected identifies the row click, and verificationTarget names
-the control. The row and control need usable refs and the row membership must be
-complete. A matching fresh control sends no input. The click may open details
-without changing the value; failed/UNKNOWN cannot undo that effect, and no second
-click or replacement target is attempted. An unchecked radio already
-meets uncheck; change a selected radio by selecting another option.
-For a complete unique target known to be a radio, `locate --action uncheck`
-rejects selected, mixed or unknown checked state before waiting for readiness.
-It reports `radioUncheck`/`not sent`/exit 2; locate does not make a later action atomic.
 
 `fill` reports separate focus/fill results and submit when requested. Failures
 before step results are recorded can omit them; text then shows `step results=unknown`.
@@ -409,3 +278,10 @@ Attempted touch failure tries one CANCEL and remains UNKNOWN, because cancellati
 does not erase earlier effects. Equal endpoints and `--duration` provide long press.
 Swipe duration accepts `50ms`–`5s` and defaults to `400ms`.
 
+Connection, queueing, dispatch, callback, verification, observation and attachments
+share remaining request time. An action image gets no extra 15s; settle does not
+extend timeout. Budgets do not hard-interrupt synchronous Binder/I/O; resources
+can remain busy after a response. Saving already-received data has its own
+reported deadline behavior; do not infer completion from time alone.
+Measured localConnectMs/deviceConnectMs/uiConnectMs/preWaitMs/settleMs/deliveryMs
+can overlap and exclude model/reading work; do not add them as total task time.

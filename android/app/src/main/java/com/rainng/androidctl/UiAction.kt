@@ -11,6 +11,7 @@ internal enum class UiAction(
     CHECK("check", AccessibilityNodeInfo.ACTION_CLICK),
     UNCHECK("uncheck", AccessibilityNodeInfo.ACTION_CLICK),
     FILL("fill", AccessibilityNodeInfo.ACTION_SET_TEXT),
+    RANGE("range", android.R.id.accessibilityActionSetProgress),
     FOCUS("focus", AccessibilityNodeInfo.ACTION_FOCUS),
     LONG_CLICK("long-click", AccessibilityNodeInfo.ACTION_LONG_CLICK),
     EXPAND("expand", AccessibilityNodeInfo.ACTION_EXPAND),
@@ -26,8 +27,13 @@ internal enum class UiAction(
     ;
 
     val changesChecked: Boolean get() = this == CHECK || this == UNCHECK
-    val verifiesValue: Boolean get() = this == FILL || changesChecked
-    val platformName: String get() = if (changesChecked) CLICK.wire else wire
+    val verifiesValue: Boolean get() = this == FILL || this == RANGE || changesChecked
+    val platformName: String get() =
+        when {
+            changesChecked -> CLICK.wire
+            this == RANGE -> "set-progress"
+            else -> wire
+        }
     val isScroll: Boolean
         get() =
             when (this) {
@@ -47,6 +53,7 @@ internal enum class UiAction(
                 "target does not expose the $platformName action"
             }
         }
+        if (this == RANGE && node.optJSONObject("rangeInfo") == null) return "target has no current range information"
         if (this == FILL && !node.optBoolean("editable")) return "target is not editable"
         if (this == IME && !node.getBoolean("focused")) return "target is not input-focused"
         if (changesChecked && !node.optBoolean("checkable")) return "target is not checkable"
@@ -72,9 +79,7 @@ internal enum class UiAction(
         if (this == FOCUS && node.getBoolean("focused")) return true
         if (isScroll) return UiScroll.route(node, this) != null
         val radio = UiSemantics.role(node) == Role.RADIO
-        val actions = node.getJSONArray("actions")
-        return (this == UNCHECK && radio) ||
-            (0 until actions.length()).any { actions.getString(it) == platformName }
+        return (this == UNCHECK && radio) || platformId in NodeActions.ids(node)
     }
 
     companion object {

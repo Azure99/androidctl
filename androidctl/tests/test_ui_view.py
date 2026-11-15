@@ -98,6 +98,21 @@ def test_detail_deduplication_uses_literal_containment_and_keeps_raw_facts(
     assert json.dumps(raw) == original
 
 
+@pytest.mark.parametrize("supported", [False, True])
+def test_offscreen_nodes_advertise_reveal_only_when_the_action_is_available(supported):
+    source = node(
+        "e1",
+        "text",
+        "Hidden",
+        clickable=False,
+        visible=False,
+        actions=[16908342] if supported else [],
+    )
+    attrs = ui_view.project({"nodes": [source]}, ref="e1")[0].attributes
+    assert ("reveal" in attrs.get("actions", [])) is supported
+    assert (attrs.get("ref") == "e1") is supported
+
+
 def test_find_folds_only_empty_ancestors_and_keeps_content_click_scroll_and_context():
     # UiSemantics.role projects passive LinearLayout/ViewGroup nodes as text.
     wrappers = [
@@ -432,41 +447,43 @@ def test_named_platform_actions_expose_targets_even_when_clickable(clickable):
         clickable=clickable,
         enabled=False,
         resourceId="example:id/panel",
-        actions=["expand", "dismiss", "action-2000001"],
+        actions=[262144, 1048576, 33554433],
     )
-    attrs = ui_view.attributes(target, all_nodes=False, boxes=False)
+    attrs = ui_view.attributes(target, boxes=False)
     assert attrs == {
         "ref": "e1",
-        "actions": "expand dismiss",
+        "actions": ["expand", "dismiss", {"name": "action-2000001"}],
         "id": "panel",
-        "disabled": "true",
+        "disabled": True,
+        **({"clickable": True} if clickable else {}),
     }
     target.update(refAvailable=False, refReason="incomplete")
-    attrs = ui_view.attributes(target, all_nodes=False, boxes=False)
+    attrs = ui_view.attributes(target, boxes=False)
     assert attrs["ref-unavailable"] == "incomplete"
     assert "ref" not in attrs
-    target.update(clickable=False, actions=["action-2000001"])
-    assert ui_view.attributes(target, all_nodes=False, boxes=False) == {}
+    target.update(
+        clickable=False,
+        actions=[33554433],
+    )
+    custom = ui_view.attributes(target, boxes=False)
+    assert custom["ref-unavailable"] == "incomplete"
+    assert custom["actions"] == [{"name": "action-2000001"}]
 
 
 @pytest.mark.parametrize(
-    ("editable", "clickable", "expected"),
-    [
-        (False, False, "long-click collapse"),
-        (False, True, "collapse"),
-        (True, False, "collapse long-click fill"),
-    ],
+    ("editable", "clickable"),
+    [(False, False), (False, True), (True, False)],
 )
-def test_long_click_discovery_keeps_its_narrow_rule(editable, clickable, expected):
+def test_all_current_actions_are_readable_on_public_targets(editable, clickable):
     target = node(
         "e1",
         editable=editable,
         clickable=clickable,
         longClickable=True,
-        actions=["collapse", "long-click", "fill"],
+        actions=[524288, 32, 2097152],
     )
-    attrs = ui_view.attributes(target, all_nodes=False, boxes=False)
-    assert attrs["actions"] == expected
+    attrs = ui_view.attributes(target, boxes=False)
+    assert attrs["actions"] == ["collapse", "long-click", "fill"]
 
 
 @pytest.mark.parametrize("focused", [False, True])
@@ -976,6 +993,101 @@ def test_absent_collection_member_is_a_scope_gap_without_a_fake_window():
     assert not any(
         item.role == "window" and item.attributes["id"] == 99 for item in records
     )
+
+
+def test_compact_actions_keep_standard_descriptions_and_custom_short_names():
+    source = node(
+        "e1",
+        actions=[16, 32, 4096, 8192, 16384, 33554433],
+        actionLabels={"3": "Previous page", "5": ""},
+    )
+    original = json.dumps(source)
+    for all_nodes in (False, True):
+        attrs = ui_view.attributes(source, boxes=False)
+        assert attrs["actions"] == [
+            "long-click",
+            {"name": "copy"},
+            {"name": "action-2000001"},
+        ]
+        rendered = ui_view.render(
+            ui_view.project({"nodes": [source]}, all_nodes=all_nodes)
+        )
+        assert one_line(rendered, "button")["actions"] == attrs["actions"]
+        assert "+long-click" in rendered
+        assert 'action-name="action-2000001"' in rendered
+    assert json.dumps(source) == original
+
+
+def test_default_actions_omit_unnamed_platform_advertisements_before_label_gaps():
+    omitted = [64, 128, 256, 512, 1024, 2048, 16908343, 16908356, 4]
+    source = node(
+        "e1",
+        actions=[*omitted, 16384, 32768, 65536, 2097152, 16908349, 0x7F090011],
+        unavailable=[{"field": "actions[8].label", "reason": "unavailable"}],
+    )
+    original = json.dumps(source)
+    text = ui_view.render(ui_view.project({"nodes": [source]}))
+    assert all(f"action-{identifier:x}" not in text for identifier in omitted)
+    for name in ("copy", "paste", "cut", "fill", "set-progress", "action-7f090011"):
+        assert name in text
+    detailed = ui_view.render(ui_view.project({"nodes": [source]}, all_nodes=True))
+    assert detailed == text
+    assert json.dumps(source) == original
+
+
+def test_context_click_remains_explicit_beside_click_and_long_click():
+    source = node("e1", actions=[16, 32, 16908348])
+    body = ui_view.render(ui_view.project({"nodes": [source]}))
+    attrs = one_line(body, "button")
+    assert attrs["clickable"] is True
+    assert attrs["actions"] == [
+        "long-click",
+        {"name": "context-click"},
+    ]
+
+
+def test_web_context_click_is_compact_but_descriptions_and_detailed_actions_remain():
+    source = node("e1", chromeRole="button", actions=[16, 16908348])
+    assert "context-click" not in ui_view.render(ui_view.project({"nodes": [source]}))
+    detailed = ui_view.render(ui_view.project({"nodes": [source]}, all_nodes=True))
+    assert "context-click" not in detailed
+    source["actionLabels"] = {"1": "Open menu"}
+    assert '+context-click="Open menu"' in ui_view.render(
+        ui_view.project({"nodes": [source]})
+    )
+
+
+@pytest.mark.parametrize(
+    "label", ["Share", "click", "action-10000000", 'A "quoted" label']
+)
+def test_custom_actions_publish_an_explicit_label_address(label):
+    source = node("e1", actions=[16, 268435456], actionLabels={"1": label})
+    original = json.dumps(source)
+    body = ui_view.render(ui_view.project({"nodes": [source]}))
+    assert "action-label=" + ui_view.json_value(label) in body
+    assert one_line(body, "button")["actions"] == [{"label": label}]
+    assert json.dumps(source) == original
+
+
+@pytest.mark.parametrize(
+    ("labels", "unavailable"),
+    [
+        ({"1": ""}, []),
+        ({}, []),
+        ({"0": "Share", "1": "Share"}, []),
+        ({"1": "Share"}, [{"field": "actions[0].label", "reason": "truncated"}]),
+        ({"1": "Share"}, [{"field": "actions", "reason": "unavailable"}]),
+    ],
+)
+def test_custom_actions_use_short_names_when_labels_cannot_address_them(
+    labels, unavailable
+):
+    source = node(
+        "e1", actions=[16, 268435456], actionLabels=labels, unavailable=unavailable
+    )
+    body = ui_view.render(ui_view.project({"nodes": [source]}))
+    assert 'action-name="action-10000000"' in body
+    assert "action-label=" not in body
 
 
 def test_single_window_is_omitted_from_default_but_kept_in_detailed_observations():

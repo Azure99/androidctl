@@ -35,6 +35,19 @@ def test_framework_missing_choice_message_uses_readable_separators(monkeypatch, 
 
 
 @pytest.mark.parametrize(
+    ("arguments", "example"),
+    [
+        (["click", "e987", "--name", "Save"], "e987 or --name Save"),
+    ],
+)
+def test_argument_examples_keep_the_supplied_ref(
+    monkeypatch, capsys, arguments, example
+):
+    run_main(monkeypatch, arguments)
+    assert example in capsys.readouterr().out
+
+
+@pytest.mark.parametrize(
     ("arguments", "command"),
     [
         (["key"], "key"),
@@ -580,7 +593,9 @@ def test_invalid_selector_arguments_show_choices_without_connection(
 ):
     run_main(monkeypatch, args)
     output = capsys.readouterr().out
-    assert output.startswith(args[0] + ": not sent;")
+    receipt = parse_result_line(output)
+    assert receipt["command"] == args[0]
+    assert receipt["result"] == "not sent"
     assert len(output.splitlines()) == 1
     assert detail in output
 
@@ -632,6 +647,18 @@ def test_help_explains_globals_at_root_and_links_from_commands(command):
     assert "Print detailed JSON" in root.output
     assert "Print detailed JSON" not in leaf.output
     assert "Global options: androidctl --help" in leaf.output
+
+
+def test_action_and_reading_help_describe_only_their_own_options():
+    runner = CliRunner()
+    help_text = {}
+    for command in ("click", "check", "uncheck", "snapshot", "find", "scroll-until"):
+        result = runner.invoke(cli.app, [command, "--help"], terminal_width=160)
+        assert result.exit_code == 0, result.output
+        help_text[command] = " ".join(result.output.split())
+    assert "Verification can continue beyond --settle" not in help_text["click"]
+    for command in ("check", "uncheck"):
+        assert "Verification can continue beyond --settle" in help_text[command]
     for command in ("snapshot", "find"):
         assert "oversized bodies print a summary by default" in help_text[command]
         assert "extra fields" not in help_text[command]

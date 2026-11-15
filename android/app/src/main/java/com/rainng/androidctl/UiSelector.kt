@@ -2,6 +2,13 @@ package com.rainng.androidctl
 
 import org.json.JSONObject
 
+internal class SelectorMatches(
+    val matches: List<JSONObject>,
+    val targets: List<JSONObject>,
+    val unknown: Int,
+    val complete: Boolean,
+)
+
 internal class UiSelector(
     selector: JSONObject,
 ) {
@@ -14,6 +21,29 @@ internal class UiSelector(
             }
             field to forms(selector.getString(field))
         }
+
+    fun inSelectionSample(tree: JSONObject): SelectorMatches =
+        inSample(tree, tree.optJSONArray("nodes")?.objects().orEmpty(), selectionComplete(tree))
+
+    fun inSample(
+        tree: JSONObject,
+        nodes: List<JSONObject>,
+        complete: Boolean,
+    ): SelectorMatches {
+        val byRef =
+            tree
+                .optJSONArray("nodes")
+                ?.objects()
+                .orEmpty()
+                .associateBy { it.getString("ref") }
+        val included = nodes.map { it.getString("ref") }.toSet()
+        val answers = nodes.map { it to matches(it) }
+        val matched = answers.filter { it.second == true }.map { it.first }
+        val targetRefs = matched.map { it.getJSONObject("view").text("selectionTarget").ifEmpty { it.getString("ref") } }.distinct()
+        val unknown = answers.count { it.second == null }
+        val targets = targetRefs.map(byRef::getValue).filter { it.getString("ref") in included }
+        return SelectorMatches(matched, targets, unknown, complete && unknown == 0)
+    }
 
     fun matches(node: JSONObject): Boolean? {
         if (!node.getBoolean("visible")) return false
@@ -49,6 +79,40 @@ internal class UiSelector(
         private const val HEX = 16
         private val xmlCharacters = Regex("[\\x{9}\\x{A}\\x{D}\\x{20}-\\x{D7FF}\\x{E000}-\\x{FFFD}\\x{10000}-\\x{10FFFF}]")
         private val entity = Regex("&(?:amp|lt|gt|quot|apos|#[0-9]+|#x[0-9a-fA-F]+);")
+
+        fun selectionComplete(tree: JSONObject): Boolean {
+            if (completeTree(tree)) return true
+            val limits = treeLimits(tree)
+            val nodes = tree.optJSONArray("nodes")?.objects() ?: return false
+            val scope = observationScope(tree)
+            if (limits.isEmpty() || scope.isEmpty() || scope.any { it.text("state") !in listOf("full", "partial") }) return false
+            val rootWindows = nodes.filter { it.isNull("parent") }.map { it.getInt("windowId") }.toSet()
+            if (scope.any { it.getInt("window") !in rootWindows }) return false
+            val visibleChildrenMissing =
+                nodes.any { node ->
+                    val childrenMissing = node.optBoolean("childrenIncomplete") || !node.isNull("missingChildIndex")
+                    node.getBoolean("visible") && childrenMissing
+                }
+            if (visibleChildrenMissing) return false
+            val problems = listOfNotNull(tree.optJSONObject("treeProblem")) + scope.mapNotNull { it.optJSONObject("problem") }
+            if (problems.any { it.text("code") !in limits }) return false
+            return selectionGapsComplete(tree, nodes, limits)
+        }
+
+        private fun selectionGapsComplete(
+            tree: JSONObject,
+            nodes: List<JSONObject>,
+            limits: Set<String>,
+        ): Boolean {
+            val byRef = nodes.associateBy { it.getString("ref") }
+            return tree.optJSONArray("missing")?.objects().orEmpty().all { gap ->
+                val owner = byRef[gap.text("ref")]
+                val reason = gap.text("reason")
+                (reason in limits || (reason.isEmpty() && owner != null)) &&
+                    gap.optJSONObject("problem")?.text("code").let { it == null || it in limits } &&
+                    owner?.getBoolean("visible") != true
+            }
+        }
 
         fun ambiguity(
             targets: List<JSONObject>,

@@ -230,7 +230,6 @@ internal fun decodeFileChunk(encoded: String): ByteArray =
         throw Rejected("chunk", "Invalid base64 chunk")
     }
 
-@Suppress("LongParameterList") // These are the existing dispatch and file publication facts.
 internal fun fileFailure(
     command: String,
     id: String,

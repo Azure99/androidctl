@@ -38,6 +38,7 @@ internal class SystemActions(
             throw Rejected("displayUnsupported", "${run.command} supports only the main display")
         }
         run.select(run.command, key = run.args.optString("key").takeIf { run.command == "key" })
+        val before = ui.snapshots.defaultBaseline(ui.connectionGeneration, run.lease.target.displayId)
         var result =
             when (run.command) {
                 "open" -> return open(run)
@@ -49,8 +50,8 @@ internal class SystemActions(
                 else -> error("Unexpected system action: ${run.command}")
             }
         run.remember(result)
-        if (run.dispatchStarted) {
-            val observed = ui.postAction.settle(run, null)
+        if (run.mayHaveDispatched(result)) {
+            val observed = ui.postAction.settle(run, before)
             result = observed.appliedTo(result)
             run.remember(result)
         }

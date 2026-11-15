@@ -137,8 +137,14 @@ androidctl --device DEVICE -s task wait --role text --name "Expected page headin
 androidctl --device DEVICE -s task session close
 ```
 
-Replace example refs with those returned for the current targets. Their digits
-do not identify screen order, business objects or how long a ref remains valid.
+Choose each next command after reading the previous result and observation.
+Replace DEVICE, names and REF with the actual paired device and current observed
+targets. Use `fill FIELD_REF "New value"` for whole-field replacement, then check
+the actual value and business outcome; add `--submit` only when intended.
+`find QUERY` searches all collected nodes, including offscreen text, without
+scrolling; reveal an offscreen ref before input. After navigation, wait for a
+marker specific to the expected page body and inspect its match. Package/window
+scope does not restrict waits to the body, and address-bar text can match too.
 
 Use `snapshot --out before.txt` to save the printed observation body at a new path.
 Read that same file if the host tool truncates output; `snapshot --cached` can

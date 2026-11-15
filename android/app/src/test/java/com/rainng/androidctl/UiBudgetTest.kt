@@ -13,6 +13,19 @@ import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicReference
 
 class UiBudgetTest {
+    @Test fun stepTimingsUseTheRequestClockAndKeepElapsedTimeWhenAStepFails() {
+        var now = 1000L
+        val run = UiRun("fill", null, json(), UiBudget(5000) { now })
+        run.measure("preWaitMs") { now += 25 }
+        assertThrows(IllegalStateException::class.java) {
+            run.measure("preWaitMs") {
+                now += 75
+                error("Read failed")
+            }
+        }
+        assertEquals(100L, run.response().getJSONObject("data").getLong("preWaitMs"))
+    }
+
     @Test fun expiryReportsTheRootReadStillPendingOnTheWorkerWithoutChangingItsBudget() {
         val now = AtomicLong(0)
         val budget = UiBudget(5000, now::get)
@@ -70,6 +83,45 @@ class UiBudgetTest {
         assertEquals(4500L, budget.deadline)
     }
 
+    @Test fun explicitReadCutoffStopsNewWorkWhileTheFirstReadKeepsTheRequestCutoff() {
+        var now = 0L
+        val budget = UiBudget(5000) { now }
+        assertEquals(4500L, budget.deadline)
+        now = 1490L
+        budget.check(until = 1500)
+        now = 1510L
+        val expired = assertThrows(Rejected::class.java) { budget.check(until = 1500) }
+        assertEquals("timeout", expired.code)
+        assertEquals("Local UI read budget exhausted", expired.message)
+        // The first required read uses the existing request cutoff, including settle zero.
+        budget.check()
+        assertEquals("timeout", assertThrows(Rejected::class.java) { budget.check(until = 0) }.code)
+        now = budget.deadline
+        assertEquals("timeout", assertThrows(Rejected::class.java) { budget.check() }.code)
+        assertEquals("timeout", assertThrows(Rejected::class.java) { budget.check(until = 9000) }.code)
+    }
+
+    @Test fun postActionTimerLeavesTheLastFeasibleCheckInsideTheOriginalCutoff() {
+        var now = 1000L
+        val budget = UiBudget(5000) { now }
+        budget.beginSample(2000) { now += it }
+        assertEquals(1250L, budget.nextCheckDeadline(previousWork = 400, until = 2000, afterSample = true))
+        now = 1500L
+        assertEquals(1500L, budget.nextCheckDeadline(previousWork = 400, until = 2000, afterSample = true))
+        now = 1600L
+        assertTrue(budget.canSample(400, until = 2000))
+        assertEquals(now, budget.nextCheckDeadline(400, until = 2000, afterSample = true))
+        now = 1601L
+        assertFalse(budget.canSample(400, until = 2000))
+        assertEquals(1600L, budget.nextCheckDeadline(400, until = 2000, afterSample = true))
+        // Other consumers retain their ordinary timer and original deadline without this estimate.
+        assertEquals(1851L, budget.nextCheckDeadline(0, until = 2000))
+        assertEquals(399L, budget.remaining(until = 2000))
+        now = 4600L
+        assertEquals(0L, budget.remaining(until = 9000))
+        assertFalse(budget.canSample(0, until = 9000))
+    }
+
     @Test fun collectionHasOneThreeSecondCutoffWithinTheExistingRequestAndSettleBudget() {
         var now = 100L
         val budget = UiBudget(10000) { now }
@@ -98,6 +150,67 @@ class UiBudgetTest {
         assertEquals("request", budget.sampleDeadline(budget.deadline).source)
         budget.reserveDelivery(listOf(Limits.UI_CHUNK_BYTES))
         assertEquals(budget.deadline, budget.beginSample(10000) { now += it }.until)
+    }
+
+    @Test fun theFirstAttemptAndASampleSlowerThanTheIntervalNeedNoExtraPause() {
+        var now = 1000L
+        val budget = UiBudget(5000) { now }
+        val pauses = mutableListOf<Long>()
+        val sleep = { delay: Long ->
+            pauses.add(delay)
+            now += delay
+        }
+        assertEquals(4000L, budget.beginSample(5000, sleep = sleep).until)
+        assertEquals(1000L, now)
+        now += 400L
+        assertEquals(400L, budget.sampleWork())
+        assertEquals(now, budget.nextCheckDeadline(0, until = 5000, afterSample = true))
+        assertEquals(4400L, budget.beginSample(5000, sleep = sleep).until)
+        assertEquals(1400L, now)
+        assertTrue(pauses.isEmpty())
+    }
+
+    @Test fun intervalWaitIsExcludedFromWorkButIncludedInTheNextSampleAdmission() {
+        var now = 1000L
+        val budget = UiBudget(5000) { now }
+        budget.beginSample(2000) { now += it }
+        now += 20L
+        val previousWork = budget.sampleWork()
+        assertEquals(20L, previousWork)
+        assertTrue(budget.canSample(previousWork, until = 1270))
+        assertFalse(budget.canSample(previousWork + 1, until = 1270))
+        budget.beginSample(2000) { now += it }
+        assertEquals(1250L, now)
+        now += 20L
+        assertEquals(20L, budget.sampleWork())
+        assertTrue(budget.canSample(budget.sampleWork(), until = 1520))
+        assertFalse(budget.canSample(budget.sampleWork(), until = 1519))
+    }
+
+    @Test fun anInsufficientCutoffDoesNotRecordAnAttemptOrExtendTheRequest() {
+        var now = 1000L
+        val budget = UiBudget(5000) { now }
+        val pauses = mutableListOf<Long>()
+        val sleep = { delay: Long ->
+            pauses.add(delay)
+            now += delay
+        }
+        budget.beginSample(5000, sleep = sleep)
+        now += 10L
+        val local = assertThrows(Rejected::class.java) { budget.beginSample(1200, sleep = sleep) }
+        assertEquals("snapshotBudget", local.code)
+        assertEquals(1200L, now)
+        budget.beginSample(5000, sleep = sleep)
+        assertEquals(1250L, now)
+        assertEquals(listOf(190L, 50L), pauses)
+        now = 4400L
+        budget.beginSample(9000, sleep = sleep)
+        now += 10L
+        val exhausted = assertThrows(Rejected::class.java) { budget.beginSample(9000, sleep = sleep) }
+        assertEquals("snapshotBudget", exhausted.code)
+        assertEquals(budget.deadline, now)
+        assertTrue(budget.responseRemaining() > 0)
+        assertEquals(4500L, budget.deadline)
     }
 
     @Test fun uiChunksCountEachBlobSeparatelyWithoutRepeatingHostReserve() {

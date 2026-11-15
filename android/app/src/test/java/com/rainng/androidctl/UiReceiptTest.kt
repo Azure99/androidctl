@@ -1,6 +1,8 @@
 package com.rainng.androidctl
 
+import org.json.JSONObject
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -32,4 +34,12 @@ class UiReceiptTest {
         }
     }
 
+    @Test fun longStateDescriptionIsSummarizedOnlyAtTheOuterLimit() {
+        val field = node("e1").put("checked", "true").put("stateDescription", "\u0001".repeat(65536))
+        val receipt = UiVerification.verifiedResult(outcome("check"), UiVerification.evaluate(UiAction.CHECK, json(), field))
+        val data = JSONObject(encodeWorkerResult(receipt)).getJSONObject("result").getJSONObject("data")
+        assertEquals("matches", data.getString("verification"))
+        assertFalse(data.has("stateDescription"))
+        assertEquals(65536, data.getJSONObject("stateDescriptionSummary").getInt("length"))
+    }
 }

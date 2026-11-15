@@ -23,6 +23,23 @@ def test_receipt_fields_keep_quoted_semicolons_and_separate_fresh_marker(capsys)
     assert "code" not in receipt
 
 
+def test_repair_rejection_reports_its_sample_timing_without_resolving_a_target(capsys):
+    result = Result(
+        command="click",
+        result="not sent",
+        error=Problem(code="stale", subject="ref", message="REF could not be verified"),
+        data={"freshRepair": True},
+    )
+    original = result.wire()
+    ui_output.result_line(result, "click", Output())
+    text = capsys.readouterr().out
+    assert parse_result_line(text)["timing"] == "ref-repair"
+    assert "Rejected REF was not verified for this sample" in text
+    assert "before-action" not in text
+    assert "Resolved:" not in text
+    assert result.wire() == original
+
+
 @pytest.mark.parametrize(
     "issue",
     [
@@ -57,3 +74,34 @@ def test_problem_qualifiers_survive_host_boundaries_and_default_text(issue, caps
         assert receipt["stage"] == "preflight"
         assert text.splitlines()[0].count("stage=") == 1
         assert result.wire() == original
+
+
+@pytest.mark.parametrize("command", ["check", "fill", "wait", "scroll-until"])
+def test_receipt_summaries_keep_known_facts_without_inventing_full_values(
+    command, capsys
+):
+    summary = {
+        "preview": "Observed prefix",
+        "length": 65536,
+        "omitted": 65521,
+        "unit": "utf16",
+    }
+    if command == "check":
+        data = {
+            "verification": "matches",
+            "actualValue": "true",
+            "stateDescriptionSummary": summary,
+        }
+        field = "stateDescriptionSummary"
+    result = Result(
+        command=command,
+        result="failed" if command in {"fill", "scroll-until"} else "done",
+        data=data,
+    )
+    original = result.wire()
+    ui_output.result_line(result, command, Output())
+    text = capsys.readouterr().out
+    receipt = parse_result_line(text)
+    else:
+        assert receipt[field] == summary
+    assert result.wire() == original

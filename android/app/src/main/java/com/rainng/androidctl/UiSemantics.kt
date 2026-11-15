@@ -3,6 +3,7 @@ package com.rainng.androidctl
 import android.view.accessibility.AccessibilityNodeInfo
 import org.json.JSONArray
 import org.json.JSONObject
+import java.util.Locale
 
 internal enum class Role(
     val wire: String,
@@ -394,13 +395,29 @@ internal object UiSemantics {
         root.getJSONObject("view").put("webEmpty", complete && !root.optBoolean("childrenIncomplete") && !readable)
     }
 
-    fun loading(nodes: List<JSONObject>): Boolean =
+    fun loading(
+        nodes: List<JSONObject>,
+        includeText: Boolean = false,
+    ): Boolean =
         nodes.any {
             it.optBoolean("visible") &&
-                it.text("className") == "android.widget.ProgressBar" &&
-                (it.isNull("rangeInfo") || it.getJSONObject("rangeInfo").optInt("type") == INDETERMINATE)
+                (
+                    it.text("className") == "android.widget.ProgressBar" &&
+                        (it.isNull("rangeInfo") || it.getJSONObject("rangeInfo").optInt("type") == INDETERMINATE) ||
+                        includeText &&
+                        listOf("text", "description", "stateDescription").any { field ->
+                            !(field == "text" && it.optBoolean("showingHintText")) &&
+                                !it.unavailable(field) &&
+                                it
+                                    .text(field)
+                                    .trim()
+                                    .trimEnd('.', '…')
+                                    .lowercase(Locale.ROOT) in loadingText
+                        }
+                )
         }
 
+    private val loadingText = setOf("loading", "正在加载")
     private const val INDETERMINATE = 3
     private const val HEX = 16
 }

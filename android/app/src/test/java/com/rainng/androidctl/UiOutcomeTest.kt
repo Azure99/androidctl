@@ -11,6 +11,29 @@ import org.junit.Test
 import java.lang.reflect.InvocationTargetException
 
 class UiOutcomeTest {
+    @Test fun navigationReportsLoadingAndGeometryOnlyChangesWithoutChangingTheSamplingClassification() {
+        val target = node("e1", "List title")
+        UiSemantics.project(listOf(target))
+        val before = sampledTree(nodes = listOf(target)).put("windows", JSONArray(listOf(observedWindow().put("title", "List"))))
+        val after = copy(before).put("sequence", 2)
+        after.getJSONArray("nodes").getJSONObject(0).put("bounds", JSONArray(listOf(0, 1, 100, 100)))
+        val samples = SettledSamples(before)
+        repeat(2) { samples.accept(after) }
+        assertEquals(Settlement.CHANGED, samples.classification())
+        assertEquals("changed", samples.report(after, 1500).getString("settle"))
+        assertEquals("unsettled", samples.report(after, 1500, navigation = true).getString("settle"))
+        assertEquals(Settlement.CHANGED, samples.classification())
+        after.getJSONArray("windows").getJSONObject(0).put("title", "New page")
+        repeat(2) { samples.accept(after) }
+        assertEquals("changed", samples.report(after, 1500, navigation = true).getString("settle"))
+        for (text in listOf("正在加载", "Loading…")) {
+            after.getJSONArray("nodes").getJSONObject(0).put("text", text)
+            repeat(2) { samples.accept(after) }
+            assertEquals(Settlement.CHANGED, samples.classification())
+            assertEquals("loading", samples.report(after, 1500, navigation = true).getString("settle"))
+        }
+    }
+
     @Test fun recordingAndProjectingActionFactsOwnIndependentCopies() {
         val lease = Lease(1, SessionOwner("pair", "task", "host"), 0, Sessions.DEFAULT_IDLE_MS)
         val run = UiRun("click", lease, JSONObject(), UiBudget(5000) { 0 })
@@ -162,7 +185,10 @@ class UiOutcomeTest {
             assertEquals("snapshotBudget", failed.getJSONObject("error").getString("code"))
         }
         val invalid = UiRun("wait", lease, JSONObject(), UiBudget(5000) { 0 })
-        assertEquals(Outcome.NOT_SENT, invalid.failure(Rejected("condition", "Invalid condition")).getString("result"))
+        assertEquals(
+            Outcome.NOT_SENT,
+            invalid.failure(Rejected("arguments", "Invalid condition", argument = "condition")).getString("result"),
+        )
         for (state in listOf(Outcome.NOT_SENT, Outcome.DONE, Outcome.FAILED, Outcome.UNKNOWN)) {
             val run = UiRun("click", lease, JSONObject(), UiBudget(5000) { 0 })
             if (state != Outcome.NOT_SENT) run.begin(null)
@@ -211,6 +237,8 @@ class UiOutcomeTest {
                 assertTrue(data.has("imageError"))
             }
         }
+    }
+
     @Test fun wakeExpiryPreservesDispatchAndKnownResultsWithoutSnapshotErrors() {
         for (started in listOf(false, true)) {
             val run = UiRun("wake", null, json(), UiBudget(5000) { 0 })
@@ -431,7 +459,7 @@ class UiOutcomeTest {
         val before = tree("A")
         val stable = SettledSamples(before)
         assertEquals(Settlement.UNSETTLED, stable.classification())
-        val unavailable = stable.report(null)
+        val unavailable = stable.report(null, computedAtMs = 1500L)
         assertEquals("No post-action snapshot within the budget", unavailable.getString("snapshotError"))
         assertEquals("unknown", unavailable.getJSONObject("observedChange").getString("state"))
         stable.accept(copy(before))
@@ -443,18 +471,18 @@ class UiOutcomeTest {
         stable.accept(copy(before))
         assertEquals(Settlement.UNSETTLED, stable.classification())
         stable.missing("Collection failed")
-        var report = stable.report(before)
+        var report = stable.report(before, computedAtMs = 1500L)
         assertEquals("Collection failed", report.getString("snapshotError"))
         assertEquals("unchanged", report.getJSONObject("observedChange").getString("state"))
-        report = stable.report(null)
+        report = stable.report(null, computedAtMs = 1500L)
         assertEquals("Collection failed", report.getString("snapshotError"))
         stable.accept(copy(before))
         assertEquals(Settlement.UNSETTLED, stable.classification())
         stable.accept(copy(before))
         assertEquals(Settlement.UNCHANGED, stable.classification())
-        report = stable.report(before)
+        report = stable.report(before, computedAtMs = 1500L)
         assertFalse(report.has("snapshotError"))
-        assertEquals("unsettled", stable.report(before, completeWindow = false).getString("settle"))
+        assertEquals("unsettled", stable.report(before, computedAtMs = 1500L, completeWindow = false).getString("settle"))
 
         val changed = SettledSamples(before)
         changed.accept(tree("B"))
@@ -463,11 +491,51 @@ class UiOutcomeTest {
         changed.accept(copy(before))
         changed.accept(copy(before))
         assertEquals(Settlement.UNSETTLED, changed.classification())
-        report = changed.report(before)
+        report = changed.report(before, computedAtMs = 1500L)
         assertEquals("unchanged", report.getJSONObject("observedChange").getString("state"))
         val partialBaseline = SettledSamples(copy(before).put("partial", true))
         repeat(2) { partialBaseline.accept(copy(before)) }
         assertEquals(Settlement.UNSETTLED, partialBaseline.classification())
+    }
+
+    @Test fun actionBaselineTimingComesFromTheActualBeforeEvenWhenItCannotBeCompared() {
+        val before = tree("Before").put("sequence", 17).put("finishedMs", 1000)
+        val after = tree("After").put("sequence", 19).put("finishedMs", 1400)
+        val run =
+            UiRun("click", Lease(1, SessionOwner("pair", "task", "host"), 0, Sessions.DEFAULT_IDLE_MS), json(), UiBudget(5000) { 1500L })
+        run.beforeSequence = 777
+        run.observation = after
+        for (actualBefore in listOf(before, copy(before).put("partial", true))) {
+            val samples = SettledSamples(actualBefore)
+            samples.accept(after)
+            val observed = PostActionObservation(samples.report(after, computedAtMs = 1500L)).appliedTo(outcome("click"))
+            run.remember(observed)
+            val change = run.failure(Rejected("timeout", "Deadline reached")).getJSONObject("data").getJSONObject("observedChange")
+            assertEquals(17L, change.getLong("baselineSequence"))
+            assertEquals(1000L, change.getLong("baselineFinishedMs"))
+            assertEquals(500L, change.getLong("baselineAgeMs"))
+            assertEquals(1500L, change.getLong("baselineComputedAtMs"))
+        }
+        val withoutFinal = SettledSamples(before).report(null, computedAtMs = 1600L).getJSONObject("observedChange")
+        assertEquals("unknown", withoutFinal.getString("state"))
+        assertEquals(600L, withoutFinal.getLong("baselineAgeMs"))
+        val withoutBefore = SettledSamples(null).report(after, computedAtMs = 1500L).getJSONObject("observedChange")
+        for (field in listOf("baselineSequence", "baselineFinishedMs", "baselineAgeMs", "baselineComputedAtMs")) {
+            assertFalse(withoutBefore.has(field))
+        }
+    }
+
+    @Test fun missingObservationReasonsIdentifyWhichEndpointIsUnavailable() {
+        val observed = tree("After")
+        for ((before, after, reason) in listOf(
+            Triple(null, observed, "No before observation for change comparison"),
+            Triple(observed, null, "No post-action observation"),
+            Triple(null, null, "No before or post-action observation"),
+        )) {
+            val change = ObservedChange.compare(before, after)
+            assertEquals("unknown", change.getString("state"))
+            assertEquals(reason, change.getString("reason"))
+        }
     }
 
     @Test fun noBaselineStopsOnlyAfterTwoCompleteEqualNonLoadingSamples() {
@@ -478,7 +546,7 @@ class UiOutcomeTest {
         samples.accept(tree)
         assertTrue(samples.stableWithoutBaseline())
         assertEquals(Settlement.UNSETTLED, samples.classification())
-        val report = samples.report(tree)
+        val report = samples.report(tree, computedAtMs = 1500L)
         assertEquals("unknown", report.getJSONObject("observedChange").getString("state"))
         samples.missing("Collection failed")
         assertFalse(samples.stableWithoutBaseline())
@@ -553,11 +621,15 @@ class UiOutcomeTest {
             )
         UiSemantics.project(listOf(node))
         return json(
+            "sequence" to 1,
+            "finishedMs" to 1000,
             "connection" to 1,
-            "scope" to json("window" to 1, "package" to "fixture"),
+            "target" to json("displayId" to 0),
+            "scope" to rootScope(),
             "partial" to false,
             "nodes" to JSONArray(listOf(node)),
-            "windows" to JSONArray(),
+            "windows" to JSONArray(listOf(observedWindow())),
+            "selectionScope" to json(),
         )
     }
 }

@@ -1,6 +1,5 @@
 package com.rainng.androidctl
 
-import android.os.SystemClock
 import org.json.JSONObject
 import java.util.concurrent.CountDownLatch
 
@@ -19,6 +18,7 @@ internal class UiRun(
     @Volatile var dispatchStarted = false
         private set
     var beforeSequence: Long? = null
+    var beforeWindowIdentity: JSONObject? = null
     var samples = 0
     var snapshotError: String? = null
     var absentWindow: Int? = null
@@ -31,6 +31,18 @@ internal class UiRun(
     private val timings = JSONObject()
     private var resolved: JSONObject? = null
     private var selected: JSONObject? = null
+    private var repairSequence: Long? = null
+
+    @Synchronized fun repairedFrom(tree: JSONObject) {
+        if (usableTree(tree)) repairSequence = tree.getLong("sequence")
+    }
+
+    @Synchronized fun hasFreshRepair(result: JSONObject): Boolean {
+        val repaired = repairSequence ?: return false
+        val sampled = observation ?: return false
+        return result.getString("result") == Outcome.NOT_SENT && sampled.getLong("sequence") >= repaired
+    }
+
     fun recordSample(tree: JSONObject) {
         samples++
         observation = tree
@@ -54,10 +66,17 @@ internal class UiRun(
         selected = selection(action, target, key)
     }
 
+    @Synchronized fun selectAction(
+        id: Int,
+        target: JSONObject,
+    ) {
+        selected = selection(UiSemantics.actionName(id), target).put("actionId", id)
+    }
+
     private fun withActionFacts(value: JSONObject): JSONObject {
-        if (command in RpcMethods.UI_READ_ONLY) return value
         if (command in RpcMethods.UI_READ_ONLY || command in RpcMethods.SESSION_COMMANDS) return value
         val data = value.getJSONObject("data")
+        if (hasFreshRepair(value)) data.put("freshRepair", true)
         data.put("dispatchStarted", dispatchStarted)
         resolved?.let { data.put("resolved", copy(it)) }
         if (command == "fill") return value
@@ -76,23 +95,30 @@ internal class UiRun(
         field: String,
         action: () -> T,
     ): T {
-        val started = SystemClock.elapsedRealtime()
+        val started = budget.currentTime()
         return try {
             action()
         } finally {
             synchronized(this) {
-                timings.put(field, timings.optLong(field) + SystemClock.elapsedRealtime() - started)
+                timings.put(field, timings.optLong(field) + budget.currentTime() - started)
             }
         }
     }
 
     @Synchronized fun begin(pending: JSONObject?) {
-    fun publishesObservation(): Boolean = RpcMethods.publishesObservation(command, args)
-
-        budget.check()
-        if (responded) throw Rejected("requestEnded", "Request has already returned")
+        checkActive()
         dispatchStarted = true
         fact = pending?.toString()
+    }
+
+    // A begun call can still prove that the whole operation sent nothing.
+    fun mayHaveDispatched(result: JSONObject): Boolean = dispatchStarted && result.getString("result") != Outcome.NOT_SENT
+
+    fun publishesObservation(): Boolean = RpcMethods.publishesObservation(command, args)
+
+    @Synchronized fun checkActive() {
+        budget.check()
+        if (responded) throw Rejected("requestEnded", "Request has already returned")
     }
 
     // Keep the execution fact before fallible observation and attachment delivery.
@@ -156,6 +182,7 @@ internal class UiRun(
         }
         return withActionFacts(value)
     }
+
     private fun missingFactReason(): String =
         when (command) {
             "wake", "apps" -> "Request budget exhausted before the $command receipt"

@@ -3,6 +3,7 @@ package com.rainng.androidctl
 import android.content.ContextWrapper
 import android.os.SystemClock
 import android.view.accessibility.AccessibilityEvent
+import android.view.accessibility.AccessibilityNodeInfo
 import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.assertArrayEquals
@@ -664,6 +665,7 @@ class WireContractTest {
         budget: UiBudget = UiBudget(5000) { 0 },
     ): UiRun = UiRun(command, Lease(1, SessionOwner("pair", "task", "host"), 0, Sessions.DEFAULT_IDLE_MS), args, budget)
 
+
     private fun waitResults(): JSONArray {
         fun tree(
             target: JSONObject,
@@ -766,6 +768,10 @@ class WireContractTest {
         selector.resolve("selector", target)
         selector.select("click", target)
         selector.begin(null)
+        val refused = contractRun("click", json("ref" to "e7"))
+        refused.resolve("original", target)
+        refused.select("click", target)
+        refused.begin(outcome("click", Outcome.UNKNOWN, "Platform action result pending"))
         val tap = contractRun("tap", json("point" to JSONArray(listOf(10, 20))))
         tap.select("tap")
         tap.begin(null)
@@ -773,11 +779,19 @@ class WireContractTest {
             listOf(
                 sample("plain-click", click, outcome("click")),
                 sample("selector-click", selector, outcome("click")),
+                sample("platform-false", refused, platformActionResult("click", ActionReceipt(ActionAcceptance.Accepted(true), false))),
                 sample("coordinate-pending-at-expiry", tap, expired = true),
                 rowResult(),
+                refRepairRefusedResult(),
                 scrollResult(),
+            ) + resultContextSamples() + observedTargetResults() + scrollUntilResults() + inputResults(target) +
                 coordinateAdmissionResults() +
+                advertisedResults() +
+                rangeResults() + timelineResults() + keyResults() + activityResults() +
                 permissionPromptResults() + permissionPromptFailureResults() + displayReleaseResults(),
+        )
+    }
+
     private fun displayReleaseResults(): List<JSONObject> =
         listOf("discard", "returned", "partial", "inspectionFailed").map { state ->
             val fixture = ActivityFixture(DisplayTarget(DisplayKind.VIRTUAL, 7))
@@ -906,6 +920,101 @@ class WireContractTest {
             )
         }
 
+    private fun rangeResults(): List<JSONObject> =
+        listOf("range-matches", "range-differs", "range-unobservable").map { name ->
+            val requested = if (name == "range-matches") 0.1 else 12.5
+            val args = json("ref" to "e7", "value" to requested)
+            NodeRange.validate(args)
+            val before = NodeRange.facts(97, Float.NEGATIVE_INFINITY, Float.POSITIVE_INFINITY, Float.NaN)
+            val target =
+                node("e7", "Current 0")
+                    .put("rangeInfo", before)
+                    .put("actions", JSONArray(listOf(NodeFacts.actionFacts(UiAction.RANGE.platformId, 0, JSONArray()) { "Set position" })))
+            UiSemantics.project(listOf(target))
+            NodeRange.requireWithin(target, NodeRange.platformValue(args))
+            val run = contractRun("range", args)
+            run.resolve("original", target)
+            run.selectAction(UiAction.RANGE.platformId, target)
+            val data =
+                json(
+                    "platformValue" to NodeRange.platformValue(args).toDouble(),
+                    "beforeRange" to before,
+                    "beforeName" to "Current 0",
+                    "verificationTarget" to json("ref" to "e7"),
+                    "verificationSource" to "fresh original target",
+                )
+            run.begin(outcome("range", Outcome.UNKNOWN, "Platform action result pending", data))
+            val platform = ActionReceipt(ActionAcceptance.Accepted(true), true)
+            val result = outcome("range", platform.classify(), data = copy(data).put("platform", platform.json()))
+            val current =
+                when (name) {
+                    "range-matches" -> NodeRange.platformValue(args)
+                    "range-differs" -> 12f
+                    else -> Float.NaN
+                }
+            target.put("rangeInfo", NodeRange.facts(0, 0f, 20f, current))
+            target.getJSONObject("view").put("name", "Current new value")
+            UiVerification.requireOriginalIdentity(
+                node("e7", "Current 0").also { UiSemantics.project(listOf(it)) },
+                target,
+                afterValueWrite = true,
+            )
+            run.remember(UiVerification.verifiedResult(result, NodeRange.evaluate(args, target)))
+            json("name" to name, "request" to json("command" to "range", "args" to args), "response" to run.response())
+        }
+
+    private fun advertisedResults(): List<JSONObject> =
+        listOf(
+            "explicit-action-id",
+            "explicit-action-label",
+            "explicit-action-name",
+            "explicit-custom-name",
+            "reveal-offscreen",
+        ).map { name ->
+            val command = if (name == "reveal-offscreen") "reveal" else "action"
+            val id =
+                when (name) {
+                    "reveal-offscreen" -> NodeActions.SHOW_ON_SCREEN
+                    "explicit-action-name" -> android.R.id.accessibilityActionContextClick
+                    else -> 268435456
+                }
+            val choice =
+                when (name) {
+                    "explicit-action-label" -> json("actionLabel" to "分享")
+                    "explicit-action-name", "explicit-custom-name" -> json("actionName" to UiSemantics.actionName(id))
+                    else -> json("actionId" to id)
+                }
+            val args = json("ref" to "e7")
+            if (command == "action") for (field in choice.keys()) args.put(field, choice.get(field))
+            val run = contractRun(command, args)
+            val target = node("e7", "Original").put("actions", JSONArray(listOf(NodeFacts.actionFacts(id, 0, JSONArray()) { "分享" })))
+            if (command == "reveal") target.put("visible", false).put("bounds", JSONArray(listOf(0, 100, 20, 100)))
+            UiSemantics.project(listOf(target))
+            NodeActions.validate(command, args)
+            val selected = NodeActions.resolve(target, choice)
+            NodeActions.requireReady(target, selected)
+            run.resolve("original", target)
+            run.selectAction(selected, target)
+            run.begin(outcome(command, Outcome.UNKNOWN, "Platform action result pending"))
+            val receipt = ActionReceipt(ActionAcceptance.Accepted(true), true)
+            val result = outcome(command, receipt.classify(), data = json("platform" to receipt.json()))
+            if (command == "reveal") {
+                result.getJSONObject("data").put(
+                    "reveal",
+                    json(
+                        "state" to "observed",
+                        "visible" to false,
+                        "bounds" to target.getJSONArray("bounds"),
+                        "nonzeroBounds" to false,
+                        "source" to "fresh original target",
+                        "reads" to 1,
+                    ),
+                )
+            }
+            run.remember(result)
+            json("name" to name, "request" to json("command" to command, "args" to args), "response" to run.response())
+        }
+
     private fun coordinateAdmissionResults(): List<JSONObject> =
         listOf("coordinate-protected", "coordinate-inspection-failed", "node-touch-protected").map { name ->
             val command = if (name == "node-touch-protected") "click" else "tap"
@@ -995,6 +1104,25 @@ class WireContractTest {
 
             ),
         )
+        val candidates = (1..7).map { field("Old", "candidate$it").put("refAvailable", true) }
+        val root = node("root")
+        UiSemantics.project(listOf(root) + candidates)
+        val tree = sampledTree(nodes = listOf(root) + candidates)
+        for (command in listOf("click", "fill")) {
+            val error = assertThrows(Rejected::class.java) { UiRefRepair.select(original, tree) }
+            val answer =
+                } else {
+                    contractRun(command, json("ref" to "field")).failure(error)
+                }
+            result.add(
+                json(
+                    "name" to "repair-ambiguous-$command",
+                    "request" to json("command" to command, "args" to json("ref" to "field")),
+                    "response" to answer,
+                ),
+            )
+        }
+        return result
     }
 
     private fun scrollResult(): JSONObject {
@@ -1028,7 +1156,7 @@ class WireContractTest {
             node("e20", "Option")
                 .put("collectionItemInfo", json("rowIndex" to 0, "columnIndex" to 0))
                 .put("refAvailable", true)
-                .put("actions", JSONArray(listOf("click")))
+                .put("actions", testActions("click"))
         val label =
             node("e12", "Option", "e20")
                 .put("refAvailable", true)
@@ -1038,7 +1166,7 @@ class WireContractTest {
         val control = node("e13", parent = "e20").put("refAvailable", true).put("checkable", true)
         val nodes = listOf(row, label, control)
         UiSemantics.project(nodes)
-        val tree = json("partial" to false, "nodes" to JSONArray(nodes))
+        val tree = sampledTree(nodes = nodes)
         val source =
             copy(label)
                 .put("ref", "e7")
@@ -1064,6 +1192,46 @@ class WireContractTest {
             "response" to run.response(),
         )
     }
+
+    private fun refRepairRefusedResult(): JSONObject {
+        val snapshots = UiSnapshot()
+
+        fun install(
+            name: String,
+            ref: String,
+        ): JSONObject {
+            val facts = node(ref, name).put("sourceId", "same-node").put("refAvailable", true).put("clickable", true)
+            facts.put("actions", testActions("click"))
+            UiSemantics.project(listOf(facts))
+            val tree = sampledTree(sequence = if (ref == "e1") 1 else 2, nodes = listOf(facts))
+            snapshots.install(SnapshotAssembly(tree, mapOf(ref to UiTarget(AccessibilityNodeInfo(), facts))), null)
+            return tree
+        }
+        val original = install("Walking mode: ", "e1").getJSONArray("nodes").getJSONObject(0)
+        val run = contractRun("click", json("ref" to original.getString("ref")))
+        val error =
+            assertThrows(Rejected::class.java) {
+                UiRefRepair.perform(
+                    snapshots,
+                    run,
+                    { install("Walking mode: 18 minutes", "e2").also(run::recordSample) },
+                ) { target, method ->
+                    run.resolve(method, target.facts)
+                    throw Rejected("changed", "Original target name changed", subject = "selection")
+                }
+            }
+        val result = run.failure(error)
+        run.remember(result)
+        val response = run.response()
+        // The fixture checks rejection facts; normalize the measured wall-clock duration.
+        response.getJSONObject("data").put("preWaitMs", 0)
+        return json(
+            "name" to "ref-repair-refused",
+            "request" to json("command" to "click", "args" to copy(run.args)),
+            "response" to response,
+        )
+    }
+
     private fun sessionManagementResults(): JSONArray {
         val owner = SessionOwner("pair", "task", "host")
         val sessions = Sessions({ 0L }) { }

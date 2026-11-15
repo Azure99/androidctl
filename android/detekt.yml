@@ -9,6 +9,9 @@ complexity:
     excludes: &test-excludes
       - &src-test-exclude "**/src/test/**"
   LongParameterList:
+    functionThreshold: 8
+    constructorThreshold: 10
+    ignoreDefaultParameters: true
     excludes: *test-excludes
   LargeClass:
     threshold: 500

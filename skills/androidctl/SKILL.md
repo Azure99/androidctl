@@ -42,6 +42,18 @@ exits nonzero, stop the remaining commands.
 Wait for the original CLI process; retain all output chunks and its actual exit code.
 In PowerShell save `$LASTEXITCODE` immediately and propagate it through wrappers.
 
+These are basic operations; replace QUERY, PACKAGE, text and refs with current facts:
+
+```sh
+androidctl --device DEVICE -s task apps QUERY
+androidctl --device DEVICE -s task open PACKAGE
+androidctl --device DEVICE -s task find "Destination"
+androidctl --device DEVICE -s task click e15
+androidctl --device DEVICE -s task fill FIELD_REF "New value" --submit
+androidctl --device DEVICE -s task back
+androidctl --device DEVICE -s task scroll CONTAINER_REF down
+androidctl --device DEVICE -s task wait --contains "Destination ready"
+androidctl --device DEVICE -s task snapshot --cached FIELD_REF
 ```
 
 ```json
@@ -62,14 +74,24 @@ Use `open --url URL` to open a URL, adding `--package BROWSER` to choose the bro
 
 A line such as `button e15 "Pay & finish" clickable` gives role, ref, name and
 attributes; pass `e15` to commands, and read bare attributes as true.
+Use `check`/`uncheck` for checked values. A platform receipt or input echo does
+not establish saved or submitted business state.
+
 `find` searches collected content, including offscreen text, and returns deepest
 matches with ancestors. It never scrolls. For snapshot/REF views, `--all` includes
 reported hidden/offscreen nodes; for find, it removes the 20-match limit.
+Click ready targets directly. Use `reveal REF` when advertised, or scroll the
+container to expose a target. Choose directions from its `scroll` fact.
 ```
 
 
 Reuse a sufficient observation. Cached/REF snapshots re-read the same sample.
 Collect a fresh `snapshot` for a transition, changed target or missing fact.
+When a rejected action returns a new tree with `timing=ref-repair`, inspect it;
+the rejected REF was not verified in that sample.
+Partial sampling can establish positive facts, but cannot prove absence.
+On long web pages, use the browser's Find in page to reach the target, then read it.
+Selector rejections report sampling gaps and observed candidates.
 
 Text results save the full body in `.txt`. Bodies over 64 KiB of UTF-8 text print
 a summary and file path; smaller bodies print in full.
@@ -80,28 +102,12 @@ See [observations](observations.md) for reading options and waits.
 
 ## Verify The Result
 
-## Select And Act
 | Result | Next decision |
 | --- | --- |
 | `done` | Verify the required business state. |
 | `failed` | Read the reason and executed prefix; earlier effects can remain. |
 | `not sent` | Correct the problem while retaining earlier composite effects. |
 | `UNKNOWN` | Preserve uncertainty and diagnose before further changes. |
-
-Use current refs or exact `--role`, `--name`, `--text`, `--id` filters. Filters
-combine on one original node; these are not Playwright locator strings. Scope
-with `--in PACKAGE` or `--window ID`. Repeat a non-active window's explicit
-`--window` on every targeted action. Disabled/unavailable candidates still count
-toward ambiguity. `ref-unavailable` is not actionable.
-
-Replace symbolic refs with observed targets and check their business identity.
-The App may repair a ref still in the latest collected tree once only after the
-entire action was definitely not dispatched, within the same budget, using that
-ref's latest collected device facts at action entry. These can differ from your
-last received observation.
-Inspect changed requested/resolved/selected targets. Repair does not prove
-business identity, and dispatched or UNKNOWN
-actions are never automatically retried. See [ref and action rules](reference.md#observations-and-targets).
 
 `fill` reports focus, fill and optional submit separately. A readable exact match
 without submit needs no input. Otherwise it focuses the original field when
@@ -123,12 +129,6 @@ Standalone `ime REF` requests the exposed IME action on the already-focused
 original field; it does not focus the field. `key ... REF` also requires that
 field already focused; a key without REF is global.
 
-`check`/`uncheck` verify the exposed value and send no input when it already
-matches. They may click a suggested collection row when the control lacks a
-direct click; verify the resulting control value. Change a selected radio by
-choosing another option. Interpret `checked` with `checkedModel` and
-`stateDescription`, keeping missing facts unknown.
-
 Use `scroll REF [DIR]` or selector flags; DIR defaults to `forward`. Match the
 advertised directions, using `down` for `page-down`, for example.
 
@@ -148,33 +148,26 @@ readiness.
 observation; retain its collection policy. Missing/partial baselines or changed
 scope are rejected. Use exactly one wait condition.
 
-`changed`, `unchanged`, `loading` and `unsettled` describe observations, not
-business success. `--timeout` sets the request budget; `--settle` limits ordinary
-observation waiting. Ordinary fill verifies after observation settling.
-Check/uncheck can continue verifying beyond `--settle`, within the remaining
-request budget. A returned sample may precede later App effects.
-See [budgets and duration formats](reference.md#results-and-budgets).
-
-After a `done` semantic `click`, check the intended result and any pending App
-work before sending more input. Do not repeat the same click without new evidence
-that another attempt is appropriate; an unchanged semantic observation or gaps
-in a partial observation are insufficient. If current evidence confirms that the
-intended result did not occur, view a current screenshot: the corresponding touch
-target may be activated with `tap` under [Use Images](#use-images). Verify its
-business outcome.
 Do not repeat a done action for an unchanged/partial observation or nonzero exit.
 The main result and process exit describe different facts;
 see [results and budgets](reference.md#results-and-budgets).
 
 ### UNKNOWN
 
-1. Preserve UNKNOWN; after the original CLI ends, inspect effects read-only. Continue on reliable success.
-2. Check UI resource release using the [capture rules](reference.md#results-and-budgets); elapsed time is insufficient.
-3. Proved non-occurrence and an ended operation permit one new action on a current target; verify it.
-4. Stop after another UNKNOWN; switching input methods does not resolve uncertainty.
-5. For payment, sending or deletion, require authoritative records or clear object state; otherwise report uncertainty.
+The action may or may not have taken effect. After the original CLI process ends:
 
 ## Complete A Form Task
+1. Read the tree returned with this result. If it is missing or still changing,
+   take one read-only `snapshot`.
+2. If it shows the state you asked for, treat the change as done. Continue.
+3. If the result names a next step, such as `ime REF` on the field now holding
+   your text, do that step.
+4. Otherwise confirm read-only that nothing happened and the operation has ended
+   ([checks](reference.md#unknown-and-resource-release), not elapsed time), then
+   repeat the same command once. If it is UNKNOWN again, stop and report. Do not
+   try the same change through another input method.
+5. Never repeat an irreversible action such as a payment, a send or a deletion.
+   Rely on an authoritative record or the object's clear state.
 
 With the named session open, collect and read the form. Replace the placeholders
 with the actual package, current field ref, value and business-ready text.
@@ -195,15 +188,6 @@ decision needs it. After fill, check each step and the business result; handle
 non-done results before continuing. After wait, read the ready state and choose
 the current next target. Click it, verify the next business state and close the session.
 ## Finish
-
-Example result prefix:
-
-```text
-click: done; settle=unsettled; changed
-```
-
-The click was accepted and the tree changed, but settling did not finish. Read
-the returned observation to decide whether the business state is ready.
 
 ## Use Images
 

@@ -5,12 +5,64 @@ import android.content.ContextWrapper
 import android.content.pm.PackageManager
 import android.view.accessibility.AccessibilityNodeInfo
 import org.json.JSONArray
+import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertThrows
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class UiActionsTest {
+    @Test fun platformFalseHasAnActionReasonWhileUnknownEvidenceStaysUnknown() {
+        for (receipt in listOf(
+            ActionReceipt(ActionAcceptance.Accepted(false), null),
+            ActionReceipt(ActionAcceptance.Accepted(true), false),
+        )) {
+            val response = JSONObject(encodeWorkerResult(platformActionResult("click", receipt))).getJSONObject("result")
+            assertEquals(Outcome.FAILED, response.getString("result"))
+            assertEquals("Platform returned false for the requested action", response.getString("reason"))
+            assertEquals(structure(receipt.json()), structure(response.getJSONObject("data").getJSONObject("platform")))
+        }
+        for (receipt in listOf(
+            ActionReceipt(ActionAcceptance.Accepted(false), true),
+            ActionReceipt(ActionAcceptance.Accepted(true), null),
+            ActionReceipt(ActionAcceptance.Failed(json("code" to "binder", "message" to "Unavailable")), null),
+        )) {
+            val result = platformActionResult("click", receipt)
+            assertEquals(Outcome.UNKNOWN, result.getString("result"))
+            assertTrue(result.isNull("reason"))
+        }
+    }
+
+    @Test fun finalClickNotReadySuggestsTheCurrentAdvertisedAncestorWithoutDispatching() {
+        val backend = UiBackend(TestContext(), Sessions({ 0L }) { }, "worker")
+        val row = node("e1").put("refAvailable", true).put("actions", testActions("click"))
+        val label = node("e2", "Label", "e1").put("refAvailable", true)
+        backend.snapshots.install(SnapshotAssembly(sampledTree(nodes = listOf(row, label)), emptyMap()), null)
+        var now = 0L
+        val run =
+            UiRun(
+                "click",
+                Lease(1, SessionOwner("pair", "task", "host"), 0, Sessions.DEFAULT_IDLE_MS),
+                json("ref" to "e2"),
+                UiBudget(5000) { now },
+            )
+        now = 5000L
+        val rejected =
+            assertThrows(Rejected::class.java) {
+                UiActions(backend).awaitAction(run, AccessibilityNodeInfo(), label, UiAction.CLICK)
+            }
+        val response = run.failure(rejected)
+        assertEquals(Outcome.NOT_SENT, response.getString("result"))
+        assertEquals("notReady", response.getJSONObject("error").getString("code"))
+        assertTrue(response.getString("reason").contains("androidctl click e1"))
+        assertFalse(response.getJSONObject("data").optBoolean("dispatchStarted"))
+        backend.snapshots.close(null)
+    }
+
     private class TestContext : ContextWrapper(null) {
+        override fun getPackageName(): String = "androidctl"
+
         override fun createPackageContext(
             packageName: String,
             flags: Int,

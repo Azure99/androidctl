@@ -7,7 +7,6 @@ import android.os.Binder
 import android.os.Build
 import android.os.Bundle
 import android.os.Parcel
-import android.os.SystemClock
 import android.util.SparseArray
 import android.view.accessibility.AccessibilityManager
 import android.view.accessibility.AccessibilityNodeInfo
@@ -15,8 +14,6 @@ import android.view.accessibility.AccessibilityWindowInfo
 import androidx.core.util.size
 import org.json.JSONArray
 import org.json.JSONObject
-import java.util.concurrent.CountDownLatch
-import java.util.concurrent.TimeUnit
 
 internal class AccessibilityConnection(
     automation: UiAutomation,
@@ -39,9 +36,13 @@ internal class AccessibilityConnection(
                 HiddenApi.clientCache.invoke(null, connectionId)
             } ?: throw Rejected("backendCache", "The UI node cache cannot be configured")
         HiddenApi.method(cache.javaClass, "setEnabled", Boolean::class.javaPrimitiveType!!).invoke(cache, false)
+        val connectedSignals = signals
+        automation.setOnAccessibilityEventListener { event ->
+            connectedSignals.receive(event)
         }
     }
 
+    fun beginCheck(window: Int?): UiCheck = UiCheck(signals, signals.beforeCheck(window, displayId))
 
     fun collection(
         budget: UiBudget,
@@ -111,7 +112,7 @@ internal class AccessibilityConnection(
         dispatching: () -> Unit,
     ): ActionReceipt {
         budget.check()
-        val callback = ActionCallback(budget.deadline)
+        val callback = ActionCallback(budget)
         val source = HiddenApi.sourceNodeId.invoke(target) as Long
         val proxy = HiddenApi.callbackInterface.invoke(null, callback)
         val method = HiddenApi.performAction
@@ -126,7 +127,7 @@ internal class AccessibilityConnection(
                             source,
                             action,
                             arguments,
-                            ActionCallback.INTERACTION,
+                            ACTION_INTERACTION,
                             proxy,
                             Thread.currentThread().id,
                         ) as Boolean
@@ -134,9 +135,7 @@ internal class AccessibilityConnection(
                 } catch (error: Exception) {
                     ActionAcceptance.Failed(problem(error))
                 }
-            // A rejected dispatch may already have focused a window, but cannot produce a later successful callback.
-            val wait = acceptance !is ActionAcceptance.Accepted || acceptance.value
-            ActionReceipt(acceptance, callback.awaitResult(wait))
+            callback.awaitResult(acceptance)
         } finally {
             callback.finish()
         }
@@ -148,13 +147,10 @@ internal class AccessibilityConnection(
 }
 
 private class ActionCallback(
-    private val deadline: Long,
+    budget: UiBudget,
 ) : Binder() {
     private val transaction = HiddenApi.actionTransaction.getInt(null)
-    private val gate = Any()
-    private val delivered = CountDownLatch(1)
-    private var open = true
-    private var value: Boolean? = null
+    private val response = ActionReply(budget.deadline, budget::currentTime)
 
     override fun onTransact(
         code: Int,
@@ -167,38 +163,16 @@ private class ActionCallback(
             return true
         }
         if (code != transaction) return super.onTransact(code, data, reply, flags)
-        data.enforceInterface(HiddenApi.CALLBACK_DESCRIPTOR)
-        val performed = data.readInt() != 0
-        val interaction = data.readInt()
-        if (data.dataAvail() != 0) return false
-        accept(performed, interaction)
+        response.receive {
+            data.enforceInterface(HiddenApi.CALLBACK_DESCRIPTOR)
+            val performed = data.readInt() != 0
+            checkActionCallbackLayout(data.readInt(), data.dataAvail())
+            performed
+        }
         return true
     }
 
-    private fun accept(
-        performed: Boolean,
-        interaction: Int,
-    ) {
-        if (interaction != INTERACTION) return
-        synchronized(gate) {
-            if (open && value == null && SystemClock.elapsedRealtime() <= deadline) {
-                value = performed
-                delivered.countDown()
-            }
-        }
-    }
+    fun awaitResult(acceptance: ActionAcceptance): ActionReceipt = response.awaitResult(acceptance)
 
-    fun awaitResult(wait: Boolean): Boolean? {
-        if (wait) delivered.await(maxOf(0, deadline - SystemClock.elapsedRealtime()), TimeUnit.MILLISECONDS)
-        return synchronized(gate) {
-            open = false
-            value
-        }
-    }
-
-    fun finish() = synchronized(gate) { open = false }
-
-    companion object {
-        const val INTERACTION = 1
-    }
+    fun finish() = response.finish()
 }

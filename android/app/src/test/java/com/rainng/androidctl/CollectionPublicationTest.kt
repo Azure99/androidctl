@@ -75,6 +75,34 @@ class CollectionPublicationTest {
         backend.snapshots.close(null)
     }
 
+    @Test fun aMissingReplyNoticeKeepsCompletedAndUnknownActionResults() {
+        val notice = "No primary accessibility node reply was available by the collection deadline; the app may be unresponsive"
+        for (state in listOf(Outcome.DONE, Outcome.UNKNOWN)) {
+            val run = UiRun("click", null, json(), UiBudget(5000) { 0 })
+            run.observation =
+                sampledTree(nodes = listOf(node("prefix", "Read prefix")))
+                    .put("partial", true)
+                    .put(
+                        "missing",
+                        JSONArray(
+                            listOf(
+                                json(
+                                    "reason" to "collectionLimit",
+                                    "problem" to json("code" to "collectionLimit", "message" to notice),
+                                ),
+                            ),
+                        ),
+                    )
+            val answer = outcome("click", state, data = json("applied" to true, "notice" to "Existing action notice"))
+            UiPublication.attachSnapshotProblem(run, answer.getJSONObject("data"))
+            UiPublication.reportSnapshotDelivery(run, answer, run.observation, true, null)
+            assertEquals(state, answer.getString("result"))
+            assertTrue(answer.getJSONObject("data").getBoolean("applied"))
+            assertEquals("Existing action notice; $notice", answer.getJSONObject("data").getString("notice"))
+            assertFalse(answer.getJSONObject("data").has("snapshotProblem"))
+        }
+    }
+
     @Test fun publicationsReportOnlyActuallyDetectedLoadingIncludingPartialSystemSamples() {
         val sessions = Sessions({ 0L }) { }
         val lease = sessions.openForTest(SessionOwner("pair", "task", "host"))
@@ -107,6 +135,25 @@ class CollectionPublicationTest {
         backend.snapshots.close(null)
     }
 
+    @Test fun protocolFailureStopsPostActionSamplingEvenWhenItsInspectorWouldContinue() {
+        val samples = SettledSamples(null)
+        var inspections = 0
+        val keepObserving =
+            samples.observe(
+                { throw Rejected("collectionProtocol", "Unexpected callback layout") },
+                { result ->
+                    inspections++
+                    assertEquals("collectionProtocol", (result.exceptionOrNull() as Rejected).code)
+                    true
+                },
+            )
+        assertFalse(keepObserving)
+        assertEquals(1, inspections)
+        assertTrue(samples.observe({ throw Rejected("snapshotBudget", "Local cutoff") }, null))
+        val wait = UiWait(json("selector" to json("name" to "Missing")))
+        assertFalse(wait.observationFailed(Rejected("collectionProtocol", "Bad layout")).retryable)
+    }
+
     @Test fun protocolFailureEndsTheSampleAfterRetainingItsPartialFacts() {
         val run = run("snapshot")
         val partial = requireNotNull(run.observation)
@@ -132,6 +179,39 @@ class CollectionPublicationTest {
         assertEquals("Read prefix", tree.getJSONArray("nodes").getJSONObject(0).getString("text"))
         val gap = tree.getJSONArray("missing").getJSONObject(0)
         assertEquals("collectionProtocol", gap.getJSONObject("problem").getString("code"))
+    }
+
+    @Test fun aSamplingFailureDoesNotReplaceACompletedOrUnknownAction() {
+        for (state in listOf(Outcome.DONE, Outcome.UNKNOWN)) {
+            val run = run("click")
+            val answer = outcome("click", state, data = json("dispatchStarted" to true, "applied" to true))
+            if (state == Outcome.UNKNOWN) {
+                answer.put("error", json("code" to "actionCallbackUnknown", "message" to "Primary action unknown"))
+            }
+            UiPublication.attachSnapshotProblem(run, answer.getJSONObject("data"))
+            UiPublication.reportSnapshotDelivery(run, answer, run.observation, true, null)
+            assertEquals(state, answer.getString("result"))
+            assertTrue(answer.getJSONObject("data").getBoolean("applied"))
+            assertEquals("collectionProtocol", answer.getJSONObject("data").getJSONObject("snapshotProblem").getString("code"))
+            if (state == Outcome.UNKNOWN) {
+                assertEquals("actionCallbackUnknown", answer.getJSONObject("error").getString("code"))
+            } else {
+                assertFalse(answer.has("error"))
+            }
+        }
+    }
+
+    @Test fun aProtocolFailureAfterDispatchKeepsThePrimaryAndCannotBecomeNotSent() {
+        for (primary in listOf(null, Outcome.DONE, Outcome.UNKNOWN)) {
+            val run = run("click")
+            run.begin(null)
+            if (primary != null) run.remember(outcome("click", primary, data = json("applied" to true)))
+            val error = assertThrows(Rejected::class.java) { run.recordSample(requireNotNull(run.observation)) }
+            val result = run.failure(error)
+            assertEquals(primary ?: Outcome.UNKNOWN, result.getString("result"))
+            assertTrue(result.getJSONObject("data").getBoolean("dispatchStarted"))
+            if (primary != null) assertTrue(result.getJSONObject("data").getBoolean("applied"))
+        }
     }
 
     private fun run(command: String): UiRun {

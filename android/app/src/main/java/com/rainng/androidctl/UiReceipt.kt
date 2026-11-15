@@ -55,6 +55,7 @@ internal fun summarizeUiReceipt(result: JSONObject): JSONObject {
             }
         } +
             when (result.optString("command")) {
+                "action", "reveal", "range" -> actionReceiptTexts(projected)
                 else -> emptyList()
             }
     for (text in (candidates + keyTexts).sortedByDescending { json("value" to it.value).toString().toByteArray().size }) {
@@ -65,4 +66,22 @@ internal fun summarizeUiReceipt(result: JSONObject): JSONObject {
 }
 
 private const val PREVIEW_CODE_POINTS = 256
+
+private fun actionReceiptTexts(result: JSONObject): List<ReceiptText> {
+    val data = result.getJSONObject("data")
+    val reveal = data.optJSONObject("reveal")
+    val texts = mutableListOf<ReceiptText>()
+    (data.opt("verificationError") as? String)?.let { texts.add(ReceiptText(data, "verificationError", it, inline = true)) }
+    for (holder in listOfNotNull(result, reveal)) {
+        (holder.opt("reason") as? String)?.let { texts.add(ReceiptText(holder, "reason", it, inline = true)) }
+    }
+    for (holder in listOfNotNull(
+        result.optJSONObject("error"),
+        reveal?.optJSONObject("error"),
+        data.optJSONObject("platform")?.optJSONObject("acceptedError"),
+    )) {
+        (holder.opt("message") as? String)?.let { texts.add(ReceiptText(holder, "message", it, inline = true)) }
+    }
+    return texts
+}
 

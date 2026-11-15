@@ -49,6 +49,16 @@ def captured_ui_calls(monkeypatch):
             ["snapshot", "--windows", "1", "--windows", "2"],
         ),
         (
+            ["range", "e15", "NaN"],
+            "androidctl range e15 0.5",
+            ["range", "e15", "0.5"],
+        ),
+        (
+            ["action", "e15"],
+            "androidctl action e15 --action-name click",
+            ["action", "e15", "--action-name", "click"],
+        ),
+        (
             ["snapshot", "--cached", "--screenshot"],
             "androidctl snapshot --screenshot",
             ["snapshot", "--screenshot"],
@@ -82,6 +92,14 @@ def test_argument_rejections_offer_usable_cli_examples(
 @pytest.mark.parametrize(
     ("arguments", "field", "unchanged"),
     [
+        (["click", "@e15"], "ref", {}),
+        (["range", "@e15", "0.5"], "ref", {}),
+        (["reveal", "@e15"], "ref", {}),
+        (
+            ["action", "@e15", "--action-label", "@action"],
+            "ref",
+            {"actionLabel": "@action"},
+        ),
         (["snapshot", "@e15"], "renderRef", {}),
     ],
 )
@@ -219,6 +237,30 @@ def test_node_reading_options_do_not_change_device_requests(captured_ui_calls, c
         "maxChars",
         "renderRef",
     }.intersection(captured_ui_calls[0][1])
+
+
+@pytest.mark.parametrize("command", [["click", "e1"], ["wait", "--name", "Ready"]])
+@pytest.mark.parametrize(
+    "option",
+    [
+        ["--all"],
+        ["--boxes"],
+        ["--depth", "1"],
+        ["--interactive"],
+        ["--max-chars", "100"],
+        ["--print"],
+        ["--image-format", "png"],
+        ["--marks"],
+        ["--image-out", "image.png"],
+    ],
+)
+def test_actions_and_wait_reject_removed_reading_options(
+    captured_ui_calls, command, option
+):
+    response = CliRunner().invoke(cli.app, [*command, *option])
+    assert response.exit_code == 2, response.output
+    assert option[0] in response.output
+    assert captured_ui_calls == []
 
 
 @pytest.mark.parametrize(
@@ -475,6 +517,53 @@ def test_collection_is_explicit_and_cache_is_identified(
     assert calls[0][1].get("scope", {}) == (
         {"window": 12} if "--window" in args else {}
     )
+
+
+def test_find_uses_the_actual_fresh_source_returned_after_an_unsettled_action(
+    tmp_path, monkeypatch
+):
+    monkeypatch.chdir(tmp_path)
+    calls = []
+
+    async def call(self, command, parameters):
+        calls.append((command, parameters))
+        if command == "ui.read":
+            return completed(
+                command,
+                raw_read_data(
+                    json.dumps(artifact_body(parameters["kind"], tree())).encode(), "c8"
+                ),
+            )
+        return completed(
+            command,
+            {
+                "capture": "c8",
+                "artifacts": artifact_states(),
+                "snapshotCached": False,
+                "snapshotSequence": 7,
+                "snapshotSampleMs": 100,
+                "snapshotAgeMs": 10,
+            },
+        )
+
+    monkeypatch.setattr(ui_client.UiClient, "call", call)
+    result = CliRunner().invoke(cli.app, ["find", "Pay"])
+    assert result.exit_code == 0, result.output
+    assert calls[0][0] == "snapshot"
+    assert calls[0][1] == {
+        "cached": True,
+        "find": True,
+        "timeoutMs": DEFAULT_TIMEOUT_MS,
+    }
+    receipt = parse_result_line(result.output)
+    assert receipt["command"] == "find"
+    assert receipt["result"] == "done"
+    assert receipt["fresh"] is True
+    assert receipt["matches"] == 1
+    assert "cached" not in receipt
+    (saved,) = tmp_path.glob(".androidctl/snapshots/*")
+    assert body_metadata(read_body(saved))["source"] == {
+        "capture": "c8",
     }
 
 
@@ -639,6 +728,7 @@ def test_key_preserves_requested_key_ref_and_ui_budget(monkeypatch, key, ref):
     "command",
     [
         ["snapshot"],
+        ["click", "e1"],
     ],
 )
 @pytest.mark.parametrize(

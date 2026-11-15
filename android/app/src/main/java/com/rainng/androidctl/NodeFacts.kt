@@ -170,7 +170,7 @@ internal object NodeFacts {
         )
         out.put(
             "rangeInfo",
-            node.rangeInfo?.let { json("type" to it.type, "min" to it.min, "max" to it.max, "current" to it.current) }
+            node.rangeInfo?.let { NodeRange.facts(it.type, it.min, it.max, it.current) }
                 ?: JSONObject.NULL,
         )
         field("sourceId") {

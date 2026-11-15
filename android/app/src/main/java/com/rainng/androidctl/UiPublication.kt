@@ -11,6 +11,7 @@ internal class UiPublication(
         result: JSONObject,
         events: String?,
     ) {
+        if (run.hasFreshRepair(answer)) answer.getJSONObject("data").put("freshRepair", true)
         val observation = run.observation ?: ui.snapshots.observation
         val capture = attachObservation(run, answer, observation, screenshot, events)
         run.remember(answer)
@@ -54,11 +55,18 @@ internal class UiPublication(
         observation: JSONObject?,
     ) {
         observation?.takeIf { it.has("nodes") }?.let { tree ->
+            if (UiSemantics.loading(tree.getJSONArray("nodes").objects())) data.put("loading", true)
             data
                 .put("snapshotCached", run.samples == 0)
                 .put("snapshotSequence", tree.getLong("sequence"))
                 .put("snapshotSampleMs", tree.getLong("finishedMs"))
                 .put("snapshotAgeMs", (run.budget.currentTime() - tree.getLong("finishedMs")).coerceAtLeast(0))
+            if (!data.optBoolean("freshRepair")) {
+                data.put(
+                    "snapshotBeforeAction",
+                    run.command !in RpcMethods.UI_READ_ONLY && (!run.dispatchStarted || tree.getLong("sequence") == run.beforeSequence),
+                )
+            }
         }
     }
 

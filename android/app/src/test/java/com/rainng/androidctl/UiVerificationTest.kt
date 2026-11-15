@@ -40,6 +40,16 @@ class UiVerificationTest {
         assertFalse(private.has("actualValue"))
         node.put("password", false).getJSONArray("unavailable").put(json("field" to "text", "reason" to "truncated"))
         assertEquals("unobservable", UiVerification.evaluate(UiAction.FILL, args, node).json().getString("verification"))
+    @Test fun differingCheckedAndRangeValuesRemainFailed() {
+        for (command in listOf("check", "uncheck", "range")) {
+            val result =
+                UiVerification.verifiedResult(
+                    outcome(command, data = json("sent" to true)),
+                    Verification(VerificationState.DIFFERS, json("actualValue" to "different")),
+                )
+            assertEquals(Outcome.FAILED, result.getString("result"))
+            assertEquals("differs", result.getJSONObject("data").getString("verification"))
+        }
     }
 
     @Test fun mixedAndUnknownCheckedFactsRemainDistinct() {
@@ -101,7 +111,7 @@ class UiVerificationTest {
                 "Platform did not confirm action",
                 json("sent" to true, "selected" to json("action" to "click"), "settle" to "unchanged"),
             )
-        val observed = PostActionObservation(json("settle" to "changed", "settleMs" to 42), null)
+        val observed = PostActionObservation(json("settle" to "changed", "settleMs" to 42))
         val answer = observed.appliedTo(result)
         assertEquals("click", answer.getString("command"))
         assertEquals(Outcome.UNKNOWN, answer.getString("result"))
@@ -113,7 +123,7 @@ class UiVerificationTest {
         assertEquals(42, data.getInt("settleMs"))
     }
 
-    @Test fun postObservationProjectsCurrentValueAndRemovesOldVerificationError() {
+    @Test fun localVerificationSurvivesAFailedFinalObservation() {
         val result =
             outcome(
                 "check",
@@ -127,12 +137,15 @@ class UiVerificationTest {
                         "verificationError" to "Earlier value unavailable",
                     ),
             )
-        val observed =
-            PostActionObservation(
-                json("settle" to "changed"),
+        val verified =
+            UiVerification.verifiedResult(
+                result,
                 Verification(VerificationState.MATCHES, json("actualValue" to "true", "checkedModel" to "binary")),
             )
-        val answer = observed.appliedTo(result)
+        val before = verified.toString()
+        val observed = PostActionObservation(json("settle" to "unsettled", "snapshotError" to "Final tree unavailable"))
+        val answer = observed.appliedTo(verified)
+        assertEquals(before, verified.toString())
         assertEquals(Outcome.DONE, answer.getString("result"))
         val data = answer.getJSONObject("data")
         assertEquals("matches", data.getString("verification"))
@@ -142,7 +155,10 @@ class UiVerificationTest {
         assertEquals(true, data.getBoolean("sent"))
         assertEquals("click", data.getJSONObject("selected").getString("action"))
         assertEquals("e7", data.getJSONObject("verificationTarget").getString("ref"))
-        assertEquals("changed", data.getString("settle"))
+        assertEquals("unsettled", data.getString("settle"))
+        assertEquals("Final tree unavailable", data.getString("snapshotError"))
+    }
+
     }
 
     @Test fun checkedMetadataKeepsPlatformModelAndNullableDescription() {

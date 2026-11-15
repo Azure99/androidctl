@@ -78,6 +78,66 @@ async def test_history_save_failure_still_prints_received_body(
     assert not list(tmp_path.glob(".androidctl/snapshots/*"))
 
 
+@pytest.mark.parametrize(
+    ("fresh_repair", "tree_fails"),
+    [(None, False), (False, False), (True, False), (True, True)],
+)
+async def test_only_explicit_fresh_repair_downloads_a_rejected_actions_tree(
+    tmp_path, monkeypatch, fresh_repair, tree_fails
+):
+    received = []
+
+    async def dispatch(method, args):
+        received.append((method, args.get("kind")))
+        if method == "ui.read":
+            if args["kind"] == "tree" and tree_fails:
+                return Result(
+                    command=method, result="failed", reason="repair capture unavailable"
+                ).wire()
+            return completed(
+                method,
+                raw_read_data(
+                    json.dumps(artifact_body(args["kind"], tree())).encode(), "repair"
+                ),
+            ).wire()
+        assert method == "click"
+        return Result(
+            command=method,
+            result="not sent",
+            reason="REF could not be verified",
+            data={
+                "capture": "repair",
+                "artifacts": artifact_states(),
+                "dispatchStarted": False,
+                **({"freshRepair": fresh_repair} if fresh_repair is not None else {}),
+            },
+        ).wire()
+
+    async with connections(tmp_path, dispatch) as (_, _, connect):
+        monkeypatch.setattr(local_call, "connect_local", connect)
+        response = await asyncio.to_thread(
+            CliRunner().invoke,
+            cli.app,
+            ["--workspace-root", str(tmp_path), "--json", "click", "e15"],
+        )
+    result = json.loads(response.stdout)
+    assert response.exit_code == 2, response.stdout
+    assert result["result"] == "not sent"
+    assert result["data"]["dispatchStarted"] is False
+    assert received == [
+        ("click", None),
+        *([("ui.read", "tree"), ("ui.read", "windows")] if fresh_repair else []),
+    ]
+    if fresh_repair and not tree_fails:
+        saved = read_body(Path(result["data"]["snapshotPath"]))
+        assert body_metadata(saved)["source"]["freshRepair"] is True
+        assert "Pay & finish" in saved
+    elif tree_fails:
+        assert "repair capture unavailable" in result["data"]["snapshotError"]
+    else:
+        assert "snapshotPath" not in result["data"]
+
+
 @pytest.mark.parametrize("raw", [False, True])
 async def test_metadata_delivery_keeps_long_text_raw_defaults_and_independent_image(
     tmp_path, monkeypatch, raw

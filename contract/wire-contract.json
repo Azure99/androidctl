@@ -1174,6 +1174,53 @@
     },
     {
       "request": {
+        "args": {"ref": "e7"},
+        "command": "click"
+      },
+      "response": {
+        "result": "failed",
+        "reason": "Platform returned false for the requested action",
+        "data": {
+          "dispatchStarted": true,
+          "platform": {
+            "accepted": true,
+            "callback": false
+          },
+          "selected": {
+            "action": "click",
+            "target": {
+              "ref": "e7",
+              "role": "button",
+              "name": "Search",
+              "bounds": [
+                0,
+                0,
+                100,
+                100
+              ],
+              "windowId": 1
+            }
+          },
+          "resolved": {
+            "method": "original",
+            "target": {
+              "ref": "e7",
+              "role": "button",
+              "name": "Search",
+              "bounds": [
+                0,
+                0,
+                100,
+                100
+              ],
+              "windowId": 1
+            }
+          }
+        },
+        "command": "click"
+      },
+      "name": "platform-false"
+    },
         "args": {"point": [
           10,
           20
@@ -1197,9 +1244,7 @@
     },
     {
       "request": {
-        "args": {
-          "ref": "e7"
-        },
+        "args": {"ref": "e7"},
         "command": "check"
       },
       "response": {
@@ -1245,6 +1290,43 @@
         "command": "check"
       },
       "name": "suggested-row-matches"
+    },
+    {
+      "request": {
+        "args": {"ref": "e1"},
+        "command": "click"
+      },
+      "response": {
+        "result": "not sent",
+        "reason": "No current target matches the original ref signature; use the new observation or run snapshot",
+        "data": {
+          "dispatchStarted": false,
+          "preWaitMs": 0,
+          "freshRepair": true,
+          "resolved": {
+            "method": "original",
+            "target": {
+              "ref": "e1",
+              "role": "item",
+              "name": "Walking mode: ",
+              "bounds": [
+                0,
+                0,
+                100,
+                100
+              ],
+              "windowId": 1
+            }
+          }
+        },
+        "error": {
+          "code": "stale",
+          "subject": "ref",
+          "message": "No current target matches the original ref signature; use the new observation or run snapshot"
+        },
+        "command": "click"
+      },
+      "name": "ref-repair-refused"
     },
     {
       "request": {
@@ -1297,6 +1379,23 @@
         "command": "scroll"
       },
       "name": "scroll-page-not-sent"
+    {
+      "request": {
+        "args": {"ref": "field"},
+        "command": "click"
+      },
+      "response": {
+        "result": "not sent",
+        "reason": "Original ref signature has no clear best current match; inspect candidates before acting.\n7 targets match; use a ref or narrower scope\ncandidate ref=candidate1 role=\"textbox\" name=\"Quantity\" id=\"\" window=1\ncandidate ref=candidate2 role=\"textbox\" name=\"Quantity\" id=\"\" window=1\ncandidate ref=candidate3 role=\"textbox\" name=\"Quantity\" id=\"\" window=1\ncandidate ref=candidate4 role=\"textbox\" name=\"Quantity\" id=\"\" window=1\ncandidate ref=candidate5 role=\"textbox\" name=\"Quantity\" id=\"\" window=1\n2 candidates omitted; inspect snapshot",
+        "data": {"dispatchStarted": false},
+        "error": {
+          "code": "ambiguous",
+          "message": "Original ref signature has no clear best current match; inspect candidates before acting.\n7 targets match; use a ref or narrower scope\ncandidate ref=candidate1 role=\"textbox\" name=\"Quantity\" id=\"\" window=1\ncandidate ref=candidate2 role=\"textbox\" name=\"Quantity\" id=\"\" window=1\ncandidate ref=candidate3 role=\"textbox\" name=\"Quantity\" id=\"\" window=1\ncandidate ref=candidate4 role=\"textbox\" name=\"Quantity\" id=\"\" window=1\ncandidate ref=candidate5 role=\"textbox\" name=\"Quantity\" id=\"\" window=1\n2 candidates omitted; inspect snapshot"
+        },
+        "command": "click"
+      },
+      "name": "repair-ambiguous-click"
+    },
     {
       "request": {
         "args": {"point": [
@@ -1374,6 +1473,497 @@
         "command": "click"
       },
       "name": "node-touch-protected"
+    },
+    {
+      "request": {
+        "args": {
+          "ref": "e7",
+          "actionId": 268435456
+        },
+        "command": "action"
+      },
+      "response": {
+        "result": "done",
+        "reason": null,
+        "data": {
+          "dispatchStarted": true,
+          "platform": {
+            "accepted": true,
+            "callback": true
+          },
+          "selected": {
+            "action": "action-10000000",
+            "actionId": 268435456,
+            "target": {
+              "ref": "e7",
+              "role": "text",
+              "name": "Original",
+              "bounds": [
+                0,
+                0,
+                100,
+                100
+              ],
+              "windowId": 1
+            }
+          },
+          "resolved": {
+            "method": "original",
+            "target": {
+              "ref": "e7",
+              "role": "text",
+              "name": "Original",
+              "bounds": [
+                0,
+                0,
+                100,
+                100
+              ],
+              "windowId": 1
+            }
+          }
+        },
+        "command": "action"
+      },
+      "name": "explicit-action-id"
+    },
+    {
+      "request": {
+        "args": {
+          "ref": "e7",
+          "actionLabel": "分享"
+        },
+        "command": "action"
+      },
+      "response": {
+        "result": "done",
+        "reason": null,
+        "data": {
+          "dispatchStarted": true,
+          "platform": {
+            "accepted": true,
+            "callback": true
+          },
+          "selected": {
+            "action": "action-10000000",
+            "actionId": 268435456,
+            "target": {
+              "ref": "e7",
+              "role": "text",
+              "name": "Original",
+              "bounds": [
+                0,
+                0,
+                100,
+                100
+              ],
+              "windowId": 1
+            }
+          },
+          "resolved": {
+            "method": "original",
+            "target": {
+              "ref": "e7",
+              "role": "text",
+              "name": "Original",
+              "bounds": [
+                0,
+                0,
+                100,
+                100
+              ],
+              "windowId": 1
+            }
+          }
+        },
+        "command": "action"
+      },
+      "name": "explicit-action-label"
+    },
+    {
+      "request": {
+        "args": {
+          "ref": "e7",
+          "actionName": "context-click"
+        },
+        "command": "action"
+      },
+      "response": {
+        "result": "done",
+        "reason": null,
+        "data": {
+          "dispatchStarted": true,
+          "platform": {
+            "accepted": true,
+            "callback": true
+          },
+          "selected": {
+            "action": "context-click",
+            "actionId": 16908348,
+            "target": {
+              "ref": "e7",
+              "role": "text",
+              "name": "Original",
+              "bounds": [
+                0,
+                0,
+                100,
+                100
+              ],
+              "windowId": 1
+            }
+          },
+          "resolved": {
+            "method": "original",
+            "target": {
+              "ref": "e7",
+              "role": "text",
+              "name": "Original",
+              "bounds": [
+                0,
+                0,
+                100,
+                100
+              ],
+              "windowId": 1
+            }
+          }
+        },
+        "command": "action"
+      },
+      "name": "explicit-action-name"
+    },
+    {
+      "request": {
+        "args": {
+          "ref": "e7",
+          "actionName": "action-10000000"
+        },
+        "command": "action"
+      },
+      "response": {
+        "result": "done",
+        "reason": null,
+        "data": {
+          "dispatchStarted": true,
+          "platform": {
+            "accepted": true,
+            "callback": true
+          },
+          "selected": {
+            "action": "action-10000000",
+            "actionId": 268435456,
+            "target": {
+              "ref": "e7",
+              "role": "text",
+              "name": "Original",
+              "bounds": [
+                0,
+                0,
+                100,
+                100
+              ],
+              "windowId": 1
+            }
+          },
+          "resolved": {
+            "method": "original",
+            "target": {
+              "ref": "e7",
+              "role": "text",
+              "name": "Original",
+              "bounds": [
+                0,
+                0,
+                100,
+                100
+              ],
+              "windowId": 1
+            }
+          }
+        },
+        "command": "action"
+      },
+      "name": "explicit-custom-name"
+    },
+    {
+      "request": {
+        "args": {"ref": "e7"},
+        "command": "reveal"
+      },
+      "response": {
+        "result": "done",
+        "reason": null,
+        "data": {
+          "dispatchStarted": true,
+          "reveal": {
+            "visible": false,
+            "bounds": [
+              0,
+              100,
+              20,
+              100
+            ],
+            "reads": 1,
+            "state": "observed",
+            "source": "fresh original target",
+            "nonzeroBounds": false
+          },
+          "platform": {
+            "accepted": true,
+            "callback": true
+          },
+          "selected": {
+            "action": "show-on-screen",
+            "actionId": 16908342,
+            "target": {
+              "ref": "e7",
+              "role": "text",
+              "name": "Original",
+              "bounds": [
+                0,
+                100,
+                20,
+                100
+              ],
+              "windowId": 1
+            }
+          },
+          "resolved": {
+            "method": "original",
+            "target": {
+              "ref": "e7",
+              "role": "text",
+              "name": "Original",
+              "bounds": [
+                0,
+                100,
+                20,
+                100
+              ],
+              "windowId": 1
+            }
+          }
+        },
+        "command": "reveal"
+      },
+      "name": "reveal-offscreen"
+    },
+    {
+      "request": {
+        "args": {
+          "ref": "e7",
+          "value": 0.1
+        },
+        "command": "range"
+      },
+      "response": {
+        "result": "done",
+        "reason": null,
+        "data": {
+          "dispatchStarted": true,
+          "beforeRange": {
+            "current": "NaN",
+            "min": "-Infinity",
+            "max": "Infinity",
+            "type": 97
+          },
+          "actualValue": 0.10000000149011612,
+          "platform": {
+            "accepted": true,
+            "callback": true
+          },
+          "afterRange": {
+            "current": 0.10000000149011612,
+            "min": 0,
+            "max": 20,
+            "type": 0
+          },
+          "beforeName": "Current 0",
+          "platformValue": 0.10000000149011612,
+          "verificationTarget": {"ref": "e7"},
+          "afterName": "Current new value",
+          "verificationSource": "fresh original target",
+          "verification": "matches",
+          "selected": {
+            "action": "set-progress",
+            "actionId": 16908349,
+            "target": {
+              "ref": "e7",
+              "role": "text",
+              "name": "Current 0",
+              "bounds": [
+                0,
+                0,
+                100,
+                100
+              ],
+              "windowId": 1
+            }
+          },
+          "resolved": {
+            "method": "original",
+            "target": {
+              "ref": "e7",
+              "role": "text",
+              "name": "Current 0",
+              "bounds": [
+                0,
+                0,
+                100,
+                100
+              ],
+              "windowId": 1
+            }
+          }
+        },
+        "command": "range"
+      },
+      "name": "range-matches"
+    },
+    {
+      "request": {
+        "args": {
+          "ref": "e7",
+          "value": 12.5
+        },
+        "command": "range"
+      },
+      "response": {
+        "result": "failed",
+        "reason": "Requested value did not match within the budget",
+        "data": {
+          "dispatchStarted": true,
+          "beforeRange": {
+            "current": "NaN",
+            "min": "-Infinity",
+            "max": "Infinity",
+            "type": 97
+          },
+          "actualValue": 12,
+          "platform": {
+            "accepted": true,
+            "callback": true
+          },
+          "afterRange": {
+            "current": 12,
+            "min": 0,
+            "max": 20,
+            "type": 0
+          },
+          "beforeName": "Current 0",
+          "platformValue": 12.5,
+          "verificationTarget": {"ref": "e7"},
+          "afterName": "Current new value",
+          "verificationSource": "fresh original target",
+          "verification": "differs",
+          "selected": {
+            "action": "set-progress",
+            "actionId": 16908349,
+            "target": {
+              "ref": "e7",
+              "role": "text",
+              "name": "Current 0",
+              "bounds": [
+                0,
+                0,
+                100,
+                100
+              ],
+              "windowId": 1
+            }
+          },
+          "resolved": {
+            "method": "original",
+            "target": {
+              "ref": "e7",
+              "role": "text",
+              "name": "Current 0",
+              "bounds": [
+                0,
+                0,
+                100,
+                100
+              ],
+              "windowId": 1
+            }
+          }
+        },
+        "command": "range"
+      },
+      "name": "range-differs"
+    },
+    {
+      "request": {
+        "args": {
+          "ref": "e7",
+          "value": 12.5
+        },
+        "command": "range"
+      },
+      "response": {
+        "result": "UNKNOWN",
+        "reason": "Original target has no finite current range value",
+        "data": {
+          "dispatchStarted": true,
+          "beforeRange": {
+            "current": "NaN",
+            "min": "-Infinity",
+            "max": "Infinity",
+            "type": 97
+          },
+          "verificationError": "Original target has no finite current range value",
+          "platform": {
+            "accepted": true,
+            "callback": true
+          },
+          "afterRange": {
+            "current": "NaN",
+            "min": 0,
+            "max": 20,
+            "type": 0
+          },
+          "beforeName": "Current 0",
+          "platformValue": 12.5,
+          "verificationTarget": {"ref": "e7"},
+          "afterName": "Current new value",
+          "verificationSource": "fresh original target",
+          "verification": "unobservable",
+          "selected": {
+            "action": "set-progress",
+            "actionId": 16908349,
+            "target": {
+              "ref": "e7",
+              "role": "text",
+              "name": "Current 0",
+              "bounds": [
+                0,
+                0,
+                100,
+                100
+              ],
+              "windowId": 1
+            }
+          },
+          "resolved": {
+            "method": "original",
+            "target": {
+              "ref": "e7",
+              "role": "text",
+              "name": "Current 0",
+              "bounds": [
+                0,
+                0,
+                100,
+                100
+              ],
+              "windowId": 1
+            }
+          }
+        },
+        "command": "range"
+      },
+      "name": "range-unobservable"
     },
     {
       "request": {
@@ -2542,6 +3132,7 @@
       },
       "name": "session-close-inspectionFailed"
     }
+  ],
   "sessionResults": [
     {
       "response": {

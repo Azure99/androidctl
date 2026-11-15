@@ -1,9 +1,97 @@
+# Node Actions And Navigation
+
+Use the [common loop](SKILL.md#the-common-loop) for ordinary tasks.
+Actions normally wait for readiness, dispatch once and return an observation.
+A result describes that command's condition; verify the required App outcome.
+`--settle` caps ordinary post-action observation; see
+[sampling](observations.md#post-action-sampling) for first-tree and failure boundaries.
+
+## Ref Identity And Repair
+
 Pass the printed ref: `e` followed by ASCII digits, such as `e15`, with one optional `@` prefix.
 Refs address usable targets in the current collected sample, with fresh identity
 and readiness checks before input. A missing or unusable target rejects.
 A recently published ref can survive temporary absence when the same complete
 window/source, role/name and row identity returns. Connection or lease end clears
 that history. Treat refs as belonging to their original device/session.
+
+Before any dispatch, AndroidCtl may collect once to repair a ref whose retained
+entry facts still identify a clear match. It rejects conflicting names/rows or
+ambiguity. Repair never follows known dispatch or UNKNOWN. Read any reported
+candidate's business identity; a suggestion does not authorize new input.
+When repair obtained usable roots and the action remains not sent, `freshRepair=true`
+attaches this request's actual new sample with `timing=ref-repair`. The rejected
+ref was not verified for that sample; inspect it before choosing new input.
+The marker concerns that ref in this sample; other refs and later commands use their own checks.
+
+## Selectors And Scope
+
+Use either a REF or exact selector fields `--role`, `--name`, `--text`, `--id`.
+Fields must match the same original node; `--text` matches its own text.
+Values also accept one XML-entity decode. IDs accept a full ID or its `:id/`
+suffix. `find` and `--contains` use broader reading matches.
+Disabled or unavailable matches still count toward ambiguity; known invisible
+nodes do not. `ref-unavailable` has no usable action ref.
+
+If sampling gaps prevent selector uniqueness, the rejection reports the limit
+and observed candidates. Narrow the scope or inspect the current sample.
+
+The default operating window is active on main and focused on a work display.
+To act elsewhere, repeat an explicit [scope](observations.md#window-scopes)
+containing the original window; an earlier scoped snapshot is insufficient.
+A `covered` scope rejection means the node is outside the current operating window;
+inspect scope before choosing another input. For [node touch](#node-touch), it can
+instead identify a higher window covering the touch point. Tree drawing-order
+overlap is only a hint, not a precise hit test for arbitrary overlays.
+
+Locate does not lock the target. Rejected actions normally print a receipt;
+only a refusal following a successful fresh ref-repair read includes its new tree.
+Read the rejection's advice and any attached new tree first. To inspect a still-valid
+sample, use `snapshot --cached [REF]`. Collect a fresh `snapshot` when state has changed,
+the REF is outside the current sample, or no usable sample remains. Actions accept
+`--timeout`, `--settle`, `--screenshot` and `--no-print`; image formatting and
+marks belong to snapshot/screenshot.
+
+## Advertised Actions And Range
+
+`expand`, `collapse`, `dismiss`, `click`, `long-click` and `focus` use their
+corresponding node actions. `reveal REF` requests SHOW_ON_SCREEN once, including
+for an enabled offscreen target. Such targets show `+reveal`. It never clicks.
+If reveal is unavailable, a suggestion can name the nearest scrollable ancestor
+in the current sample; a visible target can also suggest its advertised click.
+Read the resulting observation; `target still offscreen` preserves a positive
+platform receipt while reporting that the fresh target remained invisible.
+A click rejected as not ready can name its nearest usable ancestor advertising
+click. Inspect that ancestor before choosing another command; no input is
+redirected automatically.
+
+Invoke an additional advertised no-argument action with exactly one choice:
+
+```sh
+androidctl action e15 --action-label "Share"
+androidctl action e15 --action-name action-7f090011
+androidctl action e15 --action-id 16908348
+androidctl range e16 0.5
+```
+
+Use the printed `action-label` or `action-name`. Labels must be complete,
+nonempty and unique, with every label on that node completely read. Names must
+identify one advertisement; duplicate names need an explicit signed Int32 ID.
+Typed standard actions use their dedicated commands. App-specific actions may
+reject a null argument Bundle.
+
+`range REF VALUE` sends SET_PROGRESS with a finite Android Float inside the
+reported comparable min/max. It requires a visible/enabled target advertising
+that action. Units come from the App. There is no rounding, clamping or touch
+fallback. Read `platformValue`, verification and `afterRange`: an exact local
+match is done, a differing value is failed, and unavailable original-target
+readback is UNKNOWN. This verifies the control value, not media/business state.
+
+Check/uncheck can click a qualified collection row once and verify its unique
+checkable control. Read `selected` and `verificationTarget` if they differ from
+the requested ref. The click can open details without changing the control;
+failed/UNKNOWN does not undo it. Preserve `checkedModel`/state description.
+A selected radio cannot be unchecked directly; select another option instead.
 
 ## Navigation
 

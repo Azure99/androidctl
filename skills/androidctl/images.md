@@ -21,6 +21,9 @@ Judge delivery per artifact:
 | Plain body successfully printed, with automatic saving | Any automatic save failure is a warning; result/exit stay unchanged. |
 | Default summary for an oversized body | The full body file must be saved. Snapshot/find fail without it; known action, wait and locate results remain with exit 1. |
 | JSON, no-print, raw body, or explicit --out | The body file must be saved; printing does not replace an explicit/raw file. |
+| Successful non-node wait or ordinary rejected action | No page body/file is required. |
+| Refused action with `freshRepair=true` | Its new tree follows normal observation delivery; delivery errors preserve not sent/exit 2. |
+
 Snapshot/find also require their actual tree; screenshot requires its image.
 Known action results survive attachment, render/save/print failures and local
 interruptions, with received step facts and saved paths retained. Read delivery

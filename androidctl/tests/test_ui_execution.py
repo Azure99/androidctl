@@ -47,6 +47,19 @@ def construct(argv, context):
         ["snapshot", "--out", "body with spaces.xml", "--timeout", "2s"],
         ["snapshot", "e1", "--all", "--boxes"],
         ["find", "Pay"],
+        *[
+            [name, "e1"]
+            for name in (
+                "click",
+                "check",
+                "uncheck",
+                "focus",
+                "long-click",
+                "expand",
+                "collapse",
+                "dismiss",
+            )
+        ],
         *[[name] for name in ("back", "home", "recents", "notifications", "wake")],
         ["open", "--url", "https://example.test/a"],
     ],
@@ -71,6 +84,7 @@ def test_real_ui_callbacks_construct_requests_without_execution(
     "argv",
     [
         ["snapshot", "--cached", "--window", "1"],
+        ["click", "e1", "--name", "Pay"],
         ["open"],
     ],
 )
@@ -211,6 +225,102 @@ async def test_execution_closes_real_connection_when_main_consumer_raises(
     assert capsys.readouterr().out == ""
 
 
+@pytest.mark.parametrize("failure", [None, "attachment", "file", "print"])
+async def test_main_ui_json_keeps_prepared_change_through_delivery_failures(
+    tmp_path, monkeypatch, capsys, failure
+):
+    destination = tmp_path / "observation.txt"
+    main_command = "snapshot" if failure == "file" else "click"
+    calls = []
+    data = {
+        "dispatchStarted": main_command == "click",
+        "observedChange": {"state": "unchanged"},
+        "effect": {"state": "changed"},
+        "verification": "differs",
+        "settle": "unsettled",
+        "capture": "c1",
+        "artifacts": artifact_states(),
+    }
+
+    async def dispatch(method, payload, deadline):
+        if method == "devices":
+            return completed(
+                method,
+                {"context": {"deviceId": "device-uuid", "deviceSource": "args"}},
+            ).wire()
+        assert method == "call"
+        command, args = payload["command"], payload["args"]
+        calls.append(command)
+        if command == main_command:
+            if failure == "file":
+                destination.write_text(
+                    "Another writer owns this file", encoding="utf-8"
+                )
+            return completed(command, data).wire()
+        assert command == "ui.read"
+        if failure == "attachment":
+            raise Fault("captureUnavailable", "Attachment could not be read")
+        body = json.dumps(artifact_body(args["kind"], tree())).encode()
+        return completed(command, raw_read_data(body, "c1")).wire()
+
+    print_json = Output.json
+    print_calls = 0
+
+    def print_result(self, value):
+        nonlocal print_calls
+        print_calls += 1
+        if failure == "print" and print_calls == 1:
+            raise OSError("First JSON print failed")
+        return print_json(self, value)
+
+    monkeypatch.setattr(Output, "json", print_result)
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "androidctl",
+            "--json",
+            "--workspace-root",
+            str(tmp_path),
+            "--session",
+            "task",
+            main_command,
+            *(["--out", str(destination)] if failure == "file" else ["e1"]),
+        ],
+    )
+    async with local_server(tmp_path / "ipc", dispatch) as (material, _):
+
+        async def connect(*, deadline, start=True):
+            return await Peer.open(material, deadline=deadline, source="local")
+
+        monkeypatch.setattr(local_call, "connect_local", connect)
+        with pytest.raises(SystemExit) as stopped:
+            await asyncio.to_thread(cli.main)
+    received = json.loads(capsys.readouterr().out)
+    assert stopped.value.code == (1 if failure in {"file", "print"} else 0), received
+    assert received["result"] == ("failed" if failure == "file" else "done")
+    assert received["data"]["change"] == "unsettled"
+    for field in (
+        "observedChange",
+        "effect",
+        "verification",
+        "settle",
+        "dispatchStarted",
+    ):
+        assert received["data"][field] == data[field]
+    assert calls.count(main_command) == 1
+    if failure == "attachment":
+        assert "Attachment could not be read" in received["data"]["snapshotError"]
+    elif failure == "file":
+        assert (
+            destination.read_text(encoding="utf-8") == "Another writer owns this file"
+        )
+        assert "snapshotPath" not in received["data"]
+    elif failure == "print":
+        assert print_calls == 2
+        assert "First JSON print failed" in received["data"]["deliveryError"]
+
+
 def test_deliver_returns_the_same_result_and_only_output_owner_records_pipe_error(
     tmp_path, monkeypatch
 ):
@@ -238,6 +348,28 @@ def test_deliver_returns_the_same_result_and_only_output_owner_records_pipe_erro
     assert output.errors["stdout"] in result.data["deliveryError"]
     assert result.result == "done"
     assert result.exit_code() == 3
+
+
+def test_delivery_observed_fact_does_not_depend_on_rendered_or_saved_body(tmp_path):
+    observed = observation(tree())
+    observed["tree"]["missing"] = None
+    execution = ui_client.deliver(
+        completed("click", {"dispatchStarted": True}),
+        observed,
+        None,
+        View(),
+        time.monotonic() + 5,
+        command="click",
+        invocation={"command": "click"},
+        context=CliOptions(None, "task", False, workspace_root=tmp_path),
+        paths=ui_client.DeliveryPaths(),
+    )
+    assert execution.observed
+    assert execution.body is None
+    assert "snapshotPath" not in execution.result.data
+    assert execution.result.data["snapshotError"]
+    assert execution.result.result == "done"
+    assert execution.result.data["dispatchStarted"] is True
 
 
 @pytest.mark.parametrize("phase", ["request", "attachment"])
@@ -694,3 +826,54 @@ def test_reading_options_are_built_by_the_real_callback(command, options):
     assert request.view.interactive is (command == "snapshot")
     assert request.view.context == (2 if command == "find" else 0)
     assert not {"depth", "interactive", "context", "maxChars"} & request.args.keys()
+
+
+@pytest.mark.parametrize("state", ["changed", "unchanged", "unknown"])
+def test_action_text_keeps_cached_age_and_json_keeps_comparison_baseline(capsys, state):
+    baseline = {
+        "baselineSequence": 2,
+        "baselineFinishedMs": 1000,
+        "baselineAgeMs": 500,
+        "baselineComputedAtMs": 1500,
+    }
+    result = completed(
+        "click",
+        {
+            "observedChange": {"state": state, **baseline},
+            "snapshotCached": True,
+            "snapshotSequence": 7,
+            "snapshotSampleMs": 1400,
+            "snapshotAgeMs": 100,
+        },
+    )
+    original = deepcopy(result.wire())
+    execution = ui_client.UiExecution(result, body=None, observed=True)
+    ui_client.print_delivery(execution, output=Output(), command="click", as_json=False)
+    facts = parse_result_line(capsys.readouterr().out)
+    hidden_baseline = baseline.keys()
+    assert not hidden_baseline & facts.keys()
+    assert not any(field in facts["change"] for field in hidden_baseline)
+    assert facts["change"] == state
+    assert facts["cached"] is True
+    assert not any(
+        "AgeMs" in field or field in {"sequence", "sample"} for field in facts
+    )
+    ui_client.print_delivery(execution, output=Output(), command="click", as_json=True)
+    assert json.loads(capsys.readouterr().out) == original
+    assert result.wire() == original
+
+
+def test_action_output_without_before_sample_adds_no_baseline_numbers(capsys):
+    result = completed(
+        "home",
+        {"observedChange": {"state": "unknown", "reason": "No before sample"}},
+    )
+    original = deepcopy(result.wire())
+    execution = ui_client.UiExecution(result, body=None, observed=True)
+    ui_client.print_delivery(execution, output=Output(), command="home", as_json=False)
+    receipt = parse_result_line(capsys.readouterr().out)
+    assert not any(field.startswith("baseline") for field in receipt)
+    assert "baseline" not in receipt["change"]
+    ui_client.print_delivery(execution, output=Output(), command="home", as_json=True)
+    assert json.loads(capsys.readouterr().out) == original
+    assert result.wire() == original

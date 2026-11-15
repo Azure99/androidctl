@@ -8,6 +8,54 @@ internal data class RowSelection(
 )
 
 internal object UiAdvice {
+    fun visibilityAdvice(
+        target: JSONObject,
+        tree: JSONObject? = null,
+    ): String {
+        if (target.getBoolean("visible")) return ""
+        return if (NodeActions.SHOW_ON_SCREEN in NodeActions.ids(target)) {
+            "; reveal it with androidctl reveal ${target.getString("ref")}, then retry"
+        } else {
+            scrollAncestorAdvice(tree, target)
+        }
+    }
+
+    fun revealUnavailableAdvice(
+        target: JSONObject,
+        tree: JSONObject?,
+    ): String =
+        "This target does not advertise reveal" +
+            (if (UiAction.CLICK.ready(target)) "; click it with androidctl click ${target.getString("ref")}" else "") +
+            scrollAncestorAdvice(tree, target)
+
+    fun clickAncestorAdvice(
+        tree: JSONObject?,
+        target: JSONObject,
+    ): String {
+        val ancestor =
+            tree?.let { sample ->
+                nearestAncestor(sample, target) {
+                    it.optBoolean("refAvailable") && UiAction.CLICK.platformId in NodeActions.ids(it)
+                }
+            } ?: return ""
+        val ref = ancestor.getString("ref")
+        return "; nearest ancestor advertising click is $ref; inspect it before choosing androidctl click $ref"
+    }
+
+    private fun nearestAncestor(
+        tree: JSONObject,
+        target: JSONObject,
+        accepts: (JSONObject) -> Boolean,
+    ): JSONObject? {
+        val byRef: Map<String, JSONObject> = tree.getJSONArray("nodes").objects().associateBy { it.getString("ref") }
+        var current: JSONObject? = byRef[target.getString("ref")]
+        while (current != null) {
+            current = byRef[current.text("parent")]
+            if (current != null && accepts(current)) return current
+        }
+        return null
+    }
+
     fun directionAdvice(
         action: UiAction,
         target: JSONObject?,
@@ -44,9 +92,7 @@ internal object UiAdvice {
         }
         throw Rejected(
             "explicitRowClick",
-            "The checkable has no click action; check/uncheck can use row ${row.getString(
-                "ref",
-            )} (${row.getJSONObject("view").text("name")}) and verify its unique checkable",
+            "The checkable has no click action; check/uncheck can use row ${row.getString("ref")} and verify its unique checkable",
         )
     }
 
@@ -93,17 +139,15 @@ internal object UiAdvice {
 
     fun rowControlReady(check: JSONObject): Boolean = rowControlNotReadyReason(check) == null
 
-    fun rowControlNotReadyReason(check: JSONObject): String? {
-        val actions = check.getJSONArray("actions")
-        return when {
+    fun rowControlNotReadyReason(check: JSONObject): String? =
+        when {
             !check.getBoolean("checkable") -> "control is not checkable"
             !check.getBoolean("visible") -> "control is not visible"
             !check.getBoolean("enabled") -> "control is disabled"
             check.text("checked") !in listOf("false", "true", "mixed") -> "checked state is not false, true, or mixed"
-            (0 until actions.length()).any { actions.getString(it) == "click" } -> "control now exposes the click action"
+            UiAction.CLICK.platformId in NodeActions.ids(check) -> "control now exposes the click action"
             else -> null
         }
-    }
 
     private fun rowMembers(
         row: JSONObject,

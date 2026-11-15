@@ -14,7 +14,7 @@ class UiActionTest {
         assertTrue(UiAction.FOCUS.ready(target))
         target.put("focused", false)
         assertFalse(UiAction.FOCUS.ready(target))
-        target.getJSONArray("actions").put("focus")
+        target.getJSONArray("actions").put(testActions("focus").getJSONObject(0))
         assertTrue(UiAction.FOCUS.ready(target))
         target.put("enabled", false)
         assertFalse(UiAction.FOCUS.ready(target))
@@ -51,7 +51,7 @@ class UiActionTest {
         assertEquals("target is disabled", UiAction.CHECK.notReadyReason(target))
         target.put("enabled", true)
         assertEquals("target does not expose the click action", UiAction.CHECK.notReadyReason(target))
-        target.put("actions", JSONArray(listOf("click")))
+        target.put("actions", testActions("click"))
         assertEquals("target is not checkable", UiAction.CHECK.notReadyReason(target))
         target.put("checkable", true)
         assertNull(UiAction.CHECK.notReadyReason(target))
@@ -60,7 +60,6 @@ class UiActionTest {
         assertNull(UiAction.UNCHECK.notReadyReason(target))
         assertEquals("target has no advertised route for scroll-down", UiAction.SCROLL_DOWN.notReadyReason(target))
         assertFalse(UiAction.SCROLL_DOWN.ready(target))
-        target.put("actions", JSONArray(listOf("scroll-down")))
         assertNull(UiAction.SCROLL_DOWN.notReadyReason(target))
     }
 

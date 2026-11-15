@@ -137,9 +137,7 @@ Settle = Annotated[
         callback=wait_duration,
         metavar="DURATION",
         show_default="1500ms",
-        help="Ordinary observation cap (0–60s) within --timeout; check/uncheck "
-        "verification can continue beyond --settle within the remaining "
-        "request budget.",
+        help="Ordinary observation cap (0–60s) within --timeout.",
     ),
 ]
 Screenshot = Annotated[
@@ -285,20 +283,17 @@ def target(
 
 
 def run_action(
-    ctx: typer.Context,
     command: str,
     args: dict[str, Any],
     timeout: int,
     settle_ms: int,
     screenshot: bool,
-    image_out: Path | None,
-    print_body: bool,
-) -> None:
-    execute(
-        ctx,
+    no_print: bool,
+) -> UiInvocation:
+    return UiInvocation(
         command,
         {**args, "timeoutMs": timeout, "settleMs": settle_ms, "screenshot": screenshot},
-        View(image_out=image_out, print_body=print_body),
+        View(print_body=False if no_print else None),
     )
 
 
@@ -479,6 +474,7 @@ def register(app: typer.Typer) -> None:
         "find",
         cls=UiCommand,
         help="Search collected nodes, including offscreen text. "
+        "Collect once in the same scope after an unsettled "
         "action or zero cached matches. Show up to 20 deepest matches and "
         "their ancestors; --all removes this limit.",
     )
@@ -554,9 +550,8 @@ def register(app: typer.Typer) -> None:
         )
 
     def add_action(command: str, help_text: str) -> None:
-        @app.command(command, cls=CliCommand, help=help_text)
+        @app.command(command, cls=UiCommand, help=help_text)
         def action(
-            ctx: typer.Context,
             ref: Ref = None,
             role: Role = None,
             name: Name = None,
@@ -564,36 +559,182 @@ def register(app: typer.Typer) -> None:
             identifier: Identifier = None,
             package: Package = None,
             window: Window = None,
+            windows: Windows = None,
+            all_windows: AllWindows = False,
             timeout: Timeout = DEFAULT_TIMEOUT_MS,
             settle_ms: Settle = DEFAULT_SETTLE_MS,
             screenshot: Screenshot = False,
-            image_out: ImageOut = None,
-            print_body: Print = False,
-        ) -> None:
+            no_print: NoPrint = False,
+        ) -> UiInvocation:
             args = target(
-                ref, selector(role, name, text, identifier), scope(package, window)
+                ref,
+                selector(role, name, text, identifier),
+                scope(package, window, windows, all_windows),
             )
-            run_action(
-                ctx,
+            return run_action(
                 command,
                 args,
                 timeout,
                 settle_ms,
                 screenshot,
-                image_out,
-                print_body,
+                no_print,
             )
 
+    @app.command(
+        "action",
+        cls=UiCommand,
+        help=(
+            "Invoke one currently advertised no-argument action by exact ID, "
+            "name or label."
+        ),
+    )
+    def advertised_action(
+        ref: Ref = None,
+        action_id: Annotated[
+            int | None, typer.Option("--action-id", min=-(2**31), max=2**31 - 1)
+        ] = None,
+        action_name: Annotated[
+            str | None,
+            typer.Option(
+                "--action-name", help="Exact current tool action name; must be unique."
+            ),
+        ] = None,
+        action_label: Annotated[
+            str | None,
+            typer.Option(
+                "--action-label", help="Exact complete current label; must be unique."
+            ),
+        ] = None,
+        package: Package = None,
+        window: Window = None,
+        windows: Windows = None,
+        all_windows: AllWindows = False,
+        timeout: Timeout = DEFAULT_TIMEOUT_MS,
+        settle_ms: Settle = DEFAULT_SETTLE_MS,
+        screenshot: Screenshot = False,
+        no_print: NoPrint = False,
+    ) -> UiInvocation:
+        args: dict[str, Any] = {
+            "ref": ref,
+            "scope": scope(package, window, windows, all_windows),
+        }
+        if action_id is not None:
+            args["actionId"] = action_id
+        if action_name is not None:
+            args["actionName"] = action_name
+        if action_label is not None:
+            args["actionLabel"] = action_label
+        return run_action(
+            "action",
+            args,
+            timeout,
+            settle_ms,
+            screenshot,
+            no_print,
+        )
+
+    @app.command(
+        "range",
+        cls=UiCommand,
+        context_settings={"ignore_unknown_options": True},
+        help="Set a current advertised range value once and verify the original node.",
+    )
+    def range_value(
+        ref: Annotated[str, typer.Argument(metavar="REF")],
+        value: Annotated[float, typer.Argument(metavar="VALUE")],
+        package: Package = None,
+        window: Window = None,
+        windows: Windows = None,
+        all_windows: AllWindows = False,
+        timeout: Timeout = DEFAULT_TIMEOUT_MS,
+        settle_ms: Settle = DEFAULT_SETTLE_MS,
+        screenshot: Screenshot = False,
+        no_print: NoPrint = False,
+    ) -> UiInvocation:
+        return run_action(
+            "range",
+            {
+                "ref": ref,
+                "value": value,
+                "scope": scope(package, window, windows, all_windows),
+            },
+            timeout,
+            settle_ms,
+            screenshot,
+            no_print,
+        )
 
 
+    @app.command(
+        "reveal",
+        cls=UiCommand,
+        help="Request SHOW_ON_SCREEN once on the original REF; never click or touch.",
+    )
+    def reveal(
+        ref: Ref = None,
+        package: Package = None,
+        window: Window = None,
+        windows: Windows = None,
+        all_windows: AllWindows = False,
+        timeout: Timeout = DEFAULT_TIMEOUT_MS,
+        settle_ms: Settle = DEFAULT_SETTLE_MS,
+        screenshot: Screenshot = False,
+        no_print: NoPrint = False,
+    ) -> UiInvocation:
+        args = {"ref": ref, "scope": scope(package, window, windows, all_windows)}
+        return run_action(
+            "reveal",
+            args,
+            timeout,
+            settle_ms,
+            screenshot,
+            no_print,
+        )
 
-
+    @app.command(
+        "click",
+        cls=UiCommand,
+        help="Request the default action, or explicitly touch a fresh REF center.",
+    )
+    def click(
+        ref: Ref = None,
+        role: Role = None,
+        name: Name = None,
+        text: Text = None,
+        identifier: Identifier = None,
+        package: Package = None,
+        window: Window = None,
+        windows: Windows = None,
+        all_windows: AllWindows = False,
+        timeout: Timeout = DEFAULT_TIMEOUT_MS,
+        settle_ms: Settle = DEFAULT_SETTLE_MS,
+        screenshot: Screenshot = False,
+        no_print: NoPrint = False,
+    ) -> UiInvocation:
+        args = target(
+            ref,
+            selector(role, name, text, identifier),
+            scope(package, window, windows, all_windows),
+        )
+        return run_action(
+            "click",
+            args,
+            timeout,
+            settle_ms,
+            screenshot,
+            no_print,
+        )
 
     add_action(
-        "click", "Request the target's default action once; this is not a touch."
+        "check",
+        "Check a checkable target and verify its exposed state. "
+        "Verification can continue beyond --settle within the request budget.",
     )
-    add_action("check", "Check a checkable target and verify its exposed state.")
-    add_action("uncheck", "Uncheck a checkable target and verify its exposed state.")
+    add_action(
+        "uncheck",
+        "Uncheck a checkable target and verify its exposed state. "
+        "Verification can continue beyond --settle within the request budget.",
+    )
     add_action("focus", "Request focus on the target once.")
     add_action("long-click", "Request the target's long-click action once.")
     add_action("expand", "Request the target's exposed expand action once.")
@@ -636,23 +777,25 @@ def register(app: typer.Typer) -> None:
         )
 
     def add_global(command: str, help_text: str) -> None:
-        @app.command(command, cls=CliCommand, help=help_text)
+        @app.command(command, cls=UiCommand, help=help_text)
         def global_action(
-            ctx: typer.Context,
             timeout: Timeout = DEFAULT_TIMEOUT_MS,
             settle_ms: Settle = DEFAULT_SETTLE_MS,
             screenshot: Screenshot = False,
-            image_out: ImageOut = None,
-            print_body: Print = False,
-        ) -> None:
-            run_action(
-                ctx, command, {}, timeout, settle_ms, screenshot, image_out, print_body
+            no_print: NoPrint = False,
+        ) -> UiInvocation:
+            return run_action(
+                command,
+                {},
+                timeout,
+                settle_ms,
+                screenshot,
+                no_print,
             )
 
     for command in ("back", "home", "recents"):
         add_global(command, f"Request {command} once; app results are not verified.")
-    add_global(
-        "notifications", "Request notification expansion; panel state is not verified."
+
     @app.command(
         "wake",
         cls=UiCommand,

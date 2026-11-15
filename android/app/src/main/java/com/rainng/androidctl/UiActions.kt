@@ -10,8 +10,28 @@ internal data class ActionAdmission(
     val rowSelection: RowSelection? = null,
 )
 
+private data class CheckedAction(
+    val result: JSONObject,
+    val verification: Verification?,
+    val started: Long,
+)
+
+internal fun platformActionResult(
+    command: String,
+    receipt: ActionReceipt,
+    data: JSONObject = JSONObject(),
+): JSONObject {
+    val result = receipt.classify()
+    return outcome(
+        command,
+        result,
+        if (result == Outcome.FAILED) "Platform returned false for the requested action" else null,
+        copy(data).put("platform", receipt.json()),
+    )
+}
+
 // UI actions share original-target guards and one request budget.
-@Suppress("DEPRECATION", "LargeClass") // Keep input admission, value verification and compound steps together.
+@Suppress("DEPRECATION", "LargeClass") // Keep original-target admission and value verification together.
 internal class UiActions(
     private val ui: UiBackend,
 ) {
@@ -44,6 +64,7 @@ internal class UiActions(
         }
 
     private fun actOnTarget(run: UiRun): JSONObject {
+        if (run.command in setOf("action", "reveal")) return advertisedAction(run)
         val action = action(run)
         return if (run.args.has("ref")) {
             UiRefRepair.perform(ui.snapshots, run, { ui.capture(run) }) { source, method ->
@@ -54,6 +75,64 @@ internal class UiActions(
             performAction(run, action, source, "selector")
         }
     }
+
+    private fun advertisedAction(run: UiRun): JSONObject =
+        UiRefRepair.perform(ui.snapshots, run, { ui.capture(run) }) { source, method ->
+            withOriginalTarget(run, source, { run.resolve(method, it) }) { original, node ->
+                val current = readOriginal(run, node, original)
+                if (run.command == "reveal" && NodeActions.SHOW_ON_SCREEN !in NodeActions.ids(current)) {
+                    throw Rejected(
+                        "actionUnavailable",
+                        UiAdvice.revealUnavailableAdvice(copy(current).put("ref", original.getString("ref")), ui.snapshots.tree),
+                    )
+                }
+                val choice = if (run.command == "reveal") json("actionId" to NodeActions.SHOW_ON_SCREEN) else run.args
+                val id = NodeActions.resolve(current, choice)
+                NodeActions.requireReady(current, id)
+                val reported = copy(current).put("ref", original.getString("ref"))
+                run.resolve(method, reported)
+                run.selectAction(id, reported)
+                val before = ui.snapshots.cached()
+                val pending = outcome(run.command, Outcome.UNKNOWN, "Platform action result pending")
+                val result = invokePlatform(run, node, id, { null }, pending, JSONObject(), run.command)
+                run.remember(result)
+                val started = run.budget.currentTime()
+                if (id == NodeActions.SHOW_ON_SCREEN) {
+                    result.getJSONObject("data").put("reveal", awaitReveal(run, node, original, started))
+                    run.remember(result)
+                }
+                finishAction(run, before, result, reported, reported, started)
+            }
+        }
+
+    @Suppress("LoopWithTooManyJumpStatements") // Stop on visibility, the shared cutoff, or an original-target read failure.
+    private fun awaitReveal(
+        run: UiRun,
+        node: AccessibilityNodeInfo,
+        original: JSONObject,
+        started: Long,
+    ): JSONObject {
+        val until = observationDeadline(started, run.args.getLong("settleMs"), run.budget.deadline)
+        var reads = 0
+        var last = json("state" to "unobservable", "reason" to "No original-target read completed within the budget")
+        var check: UiCheck? = null
+        try {
+            pollOriginal(run.budget, until, read = { readUntil ->
+                check = ui.platform(run).beginCheck(original.getInt("windowId"))
+                reads++
+                val current = readOriginal(run, node, original, until = readUntil)
+                val bounds = current.getJSONArray("bounds")
+                val nonzero = bounds.getInt(2) > bounds.getInt(0) && bounds.getInt(BOTTOM) > bounds.getInt(1)
+                last =
+                    json("state" to "observed", "visible" to current.getBoolean("visible"), "bounds" to bounds, "nonzeroBounds" to nonzero)
+                current.getBoolean("visible") && nonzero
+            }, awaitNext = { ui.awaitNextCheck(run, check, until = until) })
+        } catch (error: Exception) {
+            last = json("state" to "unobservable", "reason" to message(error), "error" to problem(error))
+        }
+        return last.put("source", "fresh original target").put("reads", reads).put("cutoffMs", until)
+    }
+
 
     private fun performAction(
         run: UiRun,
@@ -67,7 +146,20 @@ internal class UiActions(
                 if (action != UiAction.FILL) run.select(action.wire, target)
             }
         return withOriginalTarget(run, source, report) { original, node ->
-            val admitted = run.measure("preWaitMs") { awaitAction(run, node, original, action) }
+            val root =
+                if (action == UiAction.RANGE) {
+                    nodeRootAddress(
+                        ui.snapshots
+                            .cached()
+                            .getJSONArray("nodes")
+                            .objects(),
+                        original,
+                    )
+                        ?: throw Rejected("identityUnknown", "Original range target root address is unavailable")
+                } else {
+                    null
+                }
+            val admitted = run.measure("preWaitMs") { awaitAction(run, node, original, action, expectedRoot = root) }
             val current = admitted.fresh
             val reported = copy(current).put("ref", original.getString("ref"))
             report(reported)
@@ -77,6 +169,8 @@ internal class UiActions(
                     radioUncheck(run, current)
                 action == UiAction.FILL ->
                     FillSequence(run, node, original, current).perform()
+                action == UiAction.RANGE ->
+                    setRange(run, node, original, current, requireNotNull(root))
                 action.alreadySatisfied(run.args, current) ->
                     unchanged(run, current, action, if (focused) "Target is already focused" else "Value already matches")
                 action.changesChecked && !action.ready(current) ->
@@ -117,6 +211,34 @@ internal class UiActions(
             run.remember(answer)
             answer
         }
+    private fun setRange(
+        run: UiRun,
+        node: AccessibilityNodeInfo,
+        original: JSONObject,
+        current: JSONObject,
+        root: Pair<Int, String>,
+    ): JSONObject {
+        val value = NodeRange.platformValue(run.args)
+        NodeRange.requireWithin(current, value)
+        val target = copy(current).put("ref", original.getString("ref"))
+        run.selectAction(UiAction.RANGE.platformId, target)
+        val before = ui.snapshots.cached()
+        val data =
+            json(
+                "platformValue" to value.toDouble(),
+                "beforeRange" to copy(current.getJSONObject("rangeInfo")),
+                "beforeName" to UiSelector.summaryText(current.getJSONObject("view").getString("name")),
+                "verificationTarget" to json("ref" to original.getString("ref")),
+            )
+        val pending = outcome("range", Outcome.UNKNOWN, "Platform action result pending", copy(data))
+        val result = invoke(run, node, UiAction.RANGE, pending, data)
+        val checked =
+            checkDispatchedValue(run, result, "Value verification pending") { started ->
+                val until = observationDeadline(started, run.args.getLong("settleMs").coerceAtLeast(0), run.budget.deadline)
+                result.getJSONObject("data").put("verificationSource", "fresh original target").put("verificationCutoffMs", until)
+                awaitValue(run, node, original, UiAction.RANGE, until, expectedRoot = root).verification
+            }
+        return finishAction(run, before, checked.result, target, target, checked.started, checked.verification?.terminal == true)
     }
 
     private fun withOriginalTarget(
@@ -129,11 +251,7 @@ internal class UiActions(
         report(original)
         requireScope(run, original)
         val node = AccessibilityNodeInfo.obtain(source.handle)
-        try {
-            return perform(original, node)
-        } finally {
-            node.recycle()
-        }
+        return perform(original, node)
     }
 
     private fun requireScope(
@@ -148,19 +266,6 @@ internal class UiActions(
                 .orEmpty()
         if (requestedPackage.isNotEmpty() && requestedPackage != original.text("packageName")) {
             throw Rejected("scopeMismatch", "Ref belongs to a different package; select its original scope")
-        }
-    }
-
-    private fun requireWindow(
-        run: UiRun,
-        target: JSONObject,
-    ) {
-        val explicit = run.requestedWindow
-        if (explicit != null && explicit != target.getInt("windowId")) {
-            throw Rejected(
-                "scopeMismatch",
-                "Ref belongs to window ${target.getInt("windowId")}; repeat --window ${target.getInt("windowId")}",
-            )
         }
     }
 
@@ -193,12 +298,6 @@ internal class UiActions(
         current: JSONObject,
         action: UiAction,
     ): JSONObject {
-        val verification =
-            if (action.verifiesValue) {
-                { verifyCheckedValue(run, original, action) }
-            } else {
-                null
-            }
         val before = ui.snapshots.cached()
         val route = if (action.isScroll) requireNotNull(UiScroll.route(current, action)) else null
         if (route != null) {
@@ -211,21 +310,21 @@ internal class UiActions(
                 "Platform action result pending",
             )
         val result = invoke(run, node, action, pending, platformId = route ?: action.platformId).put("command", run.command)
-        val state = result.getString("result")
-        run.remember(
-            if (state == Outcome.DONE && verification != null) {
-                copy(result).put("result", Outcome.UNKNOWN).put("reason", "Value verification pending")
-            } else {
-                result
-            },
+        val verify: ((Long) -> Verification)? =
+            if (action.verifiesValue) ({ awaitValue(run, node, original, action).verification }) else null
+        val checked = checkDispatchedValue(run, result, "Value verification pending", verify)
+        return finishAction(
+            run,
+            before,
+            checked.result,
+            current,
+            copy(current).put("ref", original.getString("ref")),
+            checked.started,
+            checked.verification?.terminal == true,
+            run.args,
         )
-        val observed = ui.postAction.settle(run, before, if (state == Outcome.DONE) verification else null)
-        val answer = observed.appliedTo(result)
-        run.remember(answer)
-        return answer
     }
 
-    @Suppress("LongParameterList") // Preserve the original handle, facts and resolution method for this checked-state attempt.
     private fun rowCheck(
         run: UiRun,
         originalNode: AccessibilityNodeInfo,
@@ -239,37 +338,65 @@ internal class UiActions(
         val data = json("verificationTarget" to json("ref" to control.getString("ref")))
         run.select("click", row)
         run.remember(outcome(run.command, Outcome.NOT_SENT, "Suggested row has not been dispatched", data))
-        var controlNode: AccessibilityNodeInfo? = null
-        var rowNode: AccessibilityNodeInfo? = null
-        try {
-            val checkNode = AccessibilityNodeInfo.obtain(ui.snapshots.target(control.getString("ref")).handle)
-            controlNode = checkNode
-            checkedNoop(run, readOriginal(run, checkNode, control), action, data)?.let { return it }
-            val clickNode = AccessibilityNodeInfo.obtain(ui.snapshots.target(row.getString("ref")).handle)
-            rowNode = clickNode
-            val currentRow = awaitAction(run, clickNode, row, UiAction.CLICK).fresh
-            run.select("click", copy(currentRow).put("ref", row.getString("ref")))
-            val sameControl = original.getString("ref") == control.getString("ref")
-            val freshTarget =
-                if (original.getString("ref") == row.getString("ref")) currentRow else readOriginal(run, originalNode, original)
-            val freshControl = if (sameControl) freshTarget else readOriginal(run, checkNode, control)
-            run.resolve(method, copy(freshTarget).put("ref", original.getString("ref")))
-            checkedNoop(run, freshControl, action, data)?.let { return it }
-            val before = ui.snapshots.cached()
-            val pending = outcome(run.command, Outcome.UNKNOWN, "Suggested row click pending", copy(data))
-            val result = invoke(run, clickNode, UiAction.CLICK, pending, data).put("command", run.command)
-            val accepted = result.getString("result") == Outcome.DONE
-            run.remember(
-                if (accepted) copy(result).put("result", Outcome.UNKNOWN).put("reason", "Checked-state verification pending") else result,
-            )
-            val observed = ui.postAction.settle(run, before, if (accepted) ({ verifyCheckedValue(run, control, action) }) else null)
-            val answer = observed.appliedTo(result)
-            run.remember(answer)
-            return answer
-        } finally {
-            rowNode?.recycle()
-            controlNode?.recycle()
-        }
+        val checkNode = AccessibilityNodeInfo.obtain(ui.snapshots.target(control.getString("ref")).handle)
+        checkedNoop(run, readOriginal(run, checkNode, control), action, data)?.let { return it }
+        val clickNode = AccessibilityNodeInfo.obtain(ui.snapshots.target(row.getString("ref")).handle)
+        val currentRow = awaitAction(run, clickNode, row, UiAction.CLICK).fresh
+        run.select("click", copy(currentRow).put("ref", row.getString("ref")))
+        val sameControl = original.getString("ref") == control.getString("ref")
+        val freshTarget =
+            if (original.getString("ref") == row.getString("ref")) currentRow else readOriginal(run, originalNode, original)
+        val freshControl = if (sameControl) freshTarget else readOriginal(run, checkNode, control)
+        run.resolve(method, copy(freshTarget).put("ref", original.getString("ref")))
+        checkedNoop(run, freshControl, action, data)?.let { return it }
+        val before = ui.snapshots.cached()
+        val pending = outcome(run.command, Outcome.UNKNOWN, "Suggested row click pending", copy(data))
+        val result = invoke(run, clickNode, UiAction.CLICK, pending, data).put("command", run.command)
+        val checked =
+            checkDispatchedValue(run, result, "Checked-state verification pending") {
+                awaitValue(run, checkNode, control, action).verification
+            }
+        return finishAction(
+            run,
+            before,
+            checked.result,
+            null,
+            copy(freshControl).put("ref", control.getString("ref")),
+            checked.started,
+            checked.verification?.terminal == true,
+            run.args,
+        )
+    }
+
+    private fun checkDispatchedValue(
+        run: UiRun,
+        result: JSONObject,
+        pendingReason: String,
+        verify: ((Long) -> Verification)?,
+    ): CheckedAction {
+        val positive = result.getString("result") == Outcome.DONE && verify != null
+        run.remember(if (positive) copy(result).put("result", Outcome.UNKNOWN).put("reason", pendingReason) else result)
+        val started = run.budget.currentTime()
+        val verified = if (positive) requireNotNull(verify)(started) else null
+        val checked = verified?.let { UiVerification.verifiedResult(result, it) } ?: result
+        run.remember(checked)
+        return CheckedAction(checked, verified, started)
+    }
+
+    internal fun finishAction(
+        run: UiRun,
+        before: JSONObject,
+        result: JSONObject,
+        originalTarget: JSONObject?,
+        effectTarget: JSONObject,
+        started: Long = run.budget.currentTime(),
+        checkedIdentityEnded: Boolean = false,
+        args: JSONObject? = null,
+        observation: PostActionObservation? = null,
+    ): JSONObject {
+        val observed =
+            observation ?: ui.postAction.settle(run, before, started, checkedIdentityEnded, originalTarget = originalTarget)
+        return UiEffect.apply(observed.appliedTo(result), before, run.observation, effectTarget, args).also(run::remember)
     }
 
     private fun checkedNoop(
@@ -508,21 +635,6 @@ internal class UiActions(
         }
     }
 
-    private fun verifyCheckedValue(
-        run: UiRun,
-        original: JSONObject,
-        action: UiAction,
-    ): Verification {
-        val retained =
-            ui.snapshots.targetOrNull(original.getString("ref"))
-                ?: return Verification(
-                    facts = json("verificationError" to "Original ref is not retained in the current observation"),
-                    terminal = true,
-                )
-        return UiVerification.evaluate(action, run.args, retained.facts)
-    }
-
-    @Suppress("LongParameterList") // The requested action builds arguments; scroll may select a different advertised platform ID.
     internal fun invoke(
         run: UiRun,
         node: AccessibilityNodeInfo,
@@ -532,20 +644,32 @@ internal class UiActions(
         platformId: Int = action.platformId,
         started: (() -> Unit)? = null,
     ): JSONObject {
-        val args =
+        val args = {
             if (action == UiAction.FILL) {
                 Bundle().apply {
                     putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, run.args.getString("value"))
                 }
+            } else if (action == UiAction.RANGE) {
+                Bundle().apply { putFloat(AccessibilityNodeInfo.ACTION_ARGUMENT_PROGRESS_VALUE, NodeRange.platformValue(run.args)) }
             } else {
                 null
             }
-        val callback =
-            ui.platform(run).action(node, platformId, args, run.budget) {
-                ui.dispatch(run, pending)
-                started?.invoke()
-            }
-        return outcome(action.wire, callback.classify(), data = copy(data).put("platform", callback.json()))
+        }
+        return invokePlatform(run, node, platformId, args, pending, data, action.wire, started = started)
+    }
+
+    internal fun invokePlatform(
+        run: UiRun,
+        node: AccessibilityNodeInfo,
+        id: Int,
+        arguments: () -> Bundle?,
+        pending: JSONObject,
+        data: JSONObject,
+        command: String,
+        started: (() -> Unit)? = null,
+    ): JSONObject {
+        val callback = ui.actionAccess.dispatch(run, node, id, arguments, pending, started)
+        return platformActionResult(command, callback, data)
     }
 
     private fun selected(
@@ -558,94 +682,90 @@ internal class UiActions(
         if (fields.length() == 0) throw Rejected("arguments", "At least one selector flag is required", argument = "selector")
         val selector = UiSelector(fields)
         var reason = "No matching ready target"
+        var scopeFailure: Rejected? = null
         while (run.budget.remaining() > 0) {
-            val tree = ui.capture(run)
-            val nodes = tree.getJSONArray("nodes").objects()
-            val byRef = nodes.associateBy { it.getString("ref") }
-            val answers = nodes.map { it to selector.matches(it) }
-            val matches = answers.filter { it.second == true }.map { it.first }
-            val candidates = matches.groupBy { it.getJSONObject("view").text("selectionTarget").ifEmpty { it.getString("ref") } }
-            val complete = !tree.getBoolean("partial") && answers.none { it.second == null }
-            if (candidates.size > 1) {
-                throw Rejected(
-                    "ambiguous",
-                    UiSelector.ambiguity(
-                        candidates.keys.map(byRef::getValue),
-                        incomplete = !complete,
-                    ),
-                )
-            }
-            val target = candidates.keys.singleOrNull()?.let(byRef::get)
-            if (!complete) {
-                reason = "Task observation is incomplete; uniqueness is unknown"
-            } else if (target == null) {
-                reason = "No target matches the selector in the complete observation" + UiAdvice.directionAdvice(action, null)
-            } else {
-                val condition =
-                    if (run.command == "locate") {
-                        UiAdvice.checkAdvice(tree, target, action)
-                        action.notReadyReason(target)
-                    } else {
-                        null
-                    }
+            var check: UiCheck? = null
+            try {
+                val sampled = ui.sample(run)
+                check = sampled.check
+                val tree = sampled.requireScope()
+                scopeFailure = null
+                val matches = selector.inSelectionSample(tree)
+                val limits = treeLimits(tree)
+                if (limits.isNotEmpty() && !UiSelector.selectionComplete(tree)) {
+                    throw Rejected(
+                        limits.first(),
+                        "Observation hit ${limits.joinToString()} before selector uniqueness could be established. " +
+                            UiSelector.ambiguity(matches.targets, incomplete = true),
+                    )
+                }
+                if (matches.targets.size > 1) {
+                    throw Rejected("ambiguous", UiSelector.ambiguity(matches.targets, incomplete = !matches.complete))
+                }
+                val condition = selectionReason(run, action, tree, matches)
                 if (condition == null) {
+                    val target = matches.targets.single()
                     inputReady(tree.getJSONObject("display"))
-                    activeWindow(run, tree.getJSONArray("windows"), target)
+                    requireOperatingWindow(run, tree.getJSONArray("windows"), target)
                     return ui.snapshots.target(target.getString("ref"))
                 }
-                reason = "Unique target is not ready for ${action.wire}: $condition" + UiAdvice.directionAdvice(action, target)
+                reason = condition
+            } catch (error: Rejected) {
+                if (error.code != "scopeUnknown") throw error
+                scopeFailure = error
             }
-            run.budget.pause()
+            ui.awaitNextCheck(run, check, afterSample = true)
         }
+        scopeFailure?.let { throw it }
         throw Rejected("notReady", reason)
     }
 
-    private fun readOriginal(
+    private fun selectionReason(
+        run: UiRun,
+        action: UiAction,
+        tree: JSONObject,
+        matches: SelectorMatches,
+    ): String? {
+        if (!matches.complete) return "Task observation is incomplete; uniqueness is unknown"
+        val target =
+            matches.targets.singleOrNull()
+                ?: return "No target matches the selector in the complete observation" + UiAdvice.directionAdvice(action, null)
+    }
+
+    internal fun readOriginal(
         run: UiRun,
         node: AccessibilityNodeInfo,
         original: JSONObject,
         requireInputFocus: Boolean = false,
-    ): JSONObject {
-        ui.current(run)
-        inputReady(ui.deviceFacts())
-        val sampled = ui.platform(run).windows()
-        try {
-            val windows = NodeFacts.defaultWindows(sampled)
-            activeWindow(run, JSONArray(windows.map(NodeFacts::window)), original)
-            if (requireInputFocus && windows.singleOrNull { it.isFocused }?.id != original.getInt("windowId")) {
-                throw Rejected("inputFocus", "Original target is outside the current input-focus window; run snapshot")
-            }
-            val window = windows.single { it.id == original.getInt("windowId") }
-            val fresh = FreshNodes(run.budget).use { it.read(node, window) }
-            val identity =
-                UiSemantics.identity(fresh)
-                    ?: throw Rejected("identityUnknown", "Complete current selection identity is unavailable")
-            if (identity != UiSemantics.identity(original)) {
-                throw Rejected("selectionChanged", "Original identity, name or row changed; run snapshot")
-            }
-            return fresh
-        } finally {
-            sampled.forEach { it.recycle() }
-        }
-    }
+        afterValueWrite: Boolean = false,
+        until: Long = run.budget.deadline,
+        expectedRoot: Pair<Int, String>? = null,
+        checking: ((UiCheck) -> Unit)? = null,
+    ): JSONObject = ui.actionAccess.readOriginal(run, node, original, requireInputFocus, afterValueWrite, until, expectedRoot, checking)
 
     internal fun awaitAction(
         run: UiRun,
         node: AccessibilityNodeInfo,
         original: JSONObject,
         action: UiAction,
+        expectedRoot: Pair<Int, String>? = null,
     ): ActionAdmission {
-        var reason = "Original target is not ready within the request budget"
+        var reason: String? = null
         while (run.budget.remaining() > 0) {
-            val fresh = readOriginal(run, node, original)
+            var check: UiCheck? = null
+            val fresh =
+                readWithLastNotReady(reason) {
+                    readOriginal(run, node, original, expectedRoot = expectedRoot, checking = { check = it })
+                }
             if (action.alreadySatisfied(run.args, fresh)) return ActionAdmission(fresh)
             val condition = action.notReadyReason(fresh) ?: return ActionAdmission(fresh)
             if (action.changesChecked) {
-                captureSuggestedRow(run, original, action)?.let { selection ->
-                    return ActionAdmission(readOriginal(run, node, original), selection)
+                val lastReadReason = "Original target is not ready for ${action.wire}: $condition"
+                captureSuggestedRow(run, original, action, lastReadReason)?.let { selection ->
+                    val confirmed = readWithLastNotReady(lastReadReason) { readOriginal(run, node, original) }
+                    return ActionAdmission(confirmed, selection)
                 }
             }
-            reason = "Original target is not ready for ${action.wire}: $condition" + UiAdvice.directionAdvice(action, fresh)
             if (action.isScroll) {
                 if (fresh.getBoolean("visible") &&
                     fresh.getBoolean("enabled") &&
@@ -653,10 +773,14 @@ internal class UiActions(
                 ) {
                     throw Rejected("notReady", reason)
                 }
+            val reported = copy(fresh).put("ref", original.getString("ref"))
+            reason = "Original target is not ready for ${action.wire}: $condition" +
+                UiAdvice.visibilityAdvice(reported, ui.snapshots.tree) + UiAdvice.directionAdvice(action, reported)
             }
-            run.budget.pause()
+            ui.awaitNextCheck(run, check)
         }
-        throw Rejected("notReady", reason)
+        val ancestorAdvice = if (action == UiAction.CLICK) UiAdvice.clickAncestorAdvice(ui.snapshots.tree, original) else ""
+        throw Rejected("notReady", (reason ?: "Original target is not ready within the request budget") + ancestorAdvice)
     }
 
     internal fun awaitInputFocus(
@@ -673,7 +797,6 @@ internal class UiActions(
         }
         throw Rejected("notReady", reason)
     }
-
     internal fun awaitFocusedFill(
         run: UiRun,
         node: AccessibilityNodeInfo,
@@ -695,31 +818,11 @@ internal class UiActions(
         run: UiRun,
         original: JSONObject,
         action: UiAction,
+        lastReadReason: String,
     ): RowSelection? {
-        val tree = ui.capture(run)
+        val tree = readWithLastNotReady(lastReadReason) { ui.capture(run) }
         val retained = ui.snapshots.target(original.getString("ref"))
         return UiAdvice.suggestedRow(tree, retained.facts, action)
-    }
-
-    private fun activeWindow(
-        run: UiRun,
-        windows: JSONArray,
-        target: JSONObject,
-    ) {
-        if (windows.objects().none { it.getInt("id") == target.getInt("windowId") }) {
-            throw Rejected("selectionChanged", "Original target window is no longer available; run snapshot")
-        }
-        requireWindow(run, target)
-        if (run.requestedWindow != null) return
-        val active = windows.objects().filter { it.optBoolean("active") && it.text("type") != "inputMethod" }
-        if (active.singleOrNull()?.getInt("id") != target.getInt("windowId")) {
-            throw Rejected(
-                "covered",
-                "Target is outside the active task window; use snapshot --window ${target.getInt(
-                    "windowId",
-                )} and repeat that scope on the action",
-            )
-        }
     }
 
     private fun action(run: UiRun): UiAction =
@@ -747,5 +850,36 @@ internal class UiActions(
             json("selected" to UiRun.selection(action.wire, target)).apply {
                 if (action.verifiesValue) put("verificationTarget", json("ref" to target.getString("ref")))
             }
+    private companion object {
+        const val BOTTOM = 3
+    }
+}
+
+internal fun requireWindow(
+    run: UiRun,
+    target: JSONObject,
+) {
+    val scope = run.args.optJSONObject("scope") ?: JSONObject()
+    if (!UiScope.contains(scope, target.getInt("windowId"))) {
+        throw Rejected(
+            "scopeMismatch",
+            "Ref belongs to window ${target.getInt("windowId")}; include its original window in the action scope",
+        )
+    }
+}
+
+internal fun requireOperatingWindow(
+    run: UiRun,
+    windows: JSONArray,
+    target: JSONObject,
+) {
+    if (windows.objects().none { it.getInt("id") == target.getInt("windowId") }) {
+        throw Rejected("changed", "Original target window is no longer available; run snapshot", subject = "selection")
+    }
+    requireWindow(run, target)
+    if (UiScope.explicit(run.args.optJSONObject("scope") ?: JSONObject())) return
+    val operating = windows.objects().filter(UiScope::operatingWindow)
+    if (operating.singleOrNull()?.getInt("id") != target.getInt("windowId")) {
+        throw Rejected("covered", "Target is outside the current operating window; run snapshot to inspect the current scope")
     }
 }

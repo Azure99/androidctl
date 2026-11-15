@@ -6,6 +6,9 @@
 read the current sample; they do not refresh the page. A visible REF normally
 shows visible descendants; an offscreen REF includes its offscreen subtree.
 `--all` includes offscreen descendants for either. `find` normally reuses the sample.
+After an unsettled or still-loading action, the next find collects once in the
+same scope, unless a newer sample has already replaced it. Explicit cached/REF
+reads leave that refresh available. Cached reads retain sample identity; age is in JSON.
 Zero cached matches also trigger one fresh collection in the same scope and
 request budget. The text marker `fresh` means a new tree was actually read.
 
@@ -123,6 +126,30 @@ For a gap or image/tree discrepancy, preserve the current sample before another
 fresh action/snapshot replaces it. Use `--json snapshot --cached --raw`, check its
 `data.capture` against the original capture, then inspect relevant nodes/ancestors. Keep the original
 image too. Later raw or images cannot recover an old sample's missing facts.
+
+## Post-action Sampling
+
+`page may still be transitioning` flags unsettled/loading observations;
+`no comparison baseline` means change could not be compared, without claiming
+that the page is still changing.
+Cache, before-action timing, missing observation and sample age remain independent.
+
+`observedChange` separates window, selection and content judgments. Local value
+verification can succeed while page change remains unknown. A partial tree can
+establish a directory/window change but cannot prove complete content equality.
+Unchanged observations do not prove nothing happened between them; changes do
+not prove causality or business readiness. JSON keeps an optional `data.change`
+matching the receipt's `change=` state word, alongside the actual baseline and
+sample times; `data.change` is omitted when no state can be derived.
+If a selected single window disappears, an action may deliver a
+default-scope observation while preserving its absence and original action facts.
+
+For open, click, long-click, explicit action, a key with REF and fill with submit,
+the first usable tree can use the request budget unless the sampled inventory
+establishes the same window identity as before dispatch. Unchanged windows use the
+ordinary observation deadline for collection and retries. Two identical complete samples
+without an App window can end sampling; unavailable App roots are not empty trees.
+Back/home/recents and keys without REF keep their ordinary observation cap.
 
 ## Recent Event Facts
 

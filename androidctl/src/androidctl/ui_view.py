@@ -36,6 +36,37 @@ class ProjectionNode:
     window_id: int | None = None
 
 
+# Generic no-argument targets exclude standard actions with typed parameters.
+PARAMETERIZED_ACTIONS = {
+    131072,  # SET_SELECTION
+    2097152,  # SET_TEXT
+    16908383,  # SET_EXTENDED_SELECTION (36.1 public-final ID)
+    256,  # NEXT_AT_MOVEMENT_GRANULARITY
+    512,  # PREVIOUS_AT_MOVEMENT_GRANULARITY
+    1024,  # NEXT_HTML_ELEMENT
+    2048,  # PREVIOUS_HTML_ELEMENT
+    16908343,  # SCROLL_TO_POSITION
+    16908349,  # SET_PROGRESS
+    16908354,  # MOVE_WINDOW
+    16908362,  # PRESS_AND_HOLD
+    16908382,  # SCROLL_IN_DIRECTION
+}
+ORDINARY_VIEW_ACTIONS = {1, 2, 4, 8, 64, 128, 16908342, 16908348}
+DEFAULT_OMITTED_ACTIONS = {
+    1,
+    2,
+    4,
+    8,
+    64,
+    128,
+    16908342,
+    256,
+    512,
+    1024,
+    2048,
+    131072,
+    16908383,
+}
 REDUNDANT_CHROME_ROLES = {
     "genericContainer",
     "sectionWithoutName",
@@ -44,11 +75,91 @@ REDUNDANT_CHROME_ROLES = {
     "rootWebArea",
     "descriptionList",
 }
+# These advertisements have dedicated CLI commands; other actions keep their ID.
+NAMED_COMMAND_ACTIONS = {
+    "click",
+    "long-click",
+    "focus",
+    "fill",
+    "expand",
+    "collapse",
+    "dismiss",
+    "ime",
+    "show-on-screen",
+    "set-progress",
+}
 DEFAULT_FIND_MATCHES = 20
 
 
+def compact_actions(node: dict[str, Any]) -> list[Any]:
+    result: list[Any] = []
+    unavailable_fields = {entry["field"] for entry in fact(node, "unavailable")}
+    labels = node.get("actionLabels", {})
+    labels_complete = not any(
+        field == "actions" or field.startswith("actions[")
+        for field in unavailable_fields
+    )
+    for index, identifier in enumerate(node["actions"]):
+        name = action_name(identifier)
+        label = labels.get(str(index))
+        platform_action = (
+            0 < identifier <= 1 << 21 and identifier & (identifier - 1) == 0
+        ) or identifier & 0xFFFF0000 == 0x01020000
+        if (
+            identifier in DEFAULT_OMITTED_ACTIONS
+            and not label
+            or platform_action
+            and identifier not in ACTION_NAMES
+            and not label
+        ):
+            continue
+        if identifier not in ACTION_NAMES:
+            if (
+                labels_complete
+                and label
+                and list(labels.values()).count(label) == 1
+                and identifier not in PARAMETERIZED_ACTIONS
+            ):
+                result.append({"label": label})
+            else:
+                result.append({"name": name})
+        elif label:
+            result.append({"name": name, "label": label})
+        elif f"actions[{index}].label" in unavailable_fields:
+            result.append({"name": name})
+        elif (
+            identifier in DEFAULT_OMITTED_ACTIONS
+            or (name == "click" and fact(node, "clickable"))
+            or (name == "context-click" and fact(node, "chromeRole"))
+        ):
+            continue
+        elif name in NAMED_COMMAND_ACTIONS:
+            result.append(name)
+        else:
+            result.append({"name": name})
+    return result
+
+
+def action_ids(node: dict[str, Any]) -> set[int]:
+    return set(node.get("actions", []))
+
+
+def is_target(node: dict[str, Any]) -> bool:
+    return (
+        any(
+            fact(node, key)
+            for key in (
+                "clickable",
+                "longClickable",
+                "editable",
+                "checkable",
+                "scrollable",
+            )
         )
-        for char in str(value)
+        or 16908349 in action_ids(node)
+        or fact(node, "visible") is False
+        and 16908342 in action_ids(node)
+        or bool(action_ids(node) - PARAMETERIZED_ACTIONS - ORDINARY_VIEW_ACTIONS)
     )
 
 
@@ -74,15 +185,6 @@ def attributes(
     node: dict[str, Any], *, boxes: bool, search: bool = False
 ) -> dict[str, Any]:
     view = node["view"]
-    named = [
-        action
-        for action in ("expand", "collapse", "dismiss")
-        if action in (node.get("actions") or [])
-    ]
-    target = any(
-        node.get(key)
-        for key in ("clickable", "longClickable", "editable", "checkable", "scrollable")
-    ) or bool(named)
     target = is_target(node)
     attrs: dict[str, Any] = {}
     if target or search:
@@ -92,17 +194,24 @@ def attributes(
             attrs["ref-unavailable"] = node["refReason"]
     if view["name"] and (search or not view["nameConsumed"]):
         attrs["name"] = view["name"]
-        if isinstance(node.get("actions"), list):
-            attrs["actions"] = " ".join(node["actions"])
-    else:
-        if node.get("longClickable") and not node.get("clickable"):
-            named.insert(0, "long-click")
-        if named:
-            attrs["actions"] = " ".join(named)
     if fact(node, "editable"):
         attrs["value"] = (
             "" if fact(node, "showingHintText") else fact(node, "text") or ""
         )
+    if fact(node, "clickable"):
+        attrs["clickable"] = True
+    elif "clickable" in {entry["field"] for entry in fact(node, "unavailable")}:
+        attrs["clickable"] = None
+    if (
+        target or search or any(node.get("actionLabels", {}).values())
+    ) and "actions" in node:
+        actions = compact_actions(node)
+        if fact(node, "visible") is False and 16908342 in action_ids(node):
+            actions.append("reveal")
+        if actions:
+            attrs["actions"] = actions
+    if fact(node, "longClickable") and 32 not in action_ids(node):
+        attrs["longClickable"] = True
     details: list[str] = []
     for value in (
         view.get("detail"),
@@ -151,12 +260,12 @@ def attributes(
         or not node["row"]["complete"]
         or bool(fact(node, "unavailable"))
     )
-    if node.get("checkable"):
-        if node.get("checkedModel") and node["checkedModel"] != "triState":
+    if fact(node, "checkable"):
+        if fact(node, "checkedModel") and node["checkedModel"] != "triState":
             attrs["checkedModel"] = node["checkedModel"]
-        if node.get("stateDescription") is not None:
+        if fact(node, "stateDescription") is not None:
             attrs["stateDescription"] = node["stateDescription"]
-        checked = node.get("checked")
+        checked = fact(node, "checked")
         if checked not in ("false", "true", "mixed"):
             unreadable = True
         else:
@@ -183,12 +292,12 @@ def attributes(
         attrs["covered"] = node["covered"]
     if fact(node, "error"):
         attrs["error"] = node["error"]
-    if range_info := node.get("rangeInfo"):
     if fact(node, "contentInvalid") is True:
         attrs["contentInvalid"] = True
+    if range_info := fact(node, "rangeInfo"):
         for key in ("type", "current", "min", "max"):
             if range_info.get(key) is not None:
-                attrs["range" + key.title()] = str(range_info[key])
+                attrs["range" + key.title()] = range_info[key]
     collection = fact(node, "collectionInfo") or {}
     if any(collection.get(key) is not None for key in ("rows", "columns")):
         collection = without_defaults(collection, {"selectionMode": 0})
@@ -533,6 +642,18 @@ def node_line(node: ProjectionNode, depth: int) -> str:
     for key, value in attributes.items():
         if node.key is not None and key in {"ref", "name"}:
             continue
+        if key == "actions" and value:
+            for action in value:
+                if isinstance(action, str):
+                    fields.append("+" + action)
+                elif "name" in action and "label" in action:
+                    fields.append(
+                        "+" + action["name"] + "=" + json_value(action["label"])
+                    )
+                elif "label" in action:
+                    fields.append("action-label=" + json_value(action["label"]))
+                else:
+                    fields.append("action-name=" + json_value(action["name"]))
         else:
             fields.append(key if value is True else key + "=" + json_value(value))
     return indent + " ".join(fields) + "\n"
@@ -780,6 +901,9 @@ def header(metadata: dict[str, Any]) -> str:
     fields = ["androidctl"]
     if "capture" in source:
         fields.append("capture=" + json_value(source["capture"]))
+    for key in ("freshRepair", "snapshotCached", "snapshotBeforeAction"):
+        if key in source:
+            fields.append(key + "=" + json_value(source[key]))
     lines = [" ".join(fields) + "\n"]
     gaps: dict[str, Any] = {}
     if facts.get("partial"):

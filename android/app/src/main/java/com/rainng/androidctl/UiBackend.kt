@@ -12,30 +12,36 @@ import android.view.KeyEvent
 import android.view.Display
 import android.view.accessibility.AccessibilityWindowInfo
 import org.json.JSONObject
+import java.util.concurrent.Executor
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 
 @SuppressLint("PrivateApi", "SoonBlockedPrivateApi") // Shizuku worker accesses the platform automation backend.
+@Suppress("LargeClass") // Dispatch, sampling and cleanup share the executor's platform and image owner.
 internal class UiBackend(
     private val context: Context,
     private val sessions: Sessions,
     private val workerId: String,
+    private val executor: Executor = Executors.newSingleThreadExecutor { Thread(it, "androidctl-ui") },
+    actionAccess: UiActionAccess? = null,
     private val expiryTasks: (Context) -> List<LiveTaskFact> = { liveActivityTasks(it) {} },
 ) {
-    private val executor = Executors.newSingleThreadExecutor { Thread(it, "androidctl-ui") }
     private var automation: UiAutomation? = null
     private var connectionCleanup: AutomationCleanup? = null
     private var platform: AccessibilityConnection? = null
     private var generation = 0
     val snapshots = UiSnapshot()
+    val actionAccess: UiActionAccess = actionAccess ?: AndroidUiActionAccess(this)
     val delivery = UiDelivery(sessions, workerId)
     val ownPackage: String = context.packageName
     val shellContext by lazy { context.createPackageContext("com.android.shell", 0) }
     val packages get() = shellContext.packageManager
+    val connectionGeneration: Int get() = generation
 
     private val visuals = VisualInput(this, randomStart())
     val postAction = UiPostAction(this)
     private val actions = UiActions(this)
+    private val system = SystemActions(this)
     private val publication = UiPublication(this, sessions, visuals)
     val targets = TargetManagement(this, sessions, executor)
 
@@ -51,6 +57,7 @@ internal class UiBackend(
             )
         }
 
+
     fun submitEnter(
         run: UiRun,
         data: JSONObject,
@@ -59,6 +66,7 @@ internal class UiBackend(
     ): JSONObject = system.key(run, KeyEvent.KEYCODE_ENTER, data, pending, started).put("command", "submit")
 
     fun deviceFacts(): JSONObject = deviceFacts(context)
+
     fun targetFacts(run: UiRun): JSONObject = deviceFacts(context, run.lease.target.displayId)
 
     fun targetInputReady(
@@ -113,8 +121,19 @@ internal class UiBackend(
                 }
                 perform(run)
             } catch (error: Exception) {
-                finish(run, run.failure(error))
+                } else {
+                    finish(run, run.failure(error))
+                }
+            } finally {
                 cleanupFailure?.let(run::recordCleanup)
+                sessions.finished(resource)
+                run.finished.countDown()
+            }
+        }
+        val completed = run.finished.await(run.budget.responseRemaining(), TimeUnit.MILLISECONDS)
+        return run.response(expired = !completed)
+    }
+
     fun wake(
         owner: SessionOwner,
         args: JSONObject,
@@ -162,6 +181,8 @@ internal class UiBackend(
         command: String,
         args: JSONObject,
     ) {
+        NodeActions.validate(command, args)
+        if (command == "range") NodeRange.validate(args)
         val scope = UiScope.normalize(args.optJSONObject("scope") ?: JSONObject())
         if (args.has("scope")) args.put("scope", scope)
         if (command == "snapshot" && args.optBoolean("cached") && scope.length() > 0) {
@@ -177,8 +198,6 @@ internal class UiBackend(
             run.remember(system.apps())
             return
         }
-        val result =
-            when (run.command) {
                 "screenshot" -> {
                     capture(run)
                     outcome("screenshot")
@@ -193,11 +212,14 @@ internal class UiBackend(
                     } else {
                         system.perform(run)
                     }
-                else -> actions.act(run)
-            }
+        val result = observedOperation(run)
         finish(run, result)
     }
+
+    private fun routeObservedOperation(run: UiRun): JSONObject =
+        when (run.command) {
             "snapshot" -> {
+                val tree = snapshots.read(run.args) { capture(run) }
                 run.observation = tree
                 if (run.args.has("renderRef") &&
                     tree
@@ -211,11 +233,15 @@ internal class UiBackend(
                 outcome("snapshot")
             }
             in RpcMethods.SYSTEM_ACTIONS -> system.perform(run)
+            else -> actions.act(run)
+        }
+
 
     private fun finish(
         run: UiRun,
         result: JSONObject,
     ) {
+        snapshots.actionFinished(run, result)
         if (run.command != "screenshot") run.remember(result)
         val screenshot = run.command == "screenshot" || run.args.optBoolean("screenshot")
         if (screenshot) visuals.invalidate()
@@ -241,10 +267,6 @@ internal class UiBackend(
         publication.finish(run, result, events)
     }
 
-                .put(
-                    "snapshotBeforeAction",
-                    run.command !in RpcMethods.UI_READ_ONLY && (!run.dispatchStarted || tree.getLong("sequence") == run.beforeSequence),
-                )
     private fun recentEvents(run: UiRun): String =
         try {
             val signals = platform?.signals
@@ -274,14 +296,62 @@ internal class UiBackend(
         sessions.requireCurrent(run.lease)
     }
 
+    fun awaitNextCheck(
+        run: UiRun,
+        check: UiCheck?,
+        previousWork: Long = 0,
+        until: Long = run.budget.deadline,
+        afterSample: Boolean = false,
+    ) {
+        sessions.requireCurrent(run.lease)
+        val wakeAt = run.budget.nextCheckDeadline(previousWork, until, afterSample)
+        if (check == null) {
+            // A failed check may not have acquired a cursor; preserve its finite timer retry.
+            run.budget.pause(wakeAt)
+        } else {
+            check.signals.await(check.sequence, run.budget, wakeAt)
+        }
+        sessions.requireCurrent(run.lease)
+    }
+
     fun dispatch(
         run: UiRun,
         pending: JSONObject? = null,
     ) {
+        beginDispatch(run, pending)
+    }
+
+    fun beginDispatch(
+        run: UiRun,
+        pending: JSONObject?,
+    ) {
         current(run)
-        if (!run.dispatchStarted) run.beforeSequence = snapshots.tree?.getLong("sequence")
+        if (!run.dispatchStarted) {
+            run.beforeSequence = snapshots.tree?.getLong("sequence")
+            if (UiPostAction.waitsForFirstTree(run)) {
+                run.beforeWindowIdentity =
+                    snapshots.observation?.let { before ->
+                        copy(
+                            json(
+                                "connection" to before.opt("connection"),
+                                "target" to before.opt("target"),
+                                "selectionScope" to before.opt("selectionScope"),
+                                "windows" to before.opt("windows"),
+                            ),
+                        )
+                    }
+            }
+        }
         run.begin(pending)
         visuals.invalidate()
+    }
+
+    fun dispatchInput(
+        run: UiRun,
+        pending: JSONObject? = null,
+    ) {
+        targetInputReady(run)
+        dispatch(run, pending)
     }
 
     fun capture(
@@ -339,7 +409,6 @@ internal class UiBackend(
     }
 
     @Suppress("DEPRECATION")
-    fun postCapture(
     private fun prepareCollection(
         run: UiRun,
         deadline: CollectionDeadline,
@@ -357,6 +426,10 @@ internal class UiBackend(
             sampled = connected.windows()
             val scope = collectionScope(run, before, sampled)
             val directory = windowDirectory(sampled, run.lease.target.displayId, run.budget).put("connection", generation)
+            val selectedDeadline =
+                postActionWindow?.let {
+                    run.budget.sampleDeadline(it.observeWindows(run.beforeWindowIdentity ?: before, directory, scope))
+                } ?: deadline
             if (run.budget.currentTime() >= selectedDeadline.until) throw Rejected("snapshotBudget", "Snapshot budget exhausted")
             val collector =
                 TreeCollector(
@@ -375,30 +448,19 @@ internal class UiBackend(
         }
     }
 
+    private fun collectionScope(
         run: UiRun,
         before: JSONObject?,
-        until: Long,
+        windows: List<AccessibilityWindowInfo>,
     ): JSONObject {
-        val requested = run.requestedWindow
-        if (requested == null) return capture(run, until)
-        current(run)
-        connect(run)
-        val windows = requireNotNull(platform).windows()
-        var handedToCollect = false
-        try {
-            val ids = NodeFacts.defaultWindows(windows).map { it.id }
-            // The same default-display inventory establishes absence and owns the following collector.
-            val absent = windowAbsent(requested, before, run.dispatchStarted, generation, ids)
-            if (absent) {
-                run.absentWindow = requested
-                snapshots.close()
-                delivery.clear()
-            }
-            handedToCollect = true
-            return if (absent) collect(run, until, JSONObject(), windows) else collect(run, until, windows = windows)
-        } finally {
-            if (!handedToCollect) windows.forEach { it.recycle() }
-        }
+        val scope = run.args.optJSONObject("scope") ?: JSONObject()
+        val requested = run.requestedWindow ?: return scope
+        if (!windowAbsent(requested, before, run.dispatchStarted, generation, windows.map { it.id })) return scope
+        // The same inventory establishes absence and supplies the following default-root collection.
+        run.absentWindow = requested
+        snapshots.clearSample(platform?.signals)
+        delivery.clear()
+        return JSONObject()
     }
 
     fun automation(run: UiRun): UiAutomation {

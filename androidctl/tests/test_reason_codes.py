@@ -19,6 +19,7 @@ PYTHON_FORWARDED = {
 KOTLIN_FORWARDED = {
     "NetworkGateway.kt": {"client.rejection))"},
     "TreeCollector.kt": {"it"},
+    "UiActions.kt": {"limits.first()"},
     "UiDelivery.kt": {'artifact.issue.getString("code")).apply {'},
     "WorkerConnection.kt": {"error.code", 'error.getString("code")'},
 }

@@ -31,14 +31,16 @@ class UiObservationTest {
 
     @Test fun settlementAndObservedChangeUseTheSameSignatureWithoutExpandingItsFields() {
         val target = node("e1", "Ready").put("hint", "Old").put("password", false).put("checkedModel", "binary")
-        target.put("actions", JSONArray(listOf("click", "focus")))
+        target.put("actions", testActions("focus", "click"))
         UiSemantics.project(listOf(target))
         val before =
             json(
                 "connection" to 1,
-                "scope" to json("window" to 1, "package" to "fixture"),
+                "target" to json("displayId" to 0),
+                "scope" to rootScope(),
                 "nodes" to JSONArray(listOf(target)),
-                "windows" to JSONArray(),
+                "windows" to JSONArray(listOf(observedWindow())),
+                "selectionScope" to json(),
                 "partial" to false,
             )
         for ((field, value) in listOf("hint" to "New", "password" to true, "checkedModel" to "triState")) {
@@ -47,10 +49,19 @@ class UiObservationTest {
             assertEquals("unchanged", ObservedChange.compare(before, after).getString("state"))
             assertEquals(UiSnapshot.signature(before), UiSnapshot.signature(after))
         }
-        val reordered = copy(before)
-        reordered.getJSONArray("nodes").getJSONObject(0).put("actions", JSONArray(listOf("focus", "click")))
-        assertEquals("changed", ObservedChange.compare(before, reordered).getString("state"))
-        assertNotEquals(UiSnapshot.signature(before), UiSnapshot.signature(reordered))
+        val addedAction = copy(before)
+        addedAction.getJSONArray("nodes").getJSONObject(0).put("actions", testActions("focus", "click", "long-click"))
+        assertEquals("changed", ObservedChange.compare(before, addedAction).getString("state"))
+        assertNotEquals(UiSnapshot.signature(before), UiSnapshot.signature(addedAction))
+        val movedWindow = copy(before)
+        movedWindow.getJSONArray("nodes").getJSONObject(0).put("windowId", 2)
+        movedWindow.put("scope", rootScope(2)).put("windows", JSONArray(listOf(observedWindow(2))))
+        assertEquals("changed", ObservedChange.compare(before, movedWindow).getString("state"))
+        val renumbered = copy(before)
+        renumbered.getJSONArray("nodes").getJSONObject(0).put("ref", "renumbered")
+        assertEquals(UiSnapshot.signature(before), UiSnapshot.signature(renumbered))
+    }
+
     @Test fun refAssignmentSequenceAndCoverageDoNotChangeTheImageSignature() {
         val nodes =
             listOf(
@@ -137,6 +148,13 @@ class UiObservationTest {
                 "rangeInfo" to json("current" to 35),
                 "collectionInfo" to json("rows" to 2),
                 "collectionItemInfo" to json("rowIndex" to 1),
+                "roleDescription" to "Custom quantity control",
+                "paneTitle" to "Order details",
+                "tooltipText" to "Change quantity",
+                "heading" to true,
+                "dataSensitive" to true,
+                "chromeRole" to "spinbutton",
+                "targetUrl" to "https://example.test/quantity",
             )
         for ((field, value) in changes) {
             val after = copy(before)
@@ -168,9 +186,11 @@ class UiObservationTest {
         val before =
             json(
                 "connection" to 7,
-                "scope" to json("window" to 1, "package" to "fixture"),
+                "target" to json("displayId" to 0),
+                "selectionScope" to json(),
+                "scope" to rootScope(),
                 "nodes" to JSONArray(listOf(node("a", "Original").put("checked", "false").put("checkedModel", "binary"))),
-                "windows" to JSONArray(),
+                "windows" to JSONArray(listOf(observedWindow())),
                 "partial" to false,
             )
         UiSemantics.project(before.getJSONArray("nodes").objects())
@@ -185,7 +205,11 @@ class UiObservationTest {
         after.put("partial", false)
         after.put("connection", 8)
         assertEquals("unknown", ObservedChange.compare(before, after).getString("state"))
-        after.put("connection", 7).getJSONObject("scope").put("window", 2)
+        after
+            .put("connection", 7)
+            .getJSONArray("scope")
+            .getJSONObject(0)
+            .put("window", 2)
         assertEquals("unknown", ObservedChange.compare(before, after).getString("state"))
         assertEquals("unknown", ObservedChange.compare(null, after).getString("state"))
         assertEquals("unknown", ObservedChange.compare(before, null).getString("state"))

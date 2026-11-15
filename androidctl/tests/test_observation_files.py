@@ -36,6 +36,35 @@ from ui_test_support import (
 )
 
 
+@pytest.mark.parametrize(
+    ("state", "dispatch_started", "has_body"),
+    [
+        ("not sent", False, False),
+        ("not sent", True, False),
+        ("done", False, True),
+        ("failed", False, True),
+        ("UNKNOWN", True, True),
+    ],
+)
+def test_only_a_rejected_action_suppresses_its_page(
+    tmp_path, capsys, state, dispatch_started, has_body
+):
+    result = Result(
+        command="click", result=state, data={"dispatchStarted": dispatch_started}
+    )
+    execution = deliver_and_print(
+        result,
+        observation(tree()),
+        command="click",
+        context=CliOptions(None, "task", False, workspace_root=tmp_path),
+    )
+    assert (execution.body is not None) is has_body
+    assert ("Pay & finish" in capsys.readouterr().out) is has_body
+    assert ("snapshotPath" in result.data) is has_body
+    assert "snapshotError" not in result.data
+    assert result.result == state
+
+
 @pytest.mark.parametrize("loading", [None, False, True])
 def test_receipt_only_reports_positive_loading_facts(capsys, loading):
     result = completed("snapshot", {} if loading is None else {"loading": loading})
@@ -935,17 +964,35 @@ def test_permission_warning_does_not_hide_failed_stdout(tmp_path, monkeypatch):
     assert result.result == "failed"
     assert result.exit_code() == 1
     assert "stdout: broken output" in result.data["deliveryError"]
+
+
+@pytest.mark.parametrize("cache_available", [False, True])
+def test_rejected_before_action_timing_is_reported_without_a_page_file(
+    monkeypatch, tmp_path, capsys, cache_available
 ):
     monkeypatch.chdir(tmp_path)
-    if not saved:
+    if not cache_available:
         (tmp_path / ".androidctl").write_text("owned blocker")
     result = Result(
         command="click e1",
         result="not sent",
         data={"dispatchStarted": False, "snapshotBeforeAction": True},
     )
-    ui_client.deliver(
+    deliver_and_print(
         result,
+        observation(tree()),
+        view=ui_client.View(print_body=False),
+        command="click",
+        context=CliOptions(None, "default", False, workspace_root=tmp_path),
+    )
+    output = capsys.readouterr().out
+    assert len(output.splitlines()) == 1
+    assert parse_result_line(output)["timing"] == "before-action"
+    assert "snapshotPath" not in result.data
+    assert "historyError" not in result.data
+    assert "snapshotError" not in result.data
+    assert result.result == "not sent"
+    assert result.exit_code() == 2
 
 
 @pytest.mark.parametrize("cutoff", ["sampleLimit", "request", "observation"])
@@ -965,24 +1012,92 @@ def test_collection_cutoff_is_visible_in_text_and_preserved_in_raw(cutoff):
     assert json.loads(raw_rendered.body) == observed
     assert json.loads(raw_rendered.body)["tree"]["collectionCutoff"] == cutoff
     assert raw == original
+
+
+@pytest.mark.parametrize("mode", ["text", "raw", "no-print", "out", "large"])
+def test_repair_refusal_delivers_its_current_tree_with_normal_file_and_body_rules(
+    tmp_path, capsys, mode
+):
+    raw = tree()
+    if mode == "large":
+        raw["nodes"][0]["view"]["name"] = "修复后的当前样本" * 5000
+    observed = observation(raw)
+    result = Result(
+        command="click",
+        result="not sent",
+        data={"freshRepair": True, "dispatchStarted": False, "capture": "repair:7"},
+    )
+    explicit = tmp_path / "repair.txt" if mode == "out" else None
+    execution = deliver_and_print(
+        result,
+        observed,
+        view=View(raw=mode == "raw", print_body=False if mode == "no-print" else None),
+        command="click",
+        invocation={"command": "click", "args": {"ref": "e1"}},
+        context=CliOptions(None, "task", False, workspace_root=tmp_path),
+        paths=ui_client.DeliveryPaths(snapshot=explicit),
+    )
+    output = capsys.readouterr().out
+    assert parse_result_line(output)["timing"] == "ref-repair"
+    assert result.exit_code() == 2
+    assert result.result == "not sent"
+    saved = Path(result.data["snapshotPath"])
+    assert read_body(saved) == execution.body
+    if explicit is not None:
+        assert saved == explicit
+    if mode == "raw":
+        assert json.loads(execution.body) == observed
+    else:
+        source = body_metadata(execution.body)["source"]
+        assert source == {"capture": "repair:7", "freshRepair": True}
+        assert "snapshotBeforeAction" not in source
+    if mode == "large":
+        assert len(execution.body.encode("utf-8")) > ui_client.DEFAULT_BODY_BYTES
+        assert execution.summary is not None
+        assert output.partition("\n")[2] == execution.summary
+    elif mode == "no-print":
+        assert len(output.splitlines()) == 1
+    else:
+        assert output.partition("\n")[2] == execution.body
+
+
+@pytest.mark.parametrize("failure", ["save", "render", "stdout"])
+def test_repair_refusal_keeps_not_sent_and_exit_two_when_delivery_fails(
+    monkeypatch, tmp_path, capsys, failure
+):
+    if failure == "save":
+
+        def fail_save(*args, **kwargs):
+            raise OSError("repair tree save denied")
+
+        monkeypatch.setattr(history, "save", fail_save)
+    elif failure == "render":
+
+        def fail_render(*args, **kwargs):
+            raise Fault("snapshotInvalid", "repair tree render failed")
+
+        monkeypatch.setattr(ui_view, "project", fail_render)
+    result = Result(command="click", result="not sent", data={"freshRepair": True})
+    execution = ui_client.deliver(
+        result,
+        observation(tree()),
         None,
-        ui_client.View(),
+        View(),
         time.monotonic() + 3,
         command="click",
         invocation={"command": "click", "args": {}},
-        context=CliOptions(None, "default", False, workspace_root=tmp_path),
+        context=CliOptions(None, "task", False, workspace_root=tmp_path),
         paths=ui_client.DeliveryPaths(),
     )
-    output = capsys.readouterr().out
-    assert len(output.splitlines()) == 1
-    assert "timing=before-action" in output
-    assert ("snapshotPath=" in output) is saved
-    if saved:
-        path = result.data["snapshotPath"]
-        assert "snapshotPath=" + json.dumps(path) in output
-        assert (tmp_path / path).is_file()
+    if failure == "stdout":
+        monkeypatch.setattr(sys, "stdout", BrokenStream())
+    ui_client.print_delivery(execution, output=Output(), command="click", as_json=False)
     assert result.result == "not sent"
     assert result.exit_code() == 2
+    error_field = "deliveryError" if failure == "stdout" else "snapshotError"
+    assert result.data[error_field]
+    if failure != "stdout":
+        assert error_field + "=" in capsys.readouterr().out
 
 
 @pytest.mark.parametrize("saved", [False, True])
@@ -1315,7 +1430,7 @@ def test_required_observation_save_failure_keeps_cleanup_exit(
 
 
 @pytest.mark.parametrize("kind", ["fresh", "cached", "unavailable"])
-def test_rejection_guidance_names_the_observation_actually_delivered(
+def test_rejection_keeps_source_status_without_delivering_a_page(
     tmp_path, monkeypatch, capsys, kind
 ):
     monkeypatch.chdir(tmp_path)
@@ -1324,30 +1439,26 @@ def test_rejection_guidance_names_the_observation_actually_delivered(
     )
     if kind == "cached":
         value.data.update(snapshotSequence=7, snapshotSampleMs=100, snapshotAgeMs=50)
-    ui_client.deliver(
+    deliver_and_print(
         value,
-        None if kind == "unavailable" else tree(),
-        None,
-        ui_client.View(),
-        time.monotonic() + 2,
+        observation(None if kind == "unavailable" else tree()),
+        deadline=time.monotonic() + 2,
         command="click",
         context=CliOptions(None, "default", False, workspace_root=tmp_path),
     )
     output = capsys.readouterr().out
-    if kind == "unavailable":
-        assert "Observation: unavailable;" in output
-        assert "snapshotPath" not in value.data
-    else:
-        assert (tmp_path / value.data["snapshotPath"]).is_file()
-        saved = (tmp_path / value.data["snapshotPath"]).read_text(encoding="utf-8")
-        metadata = xml_metadata(saved)
-        if kind == "cached":
-            assert metadata["source"]["snapshotCached"] is True
-        else:
-            assert "snapshotCached" not in metadata["source"]
-        assert value.data["snapshotCached"] is (kind == "cached")
-        assert "observationWarning=" not in output
-        assert "<screen" not in output
+    assert "snapshotPath" not in value.data
+    assert "snapshotError" not in value.data
+    assert value.data["snapshotCached"] is (kind == "cached")
+    assert "Pay & finish" not in output
+    assert "Observation: unavailable;" not in output
+    if kind == "cached":
+        receipt = parse_result_line(output)
+        assert receipt["cached"] is True
+        assert "sequence" not in receipt
+        assert value.data["snapshotSequence"] == 7
+        assert value.data["snapshotSampleMs"] == 100
+        assert value.data["snapshotAgeMs"] == 50
     assert value.result == "not sent"
 
 

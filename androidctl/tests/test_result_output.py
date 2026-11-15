@@ -127,6 +127,80 @@ def test_non_open_receipts_do_not_render_launch_fields(capsys):
     assert "launchCode" not in receipt
 
 
+@pytest.mark.parametrize("command", ["check", "fill"])
+@pytest.mark.parametrize("different_error", [False, True])
+def test_unknown_verification_omits_only_an_exactly_repeated_reason(
+    command, different_error, capsys
+):
+    reason = "Original value unavailable"
+    verification = {
+        "verification": "unobservable",
+        "verificationError": "Backend timed out" if different_error else reason,
+    }
+    data = {"observedChange": {"state": "changed"}, "settle": "changed"}
+    else:
+        data.update(verification)
+    result = Result(command=command, result="UNKNOWN", reason=reason, data=data)
+    original = result.wire()
+    ui_output.result_line(result, command, Output())
+    text = capsys.readouterr().out
+    assert text.count(reason) == 1
+    assert ("verificationError=" in text) is different_error
+    assert 'verification="unobservable"' in text
+    assert "takes precedence over whole-page comparison" not in text
+    assert result.wire() == original
+
+
+@pytest.mark.parametrize(
+    ("data", "expected", "note"),
+    [
+        (
+            {"observedChange": {"state": "unchanged"}, "effect": {"state": "changed"}},
+            "changed",
+            "original target changed despite unchanged whole-page comparison",
+        ),
+        (
+            {
+                "observedChange": {"state": "unknown"},
+                "verification": "matches",
+                "settle": "unsettled",
+            },
+            "unsettled",
+            "local target verified",
+        ),
+        (
+            {
+                "observedChange": {"state": "changed"},
+                "verification": "differs",
+                "settle": "loading",
+            },
+            "loading",
+            "local target verification=differs takes precedence over "
+            "whole-page comparison",
+        ),
+        (
+            {"verification": "differs", "loading": True},
+            None,
+            "page may still be transitioning",
+        ),
+    ],
+)
+def test_prepared_change_preserves_notes_from_before_each_override(
+    data, expected, note
+):
+    assert ui_output.change_state(data) == expected
+    if expected is not None:
+        data["change"] = expected
+    original = dict(data)
+    summary = ui_output.change_summary(data)
+    assert note in summary
+    if expected is None:
+        assert "change=" not in summary
+    else:
+        assert summary.startswith("change=" + expected)
+    assert data == original
+
+
 @pytest.mark.parametrize(
     "line",
     [
@@ -344,7 +418,39 @@ def test_fill_without_device_step_results_keeps_compound_unknown_output(capsys):
         "Do not repeat automatically; first check the effect "
         "with read-only observations.\n"
     )
+
+
+@pytest.mark.parametrize(
+    ("command", "error_code", "guidance"),
+    [
+        ("click", None, "with read-only observations"),
         ("open", "unexpectedTaskMove", "apps were moved to the virtual display"),
+    ],
+)
+def test_unknown_guidance_has_no_period_before_appended_facts(
+    capsys, command, error_code, guidance
+):
+    result = Result(
+        command=command,
+        result="UNKNOWN",
+        reason="Reply unavailable",
+        error=Fault(error_code, "Different message").problem if error_code else None,
+        data={}
+        else {
+            "context": {
+                "deviceSource": "sole",
+                "deviceId": "phone",
+                "sessionSource": "env",
+                "session": "task",
+            }
+        },
+    )
+    original = result.wire()
+    ui_output.result_line(result, command, Output())
+    first_line = capsys.readouterr().out.splitlines()[0]
+    )
+    assert guidance + suffix in first_line
+    assert ".;" not in first_line
     assert result.wire() == original
 
 
@@ -1126,13 +1232,13 @@ def test_compound_value_facts_keep_each_stage_and_escape_controls(capsys, verifi
     [
         ("done", {"settle": "changed"}, None),
         ("done", {"dispatchStarted": True}, None),
-        ("done", {"dispatchStarted": False}, "dispatchStarted=false"),
-        ("UNKNOWN", {"dispatchStarted": True}, "dispatchStarted=true"),
-        ("failed", {"dispatchStarted": True}, "dispatchStarted=true"),
-        ("failed", {"dispatchStarted": False}, "dispatchStarted=false"),
-        ("not sent", {"dispatchStarted": False}, "dispatchStarted=false"),
-        ("not sent", {}, "dispatchStarted=unknown"),
-        ("UNKNOWN", {}, "dispatchStarted=unknown"),
+        ("done", {"dispatchStarted": False}, False),
+        ("UNKNOWN", {"dispatchStarted": True}, True),
+        ("failed", {"dispatchStarted": True}, True),
+        ("failed", {"dispatchStarted": False}, False),
+        ("not sent", {"dispatchStarted": False}, False),
+        ("not sent", {}, None),
+        ("UNKNOWN", {}, "unknown"),
     ],
 )
 def test_ui_text_omits_only_redundant_known_dispatch(capsys, state, data, expected):
@@ -1143,19 +1249,24 @@ def test_ui_text_omits_only_redundant_known_dispatch(capsys, state, data, expect
         data=data,
     )
     original = result.wire()
-    ui_client.result_line(result, "click", Output())
+    ui_output.result_line(result, "click", Output())
     text = capsys.readouterr().out
     assert len(text.splitlines()) == 1
-    assert text.startswith("click: " + state)
-    assert "Candidates:\\ne1 Save\\ne2 Save" in text
-    assert ("dispatchStarted=" in text) is (expected is not None)
-    assert "sent=" not in text
+    receipt = parse_result_line(text)
+    assert receipt["command"] == "click"
+    assert receipt["result"] == state
+    assert ("Candidates:\\ne1 Save\\ne2 Save" in text) is (state != "done")
+    assert ("dispatchStarted" in receipt) is (expected is not None)
+    assert "sent" not in receipt
     if expected is not None:
-        assert expected in text
-    assert "observedChange" not in text
+        if expected == "unknown":
+            assert receipt["dispatchStarted"] == expected
+        else:
+            assert receipt["dispatchStarted"] is expected
+    assert "observedChange" not in receipt
     if data.get("settle"):
-        assert "settle=" + data["settle"] in text
-        assert "; changed" not in text
+        assert receipt["change"] == data["settle"]
+        assert "changed" not in receipt
     assert result.wire() == original
 
 
@@ -1170,7 +1281,7 @@ def test_action_roles_expand_only_existing_ref_or_action_differences(capsys):
         "verificationTarget": {"ref": "e7"},
         "dispatchStarted": True,
     }
-    ui_client.result_line(completed("check", data), "check", Output())
+    ui_output.result_line(completed("check", data), "check", Output())
     assert capsys.readouterr().out == "check: done\n"
     data["requested"] = {"target": {"ref": "e7"}, "action": "fill", "submit": True}
     data.pop("selected")
@@ -1227,18 +1338,290 @@ def test_ui_change_text_uses_the_observed_state_without_copying_metadata(capsys,
         },
     )
     original = result.wire()
-    ui_client.result_line(result, "click", Output())
+    ui_output.result_line(result, "click", Output())
     text = capsys.readouterr().out
-    if state == "changed":
-        assert text == "click: done; changed\n"
-    elif state == "unchanged":
-        assert text == "click: done; semantic observation unchanged\n"
+    receipt = parse_result_line(text)
+    assert receipt["command"] == "click"
+    assert receipt["result"] == "done"
+    assert receipt["change"] == (
+        state if state != "unknown" else "unsettled (page may still be transitioning)"
+    )
+    assert result.wire() == original
+
+
+@pytest.mark.parametrize(
+    "data",
+    [
+        {
+            "settle": "unsettled",
+            "observedChange": {
+                "state": "unknown",
+                "reason": "No before observation for change comparison",
+            },
+        },
+        {
+            "settle": "unsettled",
+            "snapshotCached": True,
+            "snapshotSequence": 7,
+            "snapshotSampleMs": 100,
+            "snapshotAgeMs": 10,
+            "snapshotBeforeAction": True,
+            "snapshotError": "No post-action snapshot within the budget",
+        },
+        {"settle": "loading"},
+        {"settle": "changed", "absentWindow": 1, "loading": True},
+        {"loading": True},
+    ],
+)
+def test_unsettled_action_warns_on_the_first_line_without_changing_observation_facts(
+    capsys, data
+):
+    result = completed("back", data)
+    original = result.wire()
+    ui_output.result_line(result, "back", Output())
+    line = parse_result_line(capsys.readouterr().out)
+    no_baseline = data.get("observedChange", {}).get("reason") == (
+        "No before observation for change comparison"
+    )
+    expected_note = (
+        "no comparison baseline" if no_baseline else "page may still be transitioning"
+    )
+    assert any(
+        expected_note in fact for fact in [line.get("change", ""), *line["notes"]]
+    )
+    if no_baseline:
+        assert "page may still be transitioning" not in line["change"]
+    if data.get("snapshotCached"):
+        assert line["cached"] is True
+        assert "sequence" not in line
+        assert "age" not in line
+        assert line["timing"] == "before-action"
+        assert line["snapshotError"] == "No post-action snapshot within the budget"
+    if data.get("settle") == "changed":
+        assert line["change"].startswith("changed")
+    assert result.wire() == original
+
+
+@pytest.mark.parametrize("state", ["done", "UNKNOWN"])
+@pytest.mark.parametrize("loading", [False, True])
+def test_missing_baseline_does_not_claim_change_or_hide_loading(capsys, state, loading):
+    result = Result(
+        command="click",
+        result=state,
+        data={
+            "settle": "loading" if loading else "unsettled",
+            "observedChange": {
+                "state": "unknown",
+                "reason": "No before observation for change comparison",
+            },
+        },
+    )
+    original = result.wire()
+    ui_output.result_line(result, "click", Output())
+    text = capsys.readouterr().out
+    assert ("page may still be transitioning" in text) is loading
+    assert ("no comparison baseline" in text) is not loading
+    assert "stable" not in text
+    assert result.wire() == original
+
+
+def test_unknown_comparison_has_one_explanation_and_keeps_verification_and_cleanup(
+    capsys,
+):
+    result = Result(
+        command="check",
+        result="UNKNOWN",
+        data={
+            "dispatchStarted": True,
+            "verification": "unobservable",
+            "observedChange": {
+                "state": "unknown",
+                **{
+                    part: {"state": "unknown", "reason": "Incomplete"}
+                    for part in ("windows", "selection", "content")
+                },
+            },
+            "effect": {
+                "state": "unknown",
+                "reason": "Original control is absent",
+            },
+            "cleanupError": {"code": "uiCleanup", "message": "Cleanup incomplete"},
+        },
+    )
+    original = result.wire()
+    ui_output.result_line(result, "check", Output())
+    text = capsys.readouterr().out
+    receipt = parse_result_line(text)
+    assert text.count("change comparison is incomplete") == 1
+    assert not any(
+        part + " unknown" in text
+        for part in ("windows", "selection", "content", "target")
+    )
+    assert receipt["verification"] == "unobservable"
+    assert receipt["dispatchStarted"] is True
+    assert receipt["cleanupError"] == result.data["cleanupError"]
+    assert result.wire() == original
+
+
+def test_one_change_conclusion_preserves_local_verification_and_json(capsys):
+    result = completed(
+        "check",
+        {
+            "settle": "unchanged",
+            "verification": "differs",
+            "actualValue": "false",
+            "observedChange": {
+                "state": "changed",
+                "windows": {"state": "changed", "appeared": 1},
+                "content": {
+                    "state": "unknown",
+                    "reason": "Node observation incomplete",
+                },
+                "baselineSequence": 8,
+            },
+            "effect": {
+                "state": "changed",
+                "target": {"ref": "e7"},
+                "fields": {"checked": {"before": "true", "after": "false"}},
+            },
+        },
+    )
+    original = result.wire()
+    ui_output.result_line(result, "check", Output())
+    text = capsys.readouterr().out
+    assert text.count("change=") == 1
+    receipt = parse_result_line(text)
+    assert receipt["change"].startswith("unknown at windows,e7:checked")
+    assert receipt["verification"] == "differs"
+    assert "content unknown: Node observation incomplete" not in text
+    assert receipt["actualValue"] == "false"
+    assert "effect" not in receipt
+    assert "baselineSequence" not in receipt
+    assert result.wire() == original
+
+
+@pytest.mark.parametrize(
+    ("state", "baseline_age"),
+    [("changed", 12500), ("unknown", 72500), ("unchanged", 0)],
+)
+def test_action_change_text_reports_the_actual_baseline_age(
+    capsys, state, baseline_age
+):
+    result = completed(
+        "click",
+        {
+            "observedChange": {
+                "state": state,
+                "baselineSequence": 8,
+                "baselineFinishedMs": 100,
+                "baselineAgeMs": baseline_age,
+                "baselineComputedAtMs": 100 + baseline_age,
+            },
+            "snapshotSequence": 12,
+            "snapshotAgeMs": 23,
+        },
+    )
+    original = result.wire()
+    ui_output.result_line(result, "click", Output())
+    text = capsys.readouterr().out
+    receipt = parse_result_line(text)
+    assert receipt["change"] == state
+    assert "baselineAgeMs" not in receipt
+    assert "baselineAgeMs=" not in receipt["change"]
+    assert result.wire() == original
+
+
+def test_action_change_without_a_baseline_does_not_use_the_snapshot_age(capsys):
+    result = completed(
+        "click",
+        {
+            "observedChange": {"state": "unknown", "reason": "No baseline"},
+            "snapshotAgeMs": 23,
+        },
+    )
+    original = result.wire()
+    ui_output.result_line(result, "click", Output())
+    receipt = parse_result_line(capsys.readouterr().out)
+    assert "baselineAgeMs" not in receipt
+    assert "baselineAgeMs" not in receipt["change"]
+    assert result.wire() == original
+
+
+@pytest.mark.parametrize(
+    ("command", "requested", "extra"),
+    [
+        ("home", {}, {}),
+        ("recents", {}, {}),
         ("open", {}, {}),
+        ("click", {}, {}),
+    ],
+)
+def test_action_baseline_age_stays_in_json_even_when_change_is_concise(
+    capsys, command, requested, extra
+):
+    result = completed(
+        command,
+        {
+            "requested": requested,
+            "observedChange": {"state": "changed", "baselineAgeMs": 72500},
+            **extra,
+        },
+    )
+    original = result.wire()
+    ui_output.result_line(result, command, Output())
+    receipt = parse_result_line(capsys.readouterr().out)
+    assert "baselineAgeMs" not in receipt["change"]
+    assert result.wire() == original
+
+
+@pytest.mark.parametrize("command", ["back", "click"])
+@pytest.mark.parametrize("no_change", [None, False, True])
+def test_no_change_observed_wording_uses_only_the_device_fact(
+    capsys, command, no_change
+):
+    result = completed(
+        command,
+        {
+            "settle": "unsettled",
+            "observedChange": {"state": "unchanged", "baselineAgeMs": 500},
+            **({"noChangeObserved": no_change} if no_change is not None else {}),
+        },
+    )
+    original = result.wire()
+    ui_output.result_line(result, command, Output())
+    text = capsys.readouterr().out
+    assert ("no change observed within the observation window" in text) is (
+        no_change is True
+    )
+    assert ("page may still be transitioning" in text) is (no_change is not True)
+    assert result.wire() == original
+
+
+@pytest.mark.parametrize(
+    "consumer", ["click", "fill", "select", "select-focus", "scroll-until"]
+)
+def test_action_callback_protocol_problem_is_visible_and_preserves_json(
+    capsys, consumer
+):
+    issue = {"code": "actionProtocol", "message": "Callback has 4 trailing bytes\n"}
+    platform = {"accepted": True, "callback": None, "callbackError": issue}
+    command = "select" if consumer == "select-focus" else consumer
+    data = {"dispatchStarted": True}
+    step = {
+        "command": "focus" if consumer == "select-focus" else command,
+        "result": "UNKNOWN",
+        "data": {"platform": platform, "sent": True},
+    }
     else:
-        assert text == (
-            "click: done; settle=unsettled; change=unknown; "
-            'changeReason="No baseline\\ncomparison unavailable"\n'
-        )
+        data["platform"] = platform
+        command=command, result="done" if consumer == "select" else "UNKNOWN", data=data
+    )
+    original = result.wire()
+    ui_output.result_line(result, command, Output())
+    text = capsys.readouterr().out
+    assert "actionProtocol" in text
+    assert "Callback has 4 trailing bytes\\n" in text
+    assert len(text.splitlines()) == 1
     assert result.wire() == original
 
 
@@ -1259,9 +1642,43 @@ def test_visible_result_exit(state, override, expected):
     )
 
 
-def test_sampling_stop_is_visible_in_action_results(capsys):
+def test_sampling_stop_stays_in_json(capsys):
     reason = "Estimated next sample exceeds the observation deadline"
     result = completed("click", {"samplingStopped": reason})
+    ui_output.result_line(result, "click", Output())
+    assert reason not in capsys.readouterr().out
+    assert result.data["samplingStopped"] == reason
+
+
+@pytest.mark.parametrize("state", ["done", "failed"])
+@pytest.mark.parametrize("sampling_problem", [False, True])
+def test_sampling_stop_text_is_omitted_even_with_observation_problems(
+    capsys, state, sampling_problem
+):
+    reason = "Estimated next sample exceeds the observation deadline"
+    result = Result(
+        command="click",
+        result=state,
+        data={
+            "samplingStopped": reason,
+            "settle": "unsettled" if sampling_problem else "changed",
+        },
+    )
+    original = result.wire()
+    ui_output.result_line(result, "click", Output())
+    assert reason not in capsys.readouterr().out
+    assert result.wire() == original
+
+
+@pytest.mark.parametrize("visible", [False, True])
+def test_successful_reveal_reports_when_the_target_remains_offscreen(capsys, visible):
+    result = completed("reveal", {"reveal": {"visible": visible, "checkedAtMs": 100}})
+    original = result.wire()
+    ui_output.result_line(result, "reveal", Output())
+    text = capsys.readouterr().out
+    assert ("target still offscreen" in text) is (visible is False)
+    assert "checkedAtMs" not in text
+    assert result.wire() == original
 
 
 def test_snapshot_delivery_error_is_printed_once_when_it_is_already_the_reason(capsys):
@@ -1276,6 +1693,23 @@ def test_snapshot_delivery_error_is_printed_once_when_it_is_already_the_reason(c
     ui_output.result_line(result, "snapshot", Output())
     assert capsys.readouterr().out.count(reason) == 1
     assert result.wire() == original
+
+
+@pytest.mark.parametrize(
+    "command", ["back", "key", "type", "click", "reveal", "scroll-until", "fill"]
+)
+@pytest.mark.parametrize("state", ["done", "failed"])
+def test_all_action_successes_omit_process_facts_while_json_keeps_them(
+    capsys, command, state
+):
+    process = {"plannedEvents": 2, "returned": 2}
+    data = dict.fromkeys(("inputTarget", "point", "gesture", "keys", "reveal"), process)
+    result = Result(command=command, result=state, data=data)
+    before = result.wire()
+    ui_output.result_line(result, command, Output())
+    text = capsys.readouterr().out
+    assert ("plannedEvents" in text) is (state != "done")
+    assert result.wire() == before
 
 
 def test_ui_paths_are_relative_only_in_text_output(tmp_path, monkeypatch, capsys):

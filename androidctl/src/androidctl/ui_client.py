@@ -3,8 +3,10 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
+import math
 import re
 import shlex
+import struct
 import sys
 import time
 import zlib
@@ -15,6 +17,7 @@ from typing import Any, NamedTuple
 from . import (
     activity_intents,
     history,
+    ui_output,
     ui_view,
 )
 from .cli_options import (
@@ -27,6 +30,7 @@ from .local_call import LocalCall, close_preserving_result
 from .output import Output
 from .protocol import (
     IMAGE_BYTES,
+    READ_ONLY_COMMANDS,
     TREE_BYTES,
     UI_CHUNK_BYTES,
     Fault,
@@ -50,11 +54,21 @@ def requested_action(command: str, args: dict[str, Any]) -> dict[str, Any]:
         "target": target,
         "action": f"scroll-{args['direction']}" if command == "scroll" else command,
     }
+    if command == "range":
+        requested["value"] = args["value"]
     if command == "key":
         requested["key"] = args["key"]
     if command == "open":
         requested["intent"] = activity_intents.request_facts(args)
         requested["moveExisting"] = args.get("moveExisting", False)
+    if command == "action":
+        requested.update(
+            {
+                field: args[field]
+                for field in ("actionId", "actionLabel", "actionName")
+                if field in args
+            }
+        )
     if command == "fill" and args.get("submit"):
         requested["submit"] = True
     return requested
@@ -127,42 +141,8 @@ class CaptureMetadata(NamedTuple):
         if compound
         else []
     )
-    change = result.data.get("observedChange")
-    settle = result.data.get("settle")
-    if settle and (not change or settle != change["state"]):
-        parts.append("settle=" + str(settle))
-    if command not in READ_ONLY_COMMANDS:
-        dispatch = result.data.get("dispatchStarted")
-        if dispatch is False or result.result != "done":
-            parts.append(
-                "dispatchStarted="
-                + (str(dispatch).lower() if isinstance(dispatch, bool) else "unknown")
-            )
-        if result.data.get("samplingStopped"):
-            parts.append(
-                display_name(str(result.data["samplingStopped"]), quoted=False)
-            )
         if compound and "fill" not in result.data:
             parts.append("step results=unknown")
-        resolved = result.data.get("resolved", {})
-        if resolved.get("method") == "selector" and (
-            target := resolved.get("target", {})
-        ).get("ref"):
-            parts.append("ref=" + target["ref"])
-    if result.data.get("snapshotBeforeAction"):
-        parts.append("timing=before-action")
-    if result.data.get("notice"):
-        parts.append(display_name(result.data["notice"], quoted=False))
-    if change:
-        if change["state"] == "unchanged":
-            parts.append("semantic observation unchanged")
-        elif change["state"] == "unknown":
-            parts.append("change=unknown")
-            if change.get("reason"):
-                parts.append("changeReason=" + compact(change["reason"]))
-        else:
-            parts.append(change["state"])
-    parts.extend(value_facts(result.data))
     for step, item, default_action in steps:
         parts.append(step_facts(step, item, default_action, result.result))
     if result.data.get("predicate"):
@@ -170,23 +150,6 @@ class CaptureMetadata(NamedTuple):
     if "imagePath" in result.data:
         image = result.data["image"]
         parts.append(f"imageSize={image['width']} x {image['height']} px")
-    for line in selection_lines(result.data, compound=compound, steps=steps):
-        output.echo(line)
-
-def value_facts(data: dict[str, Any]) -> list[str]:
-    return [
-        f"{field}=" + compact(data[field])
-        for field in (
-            "verification",
-            "actualValue",
-            "checkedModel",
-            "stateDescription",
-            "verificationError",
-        )
-        if field in data
-    ]
-
-
 def step_facts(
     step: str, item: dict[str, Any], default_action: str, result: str
 ) -> str:
@@ -208,34 +171,6 @@ def step_facts(
     return ", ".join(facts)
 
 
-def selection_lines(
-    data: dict[str, Any],
-    *,
-    compound: bool,
-    steps: list[tuple[str, dict[str, Any], str]],
-) -> list[str]:
-    requested = data.get("requested", {})
-    resolved = data.get("resolved", {})
-    requested_ref = (requested.get("target") or {}).get("ref")
-    resolved_ref = (resolved.get("target") or {}).get("ref")
-    choices = (
-        [(step, item.get("data", {}), action) for step, item, action in steps]
-        if compound
-        else [("", data, requested.get("action"))]
-    )
-    changed = bool(requested_ref and resolved_ref and requested_ref != resolved_ref)
-    for _, facts, expected_action in choices:
-        selected = facts.get("selected", {})
-        selected_ref = (selected.get("target") or {}).get("ref")
-        baseline = resolved_ref or requested_ref
-        if baseline and selected_ref and baseline != selected_ref:
-            changed = True
-        if (
-            expected_action
-            and selected.get("action")
-            and expected_action != selected["action"]
-        ):
-            changed = True
         if (
             not compound
             and requested.get("key")
@@ -243,20 +178,6 @@ def selection_lines(
             and requested["key"] != selected["key"]
         ):
             changed = True
-    if not changed:
-        return []
-    lines = ["Requested: " + compact(requested)]
-    if resolved:
-        lines.append("Resolved: " + compact(resolved))
-    for step, facts, _ in choices:
-        prefix = step + " " if step else ""
-        for field, title in (
-            ("selected", "Selected"),
-            ("verificationTarget", "Verification target"),
-        ):
-            if field in facts:
-                lines.append(prefix + title + ": " + compact(facts[field]))
-    return lines
 
 
 class UiClient:
@@ -268,15 +189,28 @@ class UiClient:
     async def call(self, command: str, args: dict[str, Any]) -> Result:
         return await self.local.call(command, args, deadline=self.deadline)
 
+    async def request(self, command: str, args: dict[str, Any]) -> Result:
+        requested = (
+            requested_action(command, args)
+            if command not in READ_ONLY_COMMANDS
+            else None
+        )
+        try:
             wire_args = {**args, "find": True} if command == "find" else args
             result = await self.call(
                 "snapshot" if command == "find" else command, wire_args
             )
         except Fault as error:
             result = request_failure(command, error)
+        if requested is not None:
+            result.data["requested"] = requested
+        result.command = command
         if self.local.connect_ms is not None:
             result.data["localConnectMs"] = self.local.connect_ms
         result.data["context"] = call_context(self.context, self.local.binding)
+        if (change := ui_output.change_state(result.data)) is not None:
+            result.data["change"] = change
+        return result
 
     async def execute(
         self, command: str, args: dict[str, Any]
@@ -478,8 +412,76 @@ def normalized_ref(value: str) -> str:
             "for example: androidctl click e15",
         )
     return ref
+
+
+def prepare_ui(request: UiInvocation, context: CliOptions) -> PreparedUi:
+    """Prepare wire arguments and local destinations without connecting."""
+    command, args, view = request.command, request.args, request.view
+    if isinstance(args.get("ref"), str):
+        args = {**args, "ref": normalized_ref(args["ref"])}
+    example_ref = args.get("ref") or "e15"
     if command == "open":
         activity_intents.validate(args)
+    if command == "range":
+        value = args.get("value")
+        valid = False
+        try:
+            if isinstance(value, (int, float)) and not isinstance(value, bool):
+                valid = math.isfinite(value) and math.isfinite(
+                    struct.unpack("f", struct.pack("f", value))[0]
+                )
+        except (OverflowError, struct.error):
+            valid = False
+        if not valid:
+            raise Fault(
+                "arguments",
+                "range value must convert to a finite Android Float; "
+                f"for example, androidctl range {example_ref} 0.5",
+            )
+    if command in {"action", "reveal"}:
+        if (
+            not isinstance(args.get("ref"), str)
+            or not args["ref"]
+            or "selector" in args
+        ):
+            raise Fault(
+                "arguments",
+                f"{command} requires an explicit REF without selector flags; "
+                f"for example, androidctl {command} e15"
+                + (" --action-name click" if command == "action" else ""),
+            )
+        choices = args.keys() & {"actionId", "actionLabel", "actionName"}
+        if command == "action":
+            if len(choices) != 1:
+                raise Fault(
+                    "arguments",
+                    "action requires exactly one of --action-id, --action-label "
+                    "and --action-name; for example, "
+                    f"androidctl action {example_ref} --action-name click",
+                )
+            if "actionId" in args and (
+                type(args["actionId"]) is not int
+                or not -(2**31) <= args["actionId"] < 2**31
+            ):
+                raise Fault(
+                    "arguments",
+                    "actionId must be a signed 32-bit integer; "
+                    "for example, --action-id 16",
+                )
+            for field in ("actionLabel", "actionName"):
+                if field in args and (
+                    not isinstance(args[field], str) or args[field] == ""
+                ):
+                    example = (
+                        "--action-label Click"
+                        if field == "actionLabel"
+                        else "--action-name click"
+                    )
+                    raise Fault(
+                        "arguments",
+                        f"{field} must be a nonempty exact string; "
+                        f"for example, {example}",
+                    )
     if view.print_body is True and context.as_json:
         raise Fault(
             "arguments",
@@ -527,8 +529,6 @@ def execute(request: UiInvocation, context: CliOptions) -> UiExecution:
 
     async def run_request() -> tuple[Result, dict[str, Any] | None, bytes | None]:
         try:
-            if requested is not None:
-                result.data["requested"] = requested
             received = await client.execute(request.command, prepared.wire_args)
             first, observation, _ = received
             refresh_args = None
@@ -613,6 +613,11 @@ def projection_options(view: View) -> dict[str, Any]:
     }
 
 
+    return (
+        result.result != "not sent"
+        or command in READ_ONLY_COMMANDS
+        or result.data.get("freshRepair") is True
+    )
 
 
 def deliver(
@@ -629,7 +634,6 @@ def deliver(
 ) -> UiExecution:
     started = time.monotonic()
     body = None
-                    "snapshotBeforeAction",
     summary = None
     tree_delivered = observation is not None and observation.get("tree") is not None
     windows_delivered = (
@@ -645,6 +649,8 @@ def deliver(
                     key: result.data[key]
                     for key in (
                         "capture",
+                        "freshRepair",
+                        "snapshotBeforeAction",
                         "snapshotCached",
                         "snapshotAgeMs",
                     )

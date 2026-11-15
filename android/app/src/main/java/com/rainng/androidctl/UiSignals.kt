@@ -5,6 +5,11 @@ import android.view.accessibility.AccessibilityEvent
 import org.json.JSONObject
 import java.io.Closeable
 
+internal class UiCheck(
+    val signals: UiSignals,
+    val sequence: Long,
+)
+
 internal class UiSample(
     val observation: JSONObject,
     val check: UiCheck,
@@ -25,6 +30,10 @@ internal class UiSignals(
 ) : Closeable {
     @Suppress("PLATFORM_CLASS_MAPPED_TO_KOTLIN") // Java monitor wait/notify are not exposed by Any.
     private val gate = Object()
+    private var open = true
+    private var sequence = 0L
+    private var window: Int? = null
+    private var displayId = 0
     private var receiptSequence = 0L
     private var protectedWindows = emptySet<Pair<Int, Int>>()
     private val recent = UiRecentEvents(connection)
@@ -75,8 +84,74 @@ internal class UiSignals(
         }
     }
 
+    fun beforeCheck(
+        windowId: Int?,
+        displayId: Int = 0,
+    ): Long =
+        synchronized(gate) {
+            requireOpen()
+            window = windowId
+            this.displayId = displayId
+            sequence
+        }
+
+    fun receive(
+        type: Int,
+        displayId: Int,
+        windowId: Int,
+    ) {
+        synchronized(gate) {
+            if (!open || type and RELEVANT == 0) return
+            if (displayId >= 0 && displayId != this.displayId) return
+            val changesContext = type and CONTEXT_CHANGE != 0
+            val unknownSource = displayId < 0 || windowId < 0
+            if (!changesContext && !unknownSource) {
+                if (window != null && windowId != window) return
+            }
+            sequence++
+            gate.notifyAll()
+        }
+    }
+
+    fun await(
+        previous: Long,
+        budget: UiBudget,
+        until: Long,
+    ) {
+        synchronized(gate) {
+            while (open && sequence == previous) {
+                val remaining = budget.remaining(until)
+                if (remaining == 0L) break
+                gate.wait(remaining)
+            }
+            requireOpen()
+        }
+    }
+
+    private fun requireOpen() {
+        if (!open) throw Rejected("backendConnection", "The UI event connection has ended")
+    }
+
+    override fun close() {
+        synchronized(gate) {
+            open = false
             protectedWindows = emptySet()
             recent.clear()
+            gate.notifyAll()
+        }
+    }
+
+    private companion object {
+        const val WINDOW_CHANGE = AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED or AccessibilityEvent.TYPE_WINDOWS_CHANGED
+        const val CONTEXT_CHANGE =
+            WINDOW_CHANGE or AccessibilityEvent.TYPE_VIEW_FOCUSED or
+                AccessibilityEvent.TYPE_VIEW_ACCESSIBILITY_FOCUSED or AccessibilityEvent.TYPE_VIEW_ACCESSIBILITY_FOCUS_CLEARED
+        const val RELEVANT =
+            CONTEXT_CHANGE or AccessibilityEvent.TYPE_VIEW_CLICKED or AccessibilityEvent.TYPE_VIEW_LONG_CLICKED or
+                AccessibilityEvent.TYPE_VIEW_SELECTED or
+                AccessibilityEvent.TYPE_VIEW_TEXT_CHANGED or AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED or
+                AccessibilityEvent.TYPE_VIEW_SCROLLED or AccessibilityEvent.TYPE_VIEW_TEXT_SELECTION_CHANGED
+    }
 }
 
 internal fun eventContentProblem(

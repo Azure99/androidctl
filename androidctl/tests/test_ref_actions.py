@@ -28,7 +28,9 @@ async def test_ref_action_is_one_call_independent_of_history(
     async def dispatch(method, args):
         calls.append((method, args))
         if stale:
-            result = rejected(method, Fault("staleRef", "Target was rebuilt"))
+            result = rejected(
+                method, Fault("stale", "Target was rebuilt", subject="ref")
+            )
             result.data["dispatchStarted"] = False
             return result.wire()
         return completed(method).wire()

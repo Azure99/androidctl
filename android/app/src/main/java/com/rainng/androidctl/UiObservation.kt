@@ -31,6 +31,24 @@ internal fun observationSource(observation: JSONObject): JSONObject =
 
 internal fun observationScope(observation: JSONObject): List<JSONObject> = observation.optJSONArray("scope")?.objects().orEmpty()
 
+internal fun hasAppWindow(observation: JSONObject): Boolean =
+    observation
+        .optJSONArray("windows")
+        ?.objects()
+        .orEmpty()
+        .any { it.text("type") == "application" }
+
+internal fun baselineTiming(
+    source: JSONObject,
+    computedAtMs: Long,
+): JSONObject =
+    json(
+        "baselineSequence" to source.getLong("sequence"),
+        "baselineFinishedMs" to source.getLong("finishedMs"),
+        "baselineAgeMs" to computedAtMs - source.getLong("finishedMs"),
+        "baselineComputedAtMs" to computedAtMs,
+    )
+
 internal fun completeTree(observation: JSONObject): Boolean =
     observation.has("nodes") &&
         !observation.optBoolean("partial", true) &&

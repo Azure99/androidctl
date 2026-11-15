@@ -1,6 +1,13 @@
 package com.rainng.androidctl
 
 import android.os.SystemClock
+
+internal fun observationDeadline(
+    start: Long,
+    durationMs: Long,
+    operationUntil: Long,
+): Long = minOf(operationUntil, start + durationMs)
+
 internal data class CollectionDeadline(
     val until: Long,
     val source: String,
@@ -42,7 +49,10 @@ internal class UiBudget(
     fun responseRemaining(): Long =
         (responseDeadline - minOf(HOST_MS, (responseDeadline - started) / COLD_FRACTION) - now()).coerceAtLeast(0)
 
-    fun remaining(): Long = (deadline - now()).coerceAtLeast(0)
+    fun remaining(until: Long = deadline): Long = (minOf(until, deadline) - now()).coerceAtLeast(0)
+
+    fun currentTime(): Long = now()
+
     fun <T> readWindowRoot(read: () -> T): T {
         rootReadStartedAt = now()
         return try {
@@ -93,11 +103,22 @@ internal class UiBudget(
     fun canSample(
         previousWork: Long,
         until: Long,
-    ): Boolean = previousWork <= minOf(until, deadline) - now()
     ): Boolean = previousWork <= minOf(until, deadline) - nextSampleStart()
 
-    fun check() {
-        if (remaining() == 0L) throw Rejected("timeout", "Request budget exhausted")
+    fun nextCheckDeadline(
+        previousWork: Long,
+        until: Long,
+        afterSample: Boolean = false,
+    ): Long {
+        val checkAt = if (afterSample) nextSampleStart() else now() + SAMPLE_MS
+        return minOf(checkAt, minOf(until, deadline) - previousWork)
+    }
+
+    fun check(until: Long = deadline) {
+        if (remaining(until) == 0L) {
+            val reason = if (until < deadline) "Local UI read budget exhausted" else "Request budget exhausted"
+            throw Rejected("timeout", reason)
+        }
     }
 
     fun pause(until: Long = deadline) {
