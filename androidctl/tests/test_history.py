@@ -233,7 +233,6 @@ def test_cache_repairs_broad_dacl_without_relaxing_strict_directories(tmp_path, 
     private_directory(directory)
     owned = root / "keep.bin"
     owned.write_bytes(b"preserve")
-    owned_acl = subprocess.check_output(["icacls", str(owned)])
     subprocess.run(
         ["icacls", str(directory), "/grant", "*S-1-1-0:(RX)"],
         check=True,
@@ -246,6 +245,8 @@ def test_cache_repairs_broad_dacl_without_relaxing_strict_directories(tmp_path, 
     assert "Windows DACL" in str(caught.value)
     assert "chmod" not in str(caught.value)
     assert subprocess.check_output(["icacls", str(directory)]) == before
+    # Compare the repair's effects, excluding ACL changes made by icacls setup.
+    owned_acl = subprocess.check_output(["icacls", str(owned)])
     saved = history.save(tmp_path, "body", None, app="", deadline=time.monotonic() + 2)
     check_private(directory)
     assert saved.snapshot_path.read_text(encoding="utf-8") == "body"
