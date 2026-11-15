@@ -373,6 +373,25 @@ class PostActionFactsTest {
         assertEquals("A different window's equal title must not downgrade the clicked window", "changed", settlement(after = anotherWindow))
     }
 
+    @Test fun submittedFillAllowsOnlyItsOwnTextAndSystemNoChangeRetainsTheComparisonFact() {
+        val input = node("e1", "old").put("editable", true).put("description", "Search")
+        val before = tree(input)
+        val after = tree(copy(input).put("text", "new")).put("sequence", 2)
+        val samples = SettledSamples(before)
+        repeat(2) { samples.accept(after) }
+        assertEquals(
+            "unsettled",
+            samples.report(after, 1500, navigation = true, originalTarget = input, submitted = true).getString("settle"),
+        )
+        assertEquals("changed", samples.report(after, 1500, navigation = true, originalTarget = input).getString("settle"))
+        val same = SettledSamples(before)
+        repeat(2) { same.accept(copy(before).put("sequence", 2)) }
+        val data = same.report(copy(before).put("sequence", 2), 1500, systemAction = true)
+        assertEquals("unsettled", data.getString("settle"))
+        assertTrue(data.getBoolean("noChangeObserved"))
+        assertEquals("unchanged", data.getJSONObject("observedChange").getString("state"))
+    }
+
     @Test fun sharedUnreadableFieldsDoNotProveNavigationOnlyChangesWhileKnownNullsRemainComparable() {
         for ((owner, field) in listOf(0 to "actions[0].label", 1 to "stateDescription", 0 to null)) {
             val target = node("e1", "Link").put("clickable", true).put("actions", testActions("click"))

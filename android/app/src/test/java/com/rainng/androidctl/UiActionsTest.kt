@@ -13,6 +13,44 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class UiActionsTest {
+    @Test fun anExistingObservationFinishesUnknownFillWithoutReadingThePlatformAgain() {
+        val fixture = FocusedInputFixture()
+        val run = UiRun("fill", null, fixture.args, UiBudget(5000) { 0L })
+        run.observation = fixture.after
+        val backend = UiBackend(TestContext(), Sessions({ 0L }) { }, "worker")
+        val before = fixture.progress.result()
+        val result =
+            UiActions(backend).finishAction(
+                run,
+                fixture.before,
+                before,
+                fixture.original,
+                fixture.original,
+                args = fixture.args,
+                observation = PostActionObservation(json("settle" to "unsettled")),
+            )
+        assertEquals(Outcome.UNKNOWN, result.getString("result"))
+        assertEquals("unsettled", result.getJSONObject("data").getString("settle"))
+        assertEquals(
+            "new",
+            result
+                .getJSONObject("data")
+                .getJSONObject("effect")
+                .getJSONObject("focusedInput")
+                .getString("ref"),
+        )
+        assertEquals(
+            structure(before.getJSONObject("data").getJSONObject("fill")),
+            structure(result.getJSONObject("data").getJSONObject("fill")),
+        )
+        val response = run.response()
+        assertEquals("unsettled", response.getJSONObject("data").getString("settle"))
+        assertEquals(
+            structure(result.getJSONObject("data").getJSONObject("fill")),
+            structure(response.getJSONObject("data").getJSONObject("fill")),
+        )
+    }
+
     @Test fun platformFalseHasAnActionReasonWhileUnknownEvidenceStaysUnknown() {
         for (receipt in listOf(
             ActionReceipt(ActionAcceptance.Accepted(false), null),
@@ -98,42 +136,46 @@ class UiActionsTest {
     }
 
     @Test fun fillScopeRejectionKeepsAllRequestedStepResultsBeforeDispatch() {
-        val budget = UiBudget(5000) { 0L }
-        val backend = UiBackend(TestContext(), Sessions({ 0L }, {}), "worker")
-        val field =
-            node("e1")
-                .put("packageName", "pkg")
-                .put("editable", true)
-                .put("className", "android.widget.EditText")
-                .put("actions", JSONArray(listOf("focus", "fill")))
-        UiSemantics.project(listOf(field))
-        val tree = json("sequence" to 1, "partial" to false, "nodes" to JSONArray(listOf(field)))
-        backend.snapshots.install(
-            SnapshotAssembly(
-                tree,
-                mapOf("e1" to UiTarget(AccessibilityNodeInfo(), field)),
-                TreeCollector(emptyList(), json(), budget),
-                changed = false,
-            ),
-        )
-        val run =
-            UiRun(
-                "fill",
-                Lease(1, SessionOwner("pair", "task", "host"), 0, Sessions.DEFAULT_IDLE_MS),
-                json("ref" to "e1", "value" to "42", "submit" to true, "scope" to json("package" to "other")),
-                budget,
+        for (scope in listOf(json("package" to "other"), json("windows" to JSONArray(listOf(2, 3))))) {
+            val budget = UiBudget(5000) { 0L }
+            val backend = UiBackend(TestContext(), Sessions({ 0L }) { }, "worker")
+            val field =
+                node("e1")
+                    .put("packageName", "pkg")
+                    .put("editable", true)
+                    .put("className", "android.widget.EditText")
+                    .put("actions", testActions("focus", "fill"))
+            UiSemantics.project(listOf(field))
+            val tree = sampledTree(nodes = listOf(field))
+            backend.snapshots.install(
+                SnapshotAssembly(
+                    tree,
+                    mapOf("e1" to UiTarget(AccessibilityNodeInfo(), field)),
+                ),
+                null,
             )
-        run.remember(UiActions(backend).act(run))
-        val response = run.response()
-        assertEquals(Outcome.NOT_SENT, response.getString("result"))
-        assertEquals("scopeMismatch", response.getJSONObject("error").getString("code"))
-        val data = response.getJSONObject("data")
-        assertFalse(data.getBoolean("dispatchStarted"))
-        for (step in listOf("focus", "fill", "submit")) {
-            val result = data.getJSONObject(step)
-            assertEquals(Outcome.NOT_SENT, result.getString("result"))
-            assertFalse(result.getJSONObject("data").getBoolean("sent"))
+            val run =
+                UiRun(
+                    "fill",
+                    Lease(1, SessionOwner("pair", "task", "host"), 0, Sessions.DEFAULT_IDLE_MS),
+                    json("ref" to "e1", "value" to "42", "submit" to true, "scope" to scope),
+                    budget,
+                )
+            run.remember(UiActions(backend).act(run))
+            val response = run.response()
+            assertEquals(Outcome.NOT_SENT, response.getString("result"))
+            assertEquals("scopeMismatch", response.getJSONObject("error").getString("code"))
+            val data = response.getJSONObject("data")
+            assertFalse(data.getBoolean("dispatchStarted"))
+            for (step in listOf("focus", "fill", "submit")) {
+                val result = data.getJSONObject(step)
+                assertEquals(Outcome.NOT_SENT, result.getString("result"))
+                assertFalse(result.getJSONObject("data").getBoolean("sent"))
+            }
+            assertEquals("scopeMismatch", data.getJSONObject("fill").getJSONObject("error").getString("code"))
+            assertFalse(data.getJSONObject("focus").has("error"))
+            assertFalse(data.getJSONObject("submit").has("error"))
+            backend.snapshots.close(null)
         }
-        backend.snapshots.close()
     }
 }

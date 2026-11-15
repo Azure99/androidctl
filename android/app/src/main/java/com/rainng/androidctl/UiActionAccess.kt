@@ -27,6 +27,12 @@ internal interface UiActionAccess {
         started: (() -> Unit)?,
     ): ActionReceipt
 
+    fun requireCurrentInputFocus(
+        node: AccessibilityNodeInfo,
+        fresh: JSONObject,
+        budget: UiBudget,
+    ): JSONObject
+
     fun sample(
         run: UiRun,
         until: Long,
@@ -84,6 +90,12 @@ internal class AndroidUiActionAccess(
             started?.invoke()
         }
     }
+
+    override fun requireCurrentInputFocus(
+        node: AccessibilityNodeInfo,
+        fresh: JSONObject,
+        budget: UiBudget,
+    ): JSONObject = com.rainng.androidctl.requireCurrentInputFocus(node, fresh, budget)
 
     override fun sample(
         run: UiRun,

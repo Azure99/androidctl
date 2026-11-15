@@ -149,3 +149,32 @@ def test_bare_uppercase_key_rejects_and_both_suggested_commands_are_accepted(
     for chord in ("a", "shift+a"):
         CliRunner().invoke(cli.app, ["key", chord])
     assert calls == [("key", "a"), ("key", "shift+a")]
+
+
+def test_key_progress_is_readable_in_the_parent_submit_without_mutating_json(capsys):
+    from androidctl.protocol import Result
+
+    progress = {
+        "plannedEvents": 6,
+        "returned": 2,
+        "inFlight": {"index": 2},
+        "cleanup": [],
+        "stop": "pending",
+    }
+    result = Result(
+        command="fill",
+        result="UNKNOWN",
+        data={
+            "focus": {"result": "done", "data": {"sent": False}},
+            "fill": {
+                "result": "done",
+                "data": {"sent": True, "verification": "matches"},
+            },
+            "submit": {"result": "UNKNOWN", "data": {"sent": True, "keys": progress}},
+        },
+    )
+    before = result.wire()
+    ui_output.result_line(result, "fill", Output())
+    receipt = parse_result_line(capsys.readouterr().out)
+    assert '"inFlight":{"index":2}' in receipt["submit"]
+    assert result.wire() == before

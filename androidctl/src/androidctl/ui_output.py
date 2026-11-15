@@ -10,6 +10,7 @@ from typing import Any
 from .output import Output, display_name
 from .protocol import CLIPBOARD_COMMANDS, NOTIFICATION_READS, READ_ONLY_COMMANDS, Result
 
+FILL_STEPS = (("focus", "focus"), ("fill", "fill"), ("submit", "ime"))
 
 
 def predicate_summary(
@@ -93,7 +94,17 @@ def result_line(
     *,
     observed: bool = True,
 ) -> None:
+    compound = command == "fill"
     concise_success = result.result == "done" and command not in READ_ONLY_COMMANDS
+    steps = (
+        [
+            (step, result.data[step], action)
+            for step, action in FILL_STEPS
+            if isinstance(result.data.get(step), dict)
+        ]
+        if compound
+        else []
+    )
     parts = [f"{display_name(result.command, quoted=False)}: {result.result}"]
     reasons, displayed_reason = reason_facts(result, command, steps, output)
     parts.extend(reasons)
@@ -120,11 +131,16 @@ def result_line(
             omit_error=displayed_reason if result.result == "UNKNOWN" else None,
         )
     )
+    parts.extend(observed_target_facts(result.data))
     parts.extend(input_facts(result.data, concise_success=concise_success))
     parts.extend(action_callback_facts(result.data))
     parts.extend(launch_facts(result, command))
     if command == "type" and result.result != "done" and "textLength" in result.data:
         parts.append("textLength=" + str(result.data["textLength"]))
+    for step, item, default_action in steps:
+        if result.result == "done" and step == "focus" and item["result"] == "done":
+            continue
+        parts.append(step_facts(step, item, default_action, result.result))
     if result.data.get("predicate"):
         predicate = result.data["predicate"]
         if (
@@ -157,6 +173,8 @@ def result_line(
     parts.extend(delivery_problem_facts(result, command))
     parts.extend(unknown_facts(result, command))
     output.echo("; ".join(parts) + output.context(result))
+    for line in selection_lines(result.data, compound=compound, steps=steps):
+        output.echo(line)
 
 
 def reason_facts(
@@ -168,14 +186,30 @@ def reason_facts(
     parts = []
     displayed_reason = None
     reason = result.reason
+    if reason and steps:
+        step_summary = "; ".join(f"{step}={item['result']}" for step, item, _ in steps)
+        if reason == step_summary:
+            reason = None
+        elif reason.endswith("; " + step_summary):
+            reason = reason[: -len("; " + step_summary)]
     if (
         reason
         and (result.result != "done" or result.exit_code() != 0)
+        and (not steps or all(reason != item.get("reason") for _, item, _ in steps))
     ):
         parts.append(display_name(reason, quoted=False))
         displayed_reason = reason
     if result.error is not None:
         parts.extend(output.error_fields(result))
+        if (
+            steps
+            and result.error.message not in (reason or "")
+            and all(
+                result.error.message not in (item.get("reason") or "")
+                for _, item, _ in steps
+            )
+        ):
+            parts.append("errorMessage=" + compact(result.error.message))
     return parts, displayed_reason
 
 
@@ -191,6 +225,8 @@ def dispatch_facts(result: Result, command: str, *, compound: bool) -> list[str]
                 "dispatchStarted="
                 + (str(dispatch).lower() if isinstance(dispatch, bool) else "unknown")
             )
+        if compound and "fill" not in result.data:
+            parts.append("step results=unknown")
         if route := mapped_scroll_route(
             result.data.get("requested", {}), result.data.get("selected", {})
         ):
@@ -260,6 +296,24 @@ def launch_facts(result: Result, command: str) -> list[str]:
     return parts
 
 
+def observed_target_facts(data: dict[str, Any]) -> list[str]:
+    effect = data.get("effect", {})
+    parts = []
+    if field := effect.get("focusedInput"):
+        parts.append("requested text is in focused " + str(field["ref"]))
+        if field.get("action") == "ime":
+            parts.append("next=ime " + str(field["ref"]))
+    submit = data.get("submit", {}).get("data", {})
+    target = submit.get("selected", {}).get("target", {})
+    written = data.get("fill", {}).get("data", {}).get("selected", {}).get("target", {})
+    if (
+        submit.get("sent") is True
+        and target.get("ref")
+        and written.get("ref")
+        and target["ref"] != written["ref"]
+    ):
+        parts.append("submitTarget=" + str(target["ref"]))
+    return parts
 
 
 def scroll_search_facts(result: Result, command: str) -> list[str]:
@@ -361,6 +415,10 @@ def initial_change_state(data: dict[str, Any]) -> str | None:
 
 def final_verification(data: dict[str, Any]) -> str | None:
     verification: str | None = data.get("verification")
+    for step, _ in FILL_STEPS:
+        step_verification = data.get(step, {}).get("data", {}).get("verification")
+        if step_verification is not None:
+            verification = step_verification
     return verification
 
 
@@ -496,6 +554,38 @@ def value_facts(data: dict[str, Any], *, omit_error: str | None = None) -> list[
     ]
 
 
+def step_facts(
+    step: str, item: dict[str, Any], default_action: str, result: str
+) -> str:
+    facts = [f"{step}={item['result']}"]
+    data = item.get("data", {})
+    reason = item.get("reason") if item["result"] != "done" else None
+    unsent_submit = (
+        result == "UNKNOWN"
+        and step == "submit"
+        and item["result"] == "not sent"
+        and data.get("sent") is False
+    )
+    if unsent_submit and reason == "Submit has not been dispatched":
+        reason = None
+    if reason:
+        facts.append("reason=" + compact(reason))
+    keep_sent = result != "done" or item["result"] != "done"
+    if keep_sent and isinstance(data.get("sent"), bool) and not unsent_submit:
+        facts.append("sent=" + str(data["sent"]).lower())
+    elif keep_sent and not isinstance(data.get("sent"), bool):
+        facts.append("sent=unknown")
+    facts.extend(value_facts(data, omit_error=reason if result == "UNKNOWN" else None))
+    facts.extend(
+        input_facts(data, concise_success=result == "done" and item["result"] == "done")
+    )
+    facts.extend(action_callback_facts(data))
+    selected = data.get("selected", {})
+    if selected.get("action") and selected["action"] != default_action:
+        facts.append("action=" + selected["action"])
+        if selected.get("key"):
+            facts.append("key=" + selected["key"])
+    return ", ".join(facts)
 
 
 def input_facts(data: dict[str, Any], *, concise_success: bool = False) -> list[str]:
@@ -521,6 +611,8 @@ def selection_lines(
     requested_ref = (requested.get("target") or {}).get("ref")
     resolved_ref = (resolved.get("target") or {}).get("ref")
     choices = (
+        [(step, item.get("data", {}), action) for step, item, action in steps]
+        if compound
         else [("", data, requested.get("action"))]
     )
     changed = bool(requested_ref and resolved_ref and requested_ref != resolved_ref)

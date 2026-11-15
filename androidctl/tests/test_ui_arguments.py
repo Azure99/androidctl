@@ -112,6 +112,7 @@ def test_wait_argument_errors_point_to_help_without_escaped_json(
     ("arguments", "field", "unchanged"),
     [
         (["click", "@e15"], "ref", {}),
+        (["fill", "@e15", "@text"], "ref", {"value": "@text"}),
         (["type", "@e15", "@text"], "ref", {"value": "@text"}),
         (["key", "enter", "@e15"], "ref", {"key": "enter"}),
         (["scroll", "@e15", "down"], "ref", {}),
@@ -757,6 +758,7 @@ def test_key_preserves_requested_key_ref_and_ui_budget(monkeypatch, key, ref):
         ["locate", "--name", "Ready"],
         ["click", "e1"],
         ["key", "enter", "e1"],
+        ["fill", "e1", "Value"],
         ["scroll", "e1", "down"],
         ["scroll-until", "e1", "down", "--max-steps", "2", "--text", "Ready"],
     ],

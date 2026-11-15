@@ -74,6 +74,12 @@ Use `open --url URL` to open a URL, adding `--package BROWSER` to choose the bro
 
 A line such as `button e15 "Pay & finish" clickable` gives role, ref, name and
 attributes; pass `e15` to commands, and read bare attributes as true.
+`fill` replaces the whole field. Read its actual value and verification;
+add `--submit` only when submission is intended. `key` sends one key/chord to an
+already-focused field; `ime FIELD_REF` requests the exposed editor action of an
+already-focused field.
+Editors may save automatically when leaving edit mode; create a copy before editing
+when the source file must be preserved.
 Use `check`/`uncheck` for checked values. A platform receipt or input echo does
 not establish saved or submitted business state.
 
@@ -120,32 +126,6 @@ See [observations](observations.md) for reading options and waits.
 | `not sent` | Correct the problem while retaining earlier composite effects. |
 | `UNKNOWN` | Preserve uncertainty and diagnose before further changes. |
 
-`fill` reports focus, fill and optional submit separately. A readable exact match
-without submit needs no input. Otherwise it focuses the original field when
-needed. After an accepted ordinary write, it completes a finite observation and
-checks the last successful post-write sample of the original visible field.
-While the original field remains readable and differs, fill keeps observing as
-time permits within `--settle`. A larger `--settle` may allow a later exact match.
-`--settle 0` only attempts the first post-write sample within the remaining budget.
-Losing that field stops later steps. Password masks cannot establish equality;
-an accepted password write can have unobservable verification.
-
-Submit requires the current original field to remain an exact match after fresh
-focus admission; accepted password writes are the exception.
-Submit prefers the field's exposed IME action. Only a known single-line field
-without an IME action uses one Enter; it never tries Enter after an IME attempt.
-An App may treat Enter as two submissions, and multiline IME may insert a newline.
-Verify the business effect. Preserve earlier sent steps when a later step fails.
-Standalone `ime REF` requests the exposed IME action on the already-focused
-original field; it does not focus the field. `key ... REF` also requires that
-field already focused; a key without REF is global.
-
-`selected` describes the chosen action. `dispatchStarted` says whether the command
-entered dispatch; each fill step keeps its own `selected` and `sent` facts.
-Missing facts do not mean false.
-Read focus/fill/submit independently, including verification and `actualValue`.
-Use `--json` for the [complete result fields](reference.md#json-field-guide).
-
 Do not repeat a done action for an unchanged/partial observation or nonzero exit.
 The main result and process exit describe different facts;
 see [results and budgets](reference.md#results-and-budgets).
@@ -154,7 +134,6 @@ see [results and budgets](reference.md#results-and-budgets).
 
 The action may or may not have taken effect. After the original CLI process ends:
 
-## Complete A Form Task
 1. Read the tree returned with this result. If it is missing or still changing,
    take one read-only `snapshot`.
 2. If it shows the state you asked for, treat the change as done. Continue.
@@ -167,24 +146,13 @@ The action may or may not have taken effect. After the original CLI process ends
 5. Never repeat an irreversible action such as a payment, a send or a deletion.
    Rely on an authoritative record or the object's clear state.
 
-With the named session open, collect and read the form. Replace the placeholders
-with the actual package, current field ref, value and business-ready text.
 ## Topics
 
-```sh
-androidctl --device DEVICE -s task snapshot --in PACKAGE --screenshot
-androidctl --device DEVICE -s task fill FIELD_REF "VALUE" --submit --in PACKAGE
-androidctl --device DEVICE -s task wait --contains "BUSINESS_READY_TEXT" --in PACKAGE
-```
 Read [observations](observations.md) and [actions](actions.md) for nodes, scope and waits.
 Read [input](input.md), [images](images.md), [clipboard](clipboard.md) or [notifications](notifications.md) for those interfaces.
 Read [jobs/files](jobs-files.md) for background work and [reference](reference.md) for results and budgets.
 Read [connection](connection.md) for setup/recovery.
 
-Run each command only after reading the preceding result. View the PNG when the
-decision needs it. After fill, check each step and the business result; handle
-non-done results before continuing. After wait, read the ready state and choose
-the current next target. Click it, verify the next business state and close the session.
 ## Finish
 
 ## Use Images

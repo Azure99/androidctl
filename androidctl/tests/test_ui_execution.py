@@ -60,11 +60,13 @@ def construct(argv, context):
                 "expand",
                 "collapse",
                 "dismiss",
+                "ime",
             )
         ],
         ["key", "enter", "e1"],
         *[[name] for name in ("back", "home", "recents", "notifications", "wake")],
         ["open", "--url", "https://example.test/a"],
+        ["fill", "e1", "--", "--json\nvalue"],
         ["scroll", "e1", "down"],
     ],
 )
@@ -81,6 +83,8 @@ def test_real_ui_callbacks_construct_requests_without_execution(
     if argv[0] == "snapshot" and "--out" in argv:
         assert request.view.out == Path("body with spaces.xml")
         assert request.args["timeoutMs"] == 2000
+    elif argv[0] == "fill":
+        assert request.args["value"] == "--json\nvalue"
     assert not list(tmp_path.iterdir())
 
 
@@ -88,6 +92,7 @@ def test_real_ui_callbacks_construct_requests_without_execution(
     "argv",
     [
         ["snapshot", "--cached", "--window", "1"],
+        ["fill", "e1"],
         ["click", "e1", "--name", "Pay"],
         ["wait", "--contains", "Ready", "--app", "example.app"],
         ["open"],

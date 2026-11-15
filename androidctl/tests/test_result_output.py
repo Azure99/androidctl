@@ -30,6 +30,34 @@ from pairing_test_support import Gateway, new_device_identity, paired, save_acti
 from ui_test_support import BrokenStream, parse_result_line
 
 
+@pytest.mark.parametrize("sent", [False, True])
+def test_relocated_submit_target_is_a_dispatch_fact_and_rendering_keeps_json(
+    sent, capsys
+):
+    result = completed(
+        "fill",
+        {
+            "fill": {
+                "result": "done",
+                "data": {
+                    "selected": {"target": {"ref": "old"}},
+                    "verification": "matches",
+                    "verificationTarget": {"ref": "new"},
+                },
+            },
+            "submit": {
+                "result": "done" if sent else "not sent",
+                "data": {"sent": sent, "selected": {"target": {"ref": "new"}}},
+            },
+        },
+    )
+    before = result.wire()
+    ui_output.result_line(result, "fill", Output())
+    text = capsys.readouterr().out
+    assert ("submitTarget=new" in text) is sent
+    assert result.wire() == before
+
+
 def test_open_reports_multiple_permission_covers_in_one_field(capsys):
     result = completed(
         "open",
@@ -138,6 +166,16 @@ def test_unknown_verification_omits_only_an_exactly_repeated_reason(
         "verificationError": "Backend timed out" if different_error else reason,
     }
     data = {"observedChange": {"state": "changed"}, "settle": "changed"}
+    if command == "fill":
+        data.update(
+            fill={"result": "UNKNOWN", "reason": reason, "data": verification},
+            submit={
+                "result": "not sent",
+                "reason": "Submit has not been dispatched",
+                "data": {"sent": False},
+            },
+            effect={"focusedInput": {"ref": "new", "action": "ime"}},
+        )
     else:
         data.update(verification)
     result = Result(command=command, result="UNKNOWN", reason=reason, data=data)
@@ -148,6 +186,69 @@ def test_unknown_verification_omits_only_an_exactly_repeated_reason(
     assert ("verificationError=" in text) is different_error
     assert 'verification="unobservable"' in text
     assert "takes precedence over whole-page comparison" not in text
+    if command == "fill":
+        assert parse_result_line(text)["submit"] == "not sent"
+        assert "next=ime new" in text
+    assert result.wire() == original
+
+
+def test_fill_without_reported_ime_action_does_not_suggest_ime(capsys):
+    result = Result(
+        command="fill",
+        result="UNKNOWN",
+        data={
+            "effect": {"focusedInput": {"ref": "new"}},
+            "fill": {
+                "result": "UNKNOWN",
+                "data": {"sent": True, "verification": "unobservable"},
+            },
+            "submit": {
+                "result": "not sent",
+                "error": {"code": "changed", "message": "Input field changed"},
+                "data": {"sent": False},
+            },
+        },
+    )
+    original = result.wire()
+    ui_output.result_line(result, "fill", Output())
+    first_line = capsys.readouterr().out.splitlines()[0]
+    assert "requested text is in focused new" in first_line
+    assert "next=ime" not in first_line
+    assert result.wire() == original
+
+
+@pytest.mark.parametrize(
+    ("reason", "sent", "expected"),
+    [
+        ("Submit has not been dispatched", False, "not sent"),
+        ("Input focus changed", False, 'not sent, reason="Input focus changed"'),
+        (
+            "Submit has not been dispatched",
+            True,
+            'not sent, reason="Submit has not been dispatched", sent=true',
+        ),
+        (
+            "Input focus changed",
+            None,
+            'not sent, reason="Input focus changed", sent=unknown',
+        ),
+    ],
+)
+def test_unknown_fill_compacts_only_known_unsent_submit(reason, sent, expected, capsys):
+    result = Result(
+        command="fill",
+        result="UNKNOWN",
+        data={
+            "submit": {
+                "result": "not sent",
+                "reason": reason,
+                "data": {"sent": sent} if sent is not None else {},
+            }
+        },
+    )
+    original = result.wire()
+    ui_output.result_line(result, "fill", Output())
+    assert parse_result_line(capsys.readouterr().out)["submit"] == expected
     assert result.wire() == original
 
 
@@ -176,6 +277,16 @@ def test_unknown_verification_omits_only_an_exactly_repeated_reason(
             },
             "loading",
             "local target verification=differs takes precedence over "
+            "whole-page comparison",
+        ),
+        (
+            {
+                "settle": "changed",
+                "fill": {"data": {"verification": "matches"}},
+                "submit": {"data": {"verification": "unobservable"}},
+            },
+            "unknown",
+            "local target verification=unobservable takes precedence over "
             "whole-page comparison",
         ),
         (
@@ -214,6 +325,56 @@ def test_prepared_change_preserves_notes_from_before_each_override(
 def test_result_line_parser_rejects_duplicate_fields(line):
     with pytest.raises(ValueError, match="Duplicate result field"):
         parse_result_line(line)
+
+
+@pytest.mark.parametrize("cleanup", [False, True])
+def test_done_fill_with_nonzero_exit_renders_each_step_once(capsys, cleanup):
+    summary = "focus=done; fill=done; submit=done"
+    guidance = "UI cleanup unconfirmed; ask the user to use Refresh status"
+    result = Result(
+        command="fill",
+        result="done",
+        reason=guidance + "; " + summary if cleanup else summary,
+        exit=3,
+        error={"code": "uiCleanup", "message": "Cleanup incomplete"}
+        if cleanup
+        else None,
+        data={
+            step: {"result": "done", "data": {}} for step in ("focus", "fill", "submit")
+        },
+    )
+    original = result.wire()
+    ui_output.result_line(result, "fill", Output())
+    text = capsys.readouterr().out
+    receipt = parse_result_line(text)
+    assert receipt["fill"] == "done"
+    assert receipt["submit"] == "done"
+    assert text.count("fill=done") == 1
+    assert text.count("submit=done") == 1
+    assert (guidance in text) is cleanup
+    assert (receipt.get("code") == "uiCleanup") is cleanup
+    assert (receipt.get("errorMessage") == "Cleanup incomplete") is cleanup
+    assert result.exit_code() == 3
+    assert result.wire() == original
+
+
+def test_done_fill_with_nonzero_exit_keeps_its_top_level_cleanup_guidance(capsys):
+    reason = (
+        "UI cleanup unconfirmed; ask the user to use Stop idle executor, "
+        "then Refresh status on the device"
+    )
+    result = Result(
+        command="fill",
+        result="done",
+        reason=reason,
+        exit=3,
+        data={"fill": {"result": "done", "data": {"verification": "matches"}}},
+    )
+    ui_output.result_line(result, "fill", Output())
+    text = capsys.readouterr().out
+    assert reason in text
+    assert parse_result_line(text)["result"] == "done"
+    assert result.exit_code() == 3
 
 
 def test_found_scroll_keeps_steps_and_match_completeness_without_expanding_text(
@@ -456,13 +617,14 @@ def test_fill_without_device_step_results_keeps_compound_unknown_output(capsys):
         },
     )
     original = result.wire()
-    ui_client.result_line(result, "fill", Output(), observed=False)
+    ui_output.result_line(result, "fill", Output(), observed=False)
     assert capsys.readouterr().out == (
         "fill: UNKNOWN; Reply unavailable; dispatchStarted=unknown; "
-        "step results=unknown; Observation: unavailable; run snapshot.; "
+        "step results=unknown; Observation: unavailable; run snapshot; "
         "Do not repeat automatically; first check the effect "
-        "with read-only observations.\n"
+        "with read-only observations\n"
     )
+    assert result.wire() == original
 
 
 @pytest.mark.parametrize(
@@ -527,13 +689,12 @@ def test_fill_preselection_failure_renders_known_unsent_steps(capsys):
         data=data,
     )
     original = result.wire()
-    ui_client.result_line(result, "fill", Output(), observed=False)
+    ui_output.result_line(result, "fill", Output(), observed=False)
     assert capsys.readouterr().out == (
         "fill: not sent; code=scopeMismatch; dispatchStarted=false; "
         'focus=not sent, reason="Ref belongs to a different window", sent=false; '
         'fill=not sent, reason="Fill has not been dispatched", sent=false; '
-        'submit=not sent, reason="Submit has not been dispatched", sent=false; '
-        "Observation: unavailable; run snapshot.\n"
+        'submit=not sent, reason="Submit has not been dispatched", sent=false\n'
     )
     assert result.wire() == original
 
@@ -1216,13 +1377,22 @@ def test_wait_lost_reply_allows_read_only_query(monkeypatch):
 
 
 @pytest.mark.parametrize("verification", ["differs", "unobservable"])
-def test_compound_value_facts_keep_each_stage_and_escape_controls(capsys, verification):
+def test_submit_verification_overrides_prior_fill_and_whole_page_change(
+    capsys, verification
+):
     value = Result(
         command="fill",
         result="failed",
         data={
             "requested": {"target": {"ref": "e7"}, "action": "fill", "submit": True},
             "dispatchStarted": True,
+            "settle": "changed",
+            "observedChange": {"state": "changed", "content": {"state": "changed"}},
+            "effect": {
+                "state": "changed",
+                "target": {"ref": "e7"},
+                "fields": {"focused": {"before": False, "after": True}},
+            },
             "samplingStopped": "Estimated next sample exceeds the observation deadline",
             "focus": {
                 "result": "done",
@@ -1254,21 +1424,35 @@ def test_compound_value_facts_keep_each_stage_and_escape_controls(capsys, verifi
         },
     )
     original = value.wire()
-    ui_client.result_line(value, "fill", Output())
+    ui_output.result_line(value, "fill", Output())
     text = capsys.readouterr().out
+    assert text.count("change=") == 1
+    receipt = parse_result_line(text)
+    assert receipt["change"].startswith("unknown at content,e7:focused")
     assert (
-        'fill=done, sent=true, verification="matches", actualValue="Line A\\nnext"; '
-        f'submit=not sent, sent=false, verification="{verification}",' in text
+        f"local target verification={verification} takes precedence over "
+        "whole-page comparison" in text
+    )
+    assert receipt["fill"] == (
+        'done, sent=true, verification="matches", actualValue="Line A\\nnext"'
+    )
+    assert receipt["submit"].startswith(
+        f'not sent, sent=false, verification="{verification}",'
     )
     assert len(text.splitlines()) == 1
     if verification == "differs":
-        assert 'actualValue="Line B\\tnext"' in text
+        assert 'actualValue="Line B\\tnext"' in receipt["submit"]
     else:
-        assert 'verificationError="Text unavailable\\nfor verification"' in text
+        assert (
+            'verificationError="Text unavailable\\nfor verification"'
+            in receipt["submit"]
+        )
     assert value.data["requested"]["submit"] is True
-    assert "focus=done, sent=true" in text
-    assert text.count("Estimated next sample exceeds the observation deadline") == 1
-    assert "sent=unknown" not in text
+    assert receipt["focus"] == "done, sent=true"
+    assert "Estimated next sample exceeds the observation deadline" not in text
+    assert not any(
+        "sent=unknown" in receipt[step] for step in ("focus", "fill", "submit")
+    )
     assert value.data["fill"]["data"]["actualValue"] == "Line A\nnext"
     assert value.wire() == original
 
@@ -1349,9 +1533,13 @@ def test_action_roles_expand_only_existing_ref_or_action_differences(capsys):
         "result": "done",
         "data": {"selected": {"target": {"ref": "e8"}, "action": "ime"}, "sent": True},
     }
-    ui_client.result_line(completed("fill", data), "fill", Output())
+    ui_output.result_line(completed("fill", data), "fill", Output())
     lines = capsys.readouterr().out.splitlines()
-    assert lines[0] == ("fill: done; focus=done; fill=done, sent=false; submit=done")
+    receipt = parse_result_line(lines[0])
+    assert receipt["command"] == "fill"
+    assert receipt["result"] == "done"
+    assert receipt["fill"] == "done"
+    assert receipt["submit"] == "done"
     assert lines[1].startswith("Requested: ")
     assert lines[2].startswith("Resolved: ")
     assert any(
@@ -1362,9 +1550,9 @@ def test_action_roles_expand_only_existing_ref_or_action_differences(capsys):
         "action": "key",
         "key": "enter",
     }
-    ui_client.result_line(completed("fill", data), "fill", Output())
+    ui_output.result_line(completed("fill", data), "fill", Output())
     lines = capsys.readouterr().out.splitlines()
-    assert "submit=done, action=key, key=enter" in lines[0]
+    assert parse_result_line(lines[0])["submit"] == "done, action=key, key=enter"
     assert any(
         line.startswith("submit Selected: ") and '"key":"enter"' in line
         for line in lines
@@ -1679,6 +1867,8 @@ def test_action_callback_protocol_problem_is_visible_and_preserves_json(
         "result": "UNKNOWN",
         "data": {"platform": platform, "sent": True},
     }
+    if consumer == "fill":
+        data["fill"] = step
     elif consumer == "scroll-until":
         data.update(completedSteps=0, stopReason="platformUnknown", step=step)
     else:
@@ -1810,6 +2000,11 @@ def test_all_action_successes_omit_process_facts_while_json_keeps_them(
 ):
     process = {"plannedEvents": 2, "returned": 2}
     data = dict.fromkeys(("inputTarget", "point", "gesture", "keys", "reveal"), process)
+    if command == "fill":
+        data["fill"] = {
+            "result": state,
+            "data": {"keys": process, "verification": "matches"},
+        }
     result = Result(command=command, result=state, data=data)
     before = result.wire()
     ui_output.result_line(result, command, Output())

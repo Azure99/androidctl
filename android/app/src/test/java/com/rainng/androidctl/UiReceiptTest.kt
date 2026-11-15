@@ -78,6 +78,103 @@ class UiReceiptTest {
         }
     }
 
+    @Test fun legalFullValuesRemainCompleteWhenTheActualWorkerEnvelopeFits() {
+        for (actual in listOf("x".repeat(64 * 1024), "\"".repeat(64 * 1024), "\\".repeat(64 * 1024))) {
+            val verified =
+                UiVerification.verifiedResult(
+                    outcome("fill"),
+                    Verification(
+                        VerificationState.MATCHES,
+                        facts =
+                            json(
+                                "actualValue" to actual,
+                            ),
+                    ),
+                )
+            val encoded = encodeWorkerResult(verified)
+            assertTrue(encoded.toByteArray().size <= Limits.REPLY_JSON_BYTES)
+            val delivered = JSONObject(encoded).getJSONObject("result")
+            assertEquals(actual, delivered.getJSONObject("data").getString("actualValue"))
+            assertFalse(delivered.getJSONObject("data").has("actualValueSummary"))
+        }
+    }
+
+    @Test fun escapedLegalTextKeepsVerificationAndMainFactsWithAnExplicitSummary() {
+        val actual = "\u0001".repeat(64 * 1024)
+        val verified =
+            UiVerification.verifiedResult(
+                outcome("fill", data = json("sent" to true)),
+                Verification(
+                    VerificationState.MATCHES,
+                    facts =
+                        json(
+                            "actualValue" to actual,
+                        ),
+                ),
+            )
+        val before = sampledTree(17).put("finishedMs", 1000)
+        val after = sampledTree(19).put("finishedMs", 1400)
+        val observed = PostActionObservation(SettledSamples(before).report(after, computedAtMs = 1500L)).appliedTo(verified)
+        assertTrue(json("result" to observed).toString().toByteArray().size > Limits.REPLY_JSON_BYTES)
+        val delivered = JSONObject(encodeWorkerResult(observed)).getJSONObject("result")
+        val data = delivered.getJSONObject("data")
+        assertEquals(Outcome.DONE, delivered.getString("result"))
+        assertTrue(data.getBoolean("sent"))
+        assertEquals("matches", data.getString("verification"))
+        assertFalse(data.has("actualValue"))
+        assertEquals(actual.length, data.getJSONObject("actualValueSummary").getInt("length"))
+        val change = data.getJSONObject("observedChange")
+        assertEquals(17L, change.getLong("baselineSequence"))
+        assertEquals(1000L, change.getLong("baselineFinishedMs"))
+        assertEquals(500L, change.getLong("baselineAgeMs"))
+        assertEquals(1500L, change.getLong("baselineComputedAtMs"))
+        assertEquals(actual, verified.getJSONObject("data").getString("actualValue"))
+        assertTrue(encodeWorkerResult(verified).toByteArray().size <= Limits.REPLY_JSON_BYTES)
+    }
+
+    @Test fun compoundPrefixSurvivesWithoutUsingThePreviewAsAValue() {
+        val actual = "\uD83D\uDE00\u0001\u0001\u0001".repeat(9000)
+        assertTrue(actual.toByteArray().size <= 64 * 1024)
+        val field = node("e1", actual).put("editable", true)
+        UiSemantics.project(listOf(field))
+        val run =
+            UiRun(
+                "fill",
+                Lease(1, SessionOwner("pair", "task", "host"), 0, Sessions.DEFAULT_IDLE_MS),
+                json(
+                    "value" to "Expected",
+                    "submit" to true,
+                ),
+                UiBudget(5000) { 0 },
+            )
+        val progress = FillProgress(field, submitRequested = true)
+        run.begin(progress.pending(FillStep.FOCUS, "Focus pending"))
+        progress.started(FillStep.FOCUS)
+        progress.record(FillStep.FOCUS, outcome("focus"))
+        run.begin(progress.pending(FillStep.FILL, "Fill pending"))
+        progress.started(FillStep.FILL)
+        progress.record(
+            FillStep.FILL,
+            UiVerification.verifiedResult(outcome("fill"), UiVerification.evaluate(UiAction.FILL, run.args, field)),
+        )
+        run.remember(progress.result())
+        val compound = run.response()
+        assertEquals(Outcome.UNKNOWN, compound.getString("result"))
+        assertTrue(json("result" to compound).toString().toByteArray().size > Limits.REPLY_JSON_BYTES)
+        val delivered = JSONObject(encodeWorkerResult(compound)).getJSONObject("result")
+        val data = delivered.getJSONObject("data")
+        assertTrue(data.getBoolean("dispatchStarted"))
+        assertTrue(data.getJSONObject("focus").getJSONObject("data").getBoolean("sent"))
+        assertTrue(data.getJSONObject("fill").getJSONObject("data").getBoolean("sent"))
+        assertEquals(Outcome.UNKNOWN, delivered.getString("result"))
+        assertEquals(Outcome.DONE, data.getJSONObject("focus").getString("result"))
+        assertEquals(Outcome.NOT_SENT, data.getJSONObject("submit").getString("result"))
+        val summary = data.getJSONObject("fill").getJSONObject("data").getJSONObject("actualValueSummary")
+        assertEquals("utf16", summary.getString("unit"))
+        assertEquals(actual.length, summary.getInt("length"))
+        assertEquals(actual.length, summary.getString("preview").length + summary.getInt("omitted"))
+    }
+
     @Test fun matchedWaitTextIsSummarizedWithoutChangingTheMatchingOutcome() {
         val matchedText = "Ready" + "\u0001".repeat(65531)
         assertEquals(Limits.TEXT_BYTES, matchedText.toByteArray().size)

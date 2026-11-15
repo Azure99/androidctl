@@ -487,22 +487,25 @@ def test_all_current_actions_are_readable_on_public_targets(editable, clickable)
 
 
 @pytest.mark.parametrize("focused", [False, True])
-@pytest.mark.parametrize("actions", [["focus", "fill", "ime"], [], None])
+@pytest.mark.parametrize(
+    "actions",
+    [
+        [1, 2097152, 16908372],
+        [],
+    ],
+)
 def test_editable_actions_show_current_facts_without_inventing_capability(
     focused, actions
 ):
     source = node("e1", "textbox", "Search", editable=True, focused=focused)
     source["actions"] = actions
-    attrs = ui_view.attributes(source, all_nodes=False, boxes=False)
-    if actions is None:
-        assert "actions" not in attrs
-    else:
-        assert attrs["actions"] == " ".join(actions)
+    attrs = ui_view.attributes(source, boxes=False)
+    assert attrs.get("actions", []) == (["fill", "ime"] if actions else [])
     del source["actions"]
     source["unavailable"] = [{"field": "actions", "reason": "unavailable"}]
-    attrs = ui_view.attributes(source, all_nodes=False, boxes=False)
+    attrs = ui_view.attributes(source, boxes=False)
     assert "actions" not in attrs
-    assert attrs["unreadable"] == "true"
+    assert attrs["unreadable"] is True
 
 
 def test_read_only_matching_keeps_original_values_and_scroll_facts():

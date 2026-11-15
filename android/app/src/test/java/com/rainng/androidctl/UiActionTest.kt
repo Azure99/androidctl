@@ -23,7 +23,7 @@ class UiActionTest {
     }
 
     @Test fun imeRequiresFocusAndItsAdvertisementButDoesNotRequireAnEditableNode() {
-        val target = node("e1").put("focused", true).put("editable", false).put("actions", JSONArray(listOf("ime")))
+        val target = node("e1").put("focused", true).put("editable", false).put("actions", testActions("ime"))
         assertTrue(UiAction.IME.ready(target))
         target.put("focused", false)
         assertFalse(UiAction.IME.ready(target))
@@ -34,7 +34,7 @@ class UiActionTest {
     }
 
     @Test fun fillRequiresAnEditableNodeAndItsAdvertisementButDoesNotRequireFocus() {
-        val target = node("e1").put("editable", true).put("focused", false).put("actions", JSONArray(listOf("fill")))
+        val target = node("e1").put("editable", true).put("focused", false).put("actions", testActions("fill"))
         assertTrue(UiAction.FILL.ready(target))
         target.put("editable", false)
         assertFalse(UiAction.FILL.ready(target))

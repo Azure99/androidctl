@@ -92,7 +92,6 @@ internal class UiPostAction(
     fun settle(
         run: UiRun,
         before: JSONObject?,
-        requirePostSample: Boolean = false,
         start: Long = run.budget.currentTime(),
         checkedIdentityEnded: Boolean = false,
         inspect: ((Result<JSONObject>) -> Boolean)? = null,
@@ -104,10 +103,7 @@ internal class UiPostAction(
         val firstTree = waitsForFirstTree(run)
         val window = PostActionWindow(start, settleMs, operationUntil, firstTree)
         var stoppedEarly = false
-        var initialSampleRequired = requirePostSample
         if (run.absentWindow != null) ui.snapshots.tree?.let(samples::accept)
-            // A required write verification still needs a sample when settleMs is zero.
-            val sampleUntil = if (initialSampleRequired) run.budget.deadline else until
         while (window.canStart(run.budget.currentTime())) {
             if (run.absentWindow != null && !firstTree) break
             val (sampled, keepObserving) = postSample(run, before, window, samples, inspect)
@@ -147,7 +143,6 @@ internal class UiPostAction(
                 stoppedEarly = true
                 break
             }
-            initialSampleRequired = false
         }
         val finalObservation =
             ui.snapshots.observation?.takeIf {
@@ -162,6 +157,7 @@ internal class UiPostAction(
                     completeWindow = computedAtMs >= window.until,
                     navigation = navigation(run),
                     originalTarget = originalTarget,
+                    submitted = run.command == "fill" && run.args.optBoolean("submit"),
                     systemAction = usesCurrentBaseline(run),
                 ).put("settleMs", run.budget.currentTime() - start)
         if (stoppedEarly) data.put("samplingStopped", "Estimated next sample exceeds the observation deadline")
@@ -170,6 +166,7 @@ internal class UiPostAction(
     }
 
     private fun navigation(run: UiRun): Boolean =
+        run.command in navigationCommands || run.command == "fill" && run.args.optBoolean("submit")
 
     private fun reportAbsentWindow(
         run: UiRun,
@@ -232,6 +229,8 @@ internal class UiPostAction(
             run.command in setOf("open", "click", "long-click", "action") ||
                 run.command == "key" &&
                 run.args.has("ref") ||
+                run.command == "fill" &&
+                run.args.optBoolean("submit")
 
         fun usesCurrentBaseline(run: UiRun): Boolean =
             run.command in setOf("back", "home", "recents", "notifications", "open") ||
@@ -316,6 +315,7 @@ internal class SettledSamples(
         completeWindow: Boolean = true,
         navigation: Boolean = false,
         originalTarget: JSONObject? = null,
+        submitted: Boolean = false,
         systemAction: Boolean = false,
     ): JSONObject {
         val classified = classification().takeUnless { !completeWindow && it == Settlement.UNCHANGED } ?: Settlement.UNSETTLED
@@ -348,6 +348,7 @@ internal class SettledSamples(
         classified: Settlement,
         tree: JSONObject,
         originalTarget: JSONObject?,
+        submitted: Boolean,
     ): Settlement {
         if (UiSemantics.loading(tree.optJSONArray("nodes")?.objects().orEmpty(), includeText = true)) return Settlement.LOADING
         if (classified != Settlement.CHANGED || before == null) return classified
@@ -391,6 +392,7 @@ internal class SettledSamples(
         before: JSONObject,
         after: JSONObject,
         target: JSONObject?,
+        submitted: Boolean,
     ): Boolean {
         if (target == null) return false
         if (!ObservedChange.sameDirectoryIgnoringBounds(before, after)) return false
@@ -418,11 +420,13 @@ internal class SettledSamples(
         before: JSONObject,
         after: JSONObject,
         target: Boolean,
+        submitted: Boolean,
     ): Boolean {
         if (before.getJSONArray("unavailable").length() != 0 || after.getJSONArray("unavailable").length() != 0) return false
         val fields =
             if (target) {
                 if (UiSemantics.identity(before) == null || UiSemantics.identity(before) != UiSemantics.identity(after)) return false
+                listOf("focused", "actions", "bounds") + if (submitted) listOf("text") else emptyList()
             } else if (lostFocus(before, after)) {
                 listOf("focused", "actions")
             } else {

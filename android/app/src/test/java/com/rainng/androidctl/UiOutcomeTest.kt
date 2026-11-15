@@ -128,6 +128,36 @@ class UiOutcomeTest {
         assertTrue(data.has("snapshotError"))
     }
 
+    @Test fun treePublicationFailurePreservesTheExecutedFillPrefix() {
+        val sessions = Sessions({ 0L }) { }
+        val lease = sessions.openForTest(SessionOwner("pair", "task", "host"))
+        val budget = UiBudget(5000) { 0L }
+        val run = UiRun("fill", lease, json("value" to "42", "submit" to true), budget)
+        val progress = FillProgress(null, submitRequested = true)
+        progress.started(FillStep.FOCUS)
+        run.begin(progress.pending(FillStep.FOCUS, "Focus pending"))
+        progress.record(FillStep.FOCUS, outcome("focus"))
+        progress.started(FillStep.FILL)
+        progress.record(FillStep.FILL, outcome("fill", Outcome.UNKNOWN, "Field write was not confirmed"))
+        val known = progress.result()
+        run.remember(known)
+        val oversized = tree("x".repeat(Limits.TREE_BYTES + 1)).put("sequence", 1)
+        val delivery = UiDelivery(sessions, "worker")
+        val capture = delivery.createCapture(lease, oversized, false, budget)
+        val artifacts = delivery.describe(lease, capture)
+        assertEquals("treeByteLimit", artifacts.getJSONObject("tree").getString("code"))
+        known.getJSONObject("data").put("capture", capture).put("artifacts", artifacts)
+        run.remember(known)
+        val preserved = run.response()
+        assertEquals(known.getString("result"), preserved.getString("result"))
+        val data = preserved.getJSONObject("data")
+        assertTrue(data.getBoolean("dispatchStarted"))
+        for (step in listOf("focus", "fill", "submit")) {
+            assertEquals(structure(known.getJSONObject("data").getJSONObject(step)), structure(data.getJSONObject(step)))
+        }
+        assertFalse(data.getJSONObject("submit").getJSONObject("data").getBoolean("sent"))
+    }
+
     @Test fun unsatisfiedWaitKeepsTheLastPredicateAtResponseExpiryWithoutActionFacts() {
         val wait = UiWait(json("gone" to true, "selector" to json("text" to "Saving")))
         val tree = tree("Saving").put("partial", true)
@@ -417,7 +447,7 @@ class UiOutcomeTest {
             val target = node("e7").put("editable", true).put("hint", name)
             UiSemantics.project(listOf(target))
             val args = json("selector" to json("name" to "n".repeat(40 * 1024)), "value" to "hello", "submit" to true)
-            assertTrue(args.toString().toByteArray(Charsets.UTF_8).size < Limits.JSON_UTF8_BYTES)
+            assertTrue(args.toString().toByteArray(Charsets.UTF_8).size < Limits.REQUEST_JSON_BYTES)
             val run = UiRun("fill", lease, args, UiBudget(5000) { 0 })
             run.resolve("selector", target)
             run.begin(null)
@@ -425,13 +455,13 @@ class UiOutcomeTest {
             val stepsWithActions = listOf(FillStep.FOCUS to UiAction.FOCUS, FillStep.FILL to UiAction.FILL, FillStep.SUBMIT to UiAction.IME)
             for ((step, action) in stepsWithActions) {
                 progress.started(step)
-                val data = UiActions.stepData(action, target)
+                val data = fillStepData(action, target)
                 if (step == FillStep.FILL) data.put("verification", "matches")
                 progress.record(step, outcome(step.command, data = data))
             }
-            run.remember(progress.result(run.dispatchStarted))
+            run.remember(progress.result())
             val bytes = json("result" to run.response()).toString().toByteArray(Charsets.UTF_8)
-            assertTrue(bytes.size < Limits.JSON_UTF8_BYTES)
+            assertTrue(bytes.size < Limits.REPLY_JSON_BYTES)
             val response = JSONObject(bytes.toString(Charsets.UTF_8)).getJSONObject("result")
             assertEquals(Outcome.DONE, response.getString("result"))
             val data = response.getJSONObject("data")

@@ -12,6 +12,73 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class UiActionOrchestrationTest {
+    @Test fun fillReadsInputFocusAfterTheFocusObservationWindowHasExpired() {
+        val fixture = ActionFixture(focused = false, settleMs = 10)
+        fixture.access.onDispatch = { id ->
+            if (id == UiAction.FOCUS.platformId) fixture.now += 20
+        }
+        val result = fixture.perform()
+        val focusDispatch = fixture.access.dispatches.single { it.action == UiAction.FOCUS.platformId }
+        val focusRead = fixture.access.reads.first { it.requireInputFocus }
+        assertTrue(focusRead.at > focusDispatch.at + 10)
+        assertEquals(fixture.run.budget.deadline, focusRead.until)
+        assertEquals(Outcome.DONE, result.getJSONObject("data").getJSONObject("fill").getString("result"))
+        assertEquals(listOf(UiAction.FOCUS.platformId, UiAction.FILL.platformId), fixture.access.dispatches.map { it.action })
+    }
+
+    @Test fun fillReadsInputFocusBeforeSubmitAfterTheWriteObservationWindowHasExpired() {
+        val fixture = ActionFixture(submit = true, settleMs = 10)
+        fixture.access.onRead = { read ->
+            if (read.afterValueWrite) fixture.now += 20
+            fixture.access.current(read.original)
+        }
+        val result = fixture.perform()
+        val fillDispatch = fixture.access.dispatches.single { it.action == UiAction.FILL.platformId }
+        val submitRead = fixture.access.reads.last { it.requireInputFocus }
+        assertTrue(submitRead.at > fillDispatch.at + 10)
+        assertEquals(fixture.run.budget.deadline, submitRead.until)
+        assertEquals(Outcome.DONE, result.getJSONObject("data").getJSONObject("submit").getString("result"))
+        assertEquals(listOf(UiAction.FILL.platformId, UiAction.IME.platformId), fixture.access.dispatches.map { it.action })
+    }
+
+    @Test fun fillSubmitsExactlyOnceToTheRelocatedInput() {
+        val fixture = relocatedFixture()
+        val result = fixture.perform()
+        assertEquals(Outcome.DONE, result.getJSONObject("data").getJSONObject("fill").getString("result"))
+        val submits = fixture.access.dispatches.filter { it.action == UiAction.IME.platformId }
+        assertEquals(1, submits.size)
+        assertEquals("new", submits.single().ref)
+        assertEquals(1, fixture.access.focusChecks)
+        assertEquals(Outcome.DONE, result.getJSONObject("data").getJSONObject("submit").getString("result"))
+    }
+
+    @Test fun fillCancelsTheRelocatedSubmitWithoutSuggestingIme() {
+        val fixture = relocatedFixture()
+        fixture.access.onRead = { read ->
+            fixture.access.current(read.original).apply {
+                if (read.original.getString("ref") == "new") put("enabled", false)
+            }
+        }
+        val result = fixture.perform()
+        val data = result.getJSONObject("data")
+        val submit = data.getJSONObject("submit")
+        assertFalse(submit.getJSONObject("data").getBoolean("sent"))
+        assertEquals("changed", submit.getJSONObject("error").getString("code"))
+        assertTrue(fixture.access.dispatches.none { it.action == UiAction.IME.platformId })
+        val focused = data.getJSONObject("effect").getJSONObject("focusedInput")
+        assertEquals("new", focused.getString("ref"))
+        assertFalse("A cancelled submit must not suggest another IME action", focused.has("action"))
+    }
+
+    @Test fun fillKeepsTheImeSuggestionWhenNoRelocationCandidateWasSelected() {
+        val fixture = relocatedFixture(candidateAlreadyMatched = true)
+        val result = fixture.perform()
+        val data = result.getJSONObject("data")
+        assertFalse(data.getJSONObject("submit").has("error"))
+        assertTrue(fixture.access.dispatches.none { it.action == UiAction.IME.platformId })
+        assertEquals("ime", data.getJSONObject("effect").getJSONObject("focusedInput").getString("action"))
+    }
+
     @Test fun clickOnALinkWithAnUnchangedWindowTitleRemainsUnsettled() {
         val link =
             node("old", "Link")
@@ -34,7 +101,15 @@ class UiActionOrchestrationTest {
 
     @Test fun actionReadTimeoutKeepsTheLastCompletedReason() = assertReadTimeout(TargetWait.ACTION_READY, completedRead = true)
 
+    @Test fun inputFocusReadTimeoutKeepsTheLastCompletedReason() = assertReadTimeout(TargetWait.INPUT_FOCUS, completedRead = true)
+
+    @Test fun preFillReadTimeoutKeepsTheLastCompletedReason() = assertReadTimeout(TargetWait.PRE_FILL, completedRead = true)
+
     @Test fun firstActionReadTimeoutHasNoReadinessReason() = assertReadTimeout(TargetWait.ACTION_READY, completedRead = false)
+
+    @Test fun firstInputFocusReadTimeoutHasNoReadinessReason() = assertReadTimeout(TargetWait.INPUT_FOCUS, completedRead = false)
+
+    @Test fun firstPreFillReadTimeoutHasNoReadinessReason() = assertReadTimeout(TargetWait.PRE_FILL, completedRead = false)
 
     @Test fun rowSuggestionSampleTimeoutKeepsTheCompletedOriginalReadReason() = assertRowReadTimeout(confirmOriginal = false)
 
@@ -97,6 +172,15 @@ class UiActionOrchestrationTest {
             assertFalse("Fill must not have started when focus confirmation times out", fill.has("error"))
         }
         assertTrue(fixture.access.dispatches.none { it.action == UiAction.FILL.platformId || it.action == UiAction.CLICK.platformId })
+    }
+
+    private fun relocatedFixture(candidateAlreadyMatched: Boolean = false): ActionFixture {
+        val current = input("new", "requested", focused = true)
+        val fixture = ActionFixture(submit = true, baselineExtra = if (candidateAlreadyMatched) listOf(current) else emptyList())
+        fixture.access.afterFill = copy(fixture.original).put("visible", false)
+        fixture.access.relocated = current
+        fixture.access.sampleNodes = { listOf(current) }
+        return fixture
     }
 
     private fun timeoutFixture(
@@ -208,6 +292,8 @@ private class ScriptedActionAccess(
     val reads = mutableListOf<OriginalRead>()
     val dispatches = mutableListOf<DispatchedAction>()
     var focusChecks = 0
+    var afterFill: JSONObject? = null
+    var relocated: JSONObject? = null
     var onRead: ((OriginalRead) -> JSONObject)? = null
     var onDispatch: ((Int) -> Unit)? = null
     var sampleNodes: (() -> List<JSONObject>)? = null
@@ -267,6 +353,18 @@ private class ScriptedActionAccess(
         }
         onDispatch?.invoke(id)
         return ActionReceipt(ActionAcceptance.Accepted(true), true)
+    }
+
+    override fun requireCurrentInputFocus(
+        node: AccessibilityNodeInfo,
+        fresh: JSONObject,
+        budget: UiBudget,
+    ): JSONObject {
+        focusChecks++
+        assertEquals("new", handles.getValue(node.source))
+        assertTrue(fresh.getBoolean("focused"))
+        budget.check()
+        return fresh
     }
 
     override fun sample(

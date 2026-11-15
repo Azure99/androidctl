@@ -48,6 +48,7 @@ internal fun summarizeUiReceipt(result: JSONObject): JSONObject {
     val data = projected.getJSONObject("data")
     val holders =
         listOfNotNull(data, data.optJSONObject("effect")) +
+            listOf("focus", "fill", "submit").mapNotNull { data.optJSONObject(it)?.optJSONObject("data") }
     val candidates =
         holders.flatMap { holder ->
             listOf("actualValue", "stateDescription").mapNotNull { field ->

@@ -8,6 +8,122 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class UiEffectTest {
+    @Test fun migratedInputReportsTheFocusedFieldAndAnUnsentRequestedImeWithoutChangingTheSteps() {
+        val fixture = FocusedInputFixture()
+        val before = fixture.progress.result()
+        val result = fixture.result()
+        assertEquals(Outcome.UNKNOWN, result.getString("result"))
+        val data = result.getJSONObject("data")
+        for (step in listOf(
+            "focus",
+            "fill",
+            "submit",
+        )) {
+            assertEquals(structure(before.getJSONObject("data").getJSONObject(step)), structure(data.getJSONObject(step)))
+        }
+        assertEquals("new", data.getJSONObject("effect").getJSONObject("focusedInput").getString("ref"))
+        assertEquals("ime", data.getJSONObject("effect").getJSONObject("focusedInput").getString("action"))
+    }
+
+    @Test fun migratedInputDoesNotGuessAcrossPartialSamplesPasswordsAutocompleteOrUnsentFill() {
+        for (variant in listOf(
+            "partial",
+            "password",
+            "old-password",
+            "autocomplete",
+            "duplicate-focus",
+            "other-window",
+            "other-package",
+            "fill-unsent",
+        )) {
+            val fixture = FocusedInputFixture()
+            when (variant) {
+                "partial" ->
+                    fixture.after
+                        .getJSONArray("scope")
+                        .getJSONObject(0)
+                        .put("state", "partial")
+                "password" -> fixture.current.put("password", true)
+                "old-password" -> fixture.original.put("password", true)
+                "autocomplete" -> fixture.current.put("text", "https://example.org/completed")
+                "duplicate-focus" ->
+                    fixture.after
+                        .getJSONArray(
+                            "nodes",
+                        ).put(copy(fixture.current).put("ref", "other").put("sourceId", "other").put("text", "different"))
+                "other-window" -> fixture.current.put("windowId", 2)
+                "other-package" -> fixture.current.put("packageName", "other")
+                "fill-unsent" -> {
+                    val unsent = FillProgress(fixture.original, true)
+                    unsent.started(FillStep.FOCUS)
+                    unsent.record(FillStep.FOCUS, outcome("focus", Outcome.UNKNOWN))
+                    val result = UiEffect.apply(unsent.result(), fixture.before, fixture.after, fixture.original, fixture.args)
+                    assertFalse(result.getJSONObject("data").getJSONObject("effect").has("focusedInput"))
+                    continue
+                }
+            }
+            assertFalse(
+                variant,
+                fixture
+                    .result()
+                    .getJSONObject("data")
+                    .getJSONObject("effect")
+                    .has("focusedInput"),
+            )
+        }
+    }
+
+    @Test fun inputLocationCanBeReportedWithoutSuggestingAnUnrequestedOrUnavailableIme() {
+        for (variant in listOf("not-requested", "no-ime", "disabled", "submit-sent")) {
+            val fixture = FocusedInputFixture()
+            when (variant) {
+                "not-requested" -> fixture.args.put("submit", false)
+                "no-ime" -> fixture.current.put("actions", testActions("fill"))
+                "disabled" -> fixture.current.put("enabled", false)
+                "submit-sent" -> fixture.progress.started(FillStep.SUBMIT)
+            }
+            assertFalse(
+                fixture
+                    .result()
+                    .getJSONObject("data")
+                    .getJSONObject("effect")
+                    .getJSONObject("focusedInput")
+                    .has("action"),
+            )
+        }
+    }
+
+    @Test fun aCompleteOriginalInputWindowIsEnoughDespiteAnotherPartialWindow() {
+        val fixture = FocusedInputFixture()
+        fixture.after
+            .put("partial", true)
+            .getJSONArray("scope")
+            .put(json("window" to 2, "package" to "other", "state" to "partial"))
+        assertEquals(
+            "new",
+            fixture
+                .result()
+                .getJSONObject("data")
+                .getJSONObject("effect")
+                .getJSONObject("focusedInput")
+                .getString("ref"),
+        )
+    }
+
+    @Test fun inputUniquenessExcludesAKnownOtherPackageButKeepsAnUnreadablePackageCompetitor() {
+        for (unreadable in listOf(false, true)) {
+            val fixture = FocusedInputFixture()
+            val other = copy(fixture.current).put("ref", "other").put("sourceId", "other").put("packageName", "other.package")
+            if (unreadable) {
+                other.put("packageName", JSONObject.NULL)
+                other.getJSONArray("unavailable").put(json("field" to "packageName", "reason" to "unavailable"))
+            }
+            fixture.after.getJSONArray("nodes").put(other)
+            val effect = fixture.result().getJSONObject("data").getJSONObject("effect")
+            assertEquals(!unreadable, effect.has("focusedInput"))
+        }
+    }
+
     @Test fun aHiddenDerivedNameKeepsIdentityWhileVisibilityAndBoundsChange() {
         fun targetSample(visible: Boolean): JSONObject {
             val root = node("root")

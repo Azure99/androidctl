@@ -27,7 +27,46 @@ internal object UiEffect {
                 "beforeValues" to "fresh original target",
             ),
         )
+        if (args != null && ObservedChange.sourceProblem(before, after) == null) {
+            addObservedTarget(effect, result, after, original, args)
+        }
         return result.apply { getJSONObject("data").put("effect", effect) }
+    }
+
+    private fun addObservedTarget(
+        effect: JSONObject,
+        result: JSONObject,
+        after: JSONObject,
+        original: JSONObject,
+        args: JSONObject,
+    ) {
+        if (!after.has("nodes") || result.text("result") != Outcome.UNKNOWN || result.text("command") != "fill") return
+        focusedInput(result, after, original, args)?.let { effect.put("focusedInput", it) }
+    }
+
+    private fun focusedInput(
+        result: JSONObject,
+        after: JSONObject,
+        original: JSONObject,
+        args: JSONObject,
+    ): JSONObject? {
+        val data = result.getJSONObject("data")
+        val fill = data.optJSONObject("fill") ?: return null
+        if (fill.text("result") != Outcome.UNKNOWN ||
+            !fill.getJSONObject("data").optBoolean("sent") ||
+            fill.getJSONObject("data").text("verification") != "unobservable"
+        ) {
+            return null
+        }
+        if (original.optBoolean("password")) return null
+        val current = matchingFocusedInput(after, original, args) ?: return null
+        val observed = json("ref" to current.getString("ref"), "windowId" to current.getInt("windowId"))
+        val submit = data.optJSONObject("submit") ?: return observed
+        if (submit.has("error")) return observed
+        if (args.optBoolean("submit") && !submit.getJSONObject("data").optBoolean("sent") && UiAction.IME.ready(current)) {
+            observed.put("action", "ime")
+        }
+        return observed
     }
 
     fun compare(

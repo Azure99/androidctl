@@ -1050,6 +1050,8 @@ def main() -> None:
                 for parameter in context.command.params
             )
         elif isinstance(error, MissingParameter) and error.param is not None:
+            if command == "fill" and error.param.name == "values":
+                message += "; for example, androidctl fill e15 hello"
             elif (
                 command == "scroll-until"
                 and error.param.name == "max_steps"

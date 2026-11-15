@@ -88,8 +88,6 @@ image, selection or container.
 
 | Field group | Read it for |
 | --- | --- |
-| `data.focus`, `fill`, `submit` | Fill reports separate focus/fill results and submit when requested. Failures before step results are recorded can omit them; text then shows `step results=unknown`. Fill and submit steps can contain `data.verification`, `actualValue`, `verificationError` and `verificationTarget`. Submit fields describe its pre-submit exact-value gate and do not overwrite fill facts. [Targets](#observations-and-targets) |
-| `data.focus.data.sent`, `fill.data.sent`, `submit.data.sent` | Whether that fill step entered dispatch. A later step that was not sent does not negate earlier dispatch. |
 | `data.segments[]`, `cancel` | Coordinate input has no `data.platform`. Each event reports `returned` or `error` in `segments[]`; after UNKNOWN, the CANCEL attempt reports `accepted` or `error` in `cancel`. |
 | command/result/reason/error/exit | Fixed command path, primary outcome and explicit exit. |
 | requested/resolved/selected/dispatchStarted/platform | Resolution, actual selected route and dispatch/receipt facts. |
@@ -119,78 +117,6 @@ Durations use nonnegative integers with ms/s/m/h; only 0 may omit the unit.
 | Shell/transfer --run | 1ms–10m. |
 | Shell/transfer/job get --wait | 0–60s; job get defaults to 0. Expiry does not cancel. |
 
-Fill/check/uncheck require the original ref and full identity before dispatch.
-Check/uncheck also retain the verified control's ref and identity. After an ordinary
-fill is dispatched, verification permits a name change on the same unique source while
-window, role, full row identity and identity completeness must still match, and
-the original field must remain reported visible in the post-write sample; if
-reported invisible, ordinary fill is UNKNOWN/unobservable.
-This write-time exception does not revive expired refs for later requests.
-Losing the required identity ends UNKNOWN/unobservable even if another target
-shows the wanted value. Temporary collection failure can use the remaining
-ordinary observation window for fill; check/uncheck verification can use the
-remaining request budget. Fill can verify a retained successful post-write sample
-even when a later collection fails: matches/done or differs/failed can coexist
-with the later top-level `snapshotError`.
-
-`fill` reports separate focus/fill results and submit when requested. Failures
-before step results are recorded can omit them; text then shows `step results=unknown`.
-An exact readable match without submit completes both steps without input.
-Otherwise fill obtains focus when needed, then checks the original identity and
-current value again before writing. Focus does not authorize rebinding to a
-replacement. If focus was dispatched, later rejection cannot trigger a whole-command
-repair/retry. An already-focused no-op is still not dispatched.
-
-After an accepted ordinary non-password write, fill completes the finite ordinary
-observation, then determines final verification from the last successful post-write
-sample.
-With a complete pre-action observation, ordinary observation can end early after
-two consecutive complete samples share a signature that differs from the baseline
-and the last sample is non-loading. Ordinary fill defers that early stop while
-the original field has a readable differing value, within the same settle cap
-and sampling budget. A larger `--settle` can allow a later exact value; stable
-differences can take longer to report.
-A differing final value is failed/exit 1 even if the App reaches the requested
-value later. The required first post-write sample can exceed the settle cap
-within the remaining request budget. `--settle 0` only attempts that first sample
-when the remaining request budget permits; that sample may still differ.
-Without a usable sample, fill is UNKNOWN/exit 3. No-op and password writes have no
-required first-sample rule.
-
-With `--submit`, an ordinary value must match or a password write must have a
-positive receipt before submit preparation. After an ordinary dispatched fill
-matches, submit checks its confirmed post-fill identity; already-matching and
-password fields keep the original full-identity requirement. A business
-reassignment expressed only by the field name can pass the write-time identity
-check. After fresh original-identity and focus admission, a non-password field
-must still be an exact match. A differs/unobservable value leaves submit not sent,
-with its verification facts and no `error`, so it does not trigger ref repair.
-Any earlier dispatch, including focus alone, makes the overall result failed/exit 1;
-with no step dispatched it is not sent/exit 2.
-Submit prefers the original editable, focused field's advertised IME action.
-Only complete actions explicitly lacking IME and `isMultiLine=false` allow one
-Enter down/up. Multiline or unknown line mode does not allow Enter, and an IME
-attempt never falls through to Enter. No other field or button is selected.
-Standalone `ime REF` requires the original field already focused and
-requests its exposed IME action without an automatic focus step. A multiline IME
-action may insert a newline; one Enter can cause two App submissions or none. Verify
-business effects independently of the platform receipt.
-
-Read each step's selected/sent and the fill and submit verification/actualValue. A later
-not-sent step does not negate earlier dispatch. If submit was not sent, choose
-recovery from the current value and reason rather than defaulting to refill or a
-longer timeout. The command's dispatchStarted remains the authority for any input.
-On normal completion, if a fill observation exists and submit was not sent,
-the command preserves that tree, settle and observedChange. If submit's exact
-value gate ran, its value comes from the later fresh read and need not appear in
-that tree; fill keeps its earlier value. Other dispatched paths perform ordinary
-observation, including after an actually dispatched submit; fill retains its
-earlier facts. With no dispatch, the command keeps the existing tree.
-Once fill has dispatched input and its overall result is recorded, a later
-post-processing error preserves that result and its step facts. `actualValue` is the accessible text used
-for exact comparison, with hint text treated as empty. It can include App formatting
-or labels and does not expose the App's private model or saved value. Fill does not
-strip labels, normalize formatting or automatically refill.
 Read actual saved content before relying on it; expand the same file when the
 host's display is truncated. If a decision depends on a new PNG, wait for the image
 tool's result to reach the model before choosing the action. Independent operations

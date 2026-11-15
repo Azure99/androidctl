@@ -1384,7 +1384,7 @@ def test_fill_pi_omits_value_but_preserves_observed_body(
     monkeypatch.chdir(tmp_path)
     value = "-5 secret value"
     tree = {
-        "scope": {"window": 1},
+        "scope": [{"window": 1, "state": "full"}],
         "windows": [{"id": 1}],
         "keyboard": "hidden",
         "nodes": [
@@ -1414,7 +1414,7 @@ def test_fill_pi_omits_value_but_preserves_observed_body(
         return completed(command, {"capture": "test"})
 
     async def blob(self, capture, kind):
-        return json.dumps(tree).encode(), {}
+        return json.dumps(artifact_body(kind, tree)).encode(), {}
 
     monkeypatch.setattr(ui_client.UiClient, "call", call)
     monkeypatch.setattr(ui_client.UiClient, "blob", blob)
@@ -1426,15 +1426,13 @@ def test_fill_pi_omits_value_but_preserves_observed_body(
     result = CliRunner().invoke(cli.app, args)
     assert result.exit_code == 0, result.output
     assert calls[0][1]["value"] == value
-    path = next((tmp_path / ".androidctl").rglob("*.xml"))
-    saved = path.read_text(encoding="utf-8")
-    pi = saved.split("?>", 1)[0]
-    assert value not in pi
-    assert '"value"' not in pi
-    if selector:
-        assert xml_metadata(saved)["args"]["selector"]["name"] == "输入?>"
-    assert "<screen" not in result.output
-    assert ET.fromstring(saved).find("textbox").get("value") == value
+    path = next((tmp_path / ".androidctl/snapshots").glob("*.txt"))
+    saved = read_body(path)
+    metadata_line = saved.splitlines()[0]
+    assert value not in metadata_line
+    assert '"value"' not in metadata_line
+    assert result.output.endswith(saved)
+    assert one_line(saved, "textbox").get("value") == value
 
 
 @pytest.mark.parametrize("command", ["snapshot", "screenshot"])

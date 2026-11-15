@@ -1,5 +1,15 @@
 # Text Input
 
+Use `fill REF TEXT` for whole-field Unicode replacement. For insertion at a
+position/selection, use `type [REF] TEXT`.
+Fill's focus/submit and value rules are in [actions](actions.md#fill-and-checked-values).
+
+## IME Action
+
+`ime REF` requests the already-focused original field's exposed IME action.
+It does not focus another field. Read the receipt and verify the App effect;
+an editor action can insert a newline rather than submit.
+
 ## Explicit Keys
 
 ```sh

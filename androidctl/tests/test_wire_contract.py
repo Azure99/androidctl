@@ -180,13 +180,13 @@ COMPOUND_EXPECTED = {
     "ordinary-write": (
         "done",
         0,
-        ['fill: done; focus=done; fill=done, verification="matches"'],
+        ['fill: done; fill=done, verification="matches"'],
     ),
     "no-op-fill-submit-not-sent": (
         "not sent",
         2,
         [
-            "fill: not sent; code=staleRef; dispatchStarted=false; "
+            "fill: not sent; code=stale; subject=ref; dispatchStarted=false; "
             "focus=done, sent=false; "
             'fill=done, sent=false, verification="matches"; submit=not sent, '
             'reason="Original field is stale", sent=false'
@@ -195,13 +195,13 @@ COMPOUND_EXPECTED = {
     "ime-done": (
         "done",
         0,
-        ['fill: done; focus=done; fill=done, verification="matches"; submit=done'],
+        ['fill: done; fill=done, verification="matches"; submit=done'],
     ),
     "enter-done": (
         "done",
         0,
         [
-            'fill: done; focus=done; fill=done, verification="matches"; '
+            'fill: done; fill=done, verification="matches"; '
             "submit=done, action=key, key=enter",
             'Requested: {"target":{"ref":"e7"},"action":"fill","submit":true}',
             'Resolved: {"method":"original","target":{"ref":"e7","role":"textbox",'
@@ -265,7 +265,11 @@ ACTION_EXPECTED = {
 
 CONTEXT_ACTIONS = {
     "ref-repair-refused",
+    "fill-original-effect",
     "repair-ambiguous-click",
+    "repair-ambiguous-fill",
+    "fill-focused-input",
+    "fill-relocated-submit",
 }
 CONTEXT_WAITS = {
     "gone-window-absent",
@@ -282,6 +286,7 @@ COORDINATE_ADMISSION_ACTIONS = {
     "node-touch-protected": "protected",
 }
 KEY_ACTIONS = {"chord-done", "type-done", "type-pending", "type-unmappable"}
+INPUT_COMPOUNDS = {"enter-first-mismatch": "not sent", "enter-up-failure": "UNKNOWN"}
 SCROLL_ACTIONS = {
     "scroll-until-initial-found": ("done", 0, False),
     "scroll-until-last-step-found": ("done", 1, True),
@@ -385,6 +390,7 @@ FILE_FAILURE_EXPECTED = {
                 "mixed-forest-directory",
             },
         ),
+        (COMPOUND_RESULTS, COMPOUND_EXPECTED.keys() | INPUT_COMPOUNDS.keys()),
         (
             ACTION_RESULTS,
             ACTION_EXPECTED.keys()
@@ -731,8 +737,10 @@ def test_host_renders_device_compound_results_without_losing_steps(name, capsys)
     original = result.wire()
     assert result.result == expected_result
     assert result.exit_code() == expected_exit
-    ui_client.result_line(result, "fill", Output())
-    assert capsys.readouterr().out.splitlines() == expected_lines
+    ui_output.result_line(result, "fill", Output())
+    lines = capsys.readouterr().out.splitlines()
+    assert_json(parse_result_line(expected_lines[0]), parse_result_line(lines[0]))
+    assert lines[1:] == expected_lines[1:]
     assert_json(original, result.wire())
 
 
@@ -756,6 +764,32 @@ def test_host_consumes_device_action_facts_including_pending_responses(name, cap
     lines = capsys.readouterr().out.splitlines()
     assert_json(parse_result_line(expected_lines[0]), parse_result_line(lines[0]))
     assert lines[1:] == expected_lines[1:]
+    assert_json(original, result.wire())
+
+
+@pytest.mark.parametrize(("name", "state"), INPUT_COMPOUNDS.items())
+def test_targeted_submit_keeps_the_fill_prefix_and_attempt_after_host_delivery(
+    name, state, capsys
+):
+    sample = COMPOUND_RESULTS[name]
+    result = Result.model_validate(sample["response"])
+    assert result.result == state
+    data = result.data
+    assert data["dispatchStarted"] is True
+    assert data["fill"]["data"]["verification"] == "matches"
+    assert data["fill"]["data"]["actualValue"] == "hello"
+    assert data["fill"]["data"]["sent"] is (name == "enter-up-failure")
+    assert data["submit"]["data"]["sent"] is True
+    assert data["submit"]["result"] == state
+    original = result.wire()
+    ui_output.result_line(result, "fill", Output())
+    line = capsys.readouterr().out
+    receipt = parse_result_line(line)
+    assert receipt["submit"].startswith(state)
+    assert "inputTarget=" in receipt["submit"]
+    assert "keys=" in receipt["submit"]
+    assert ("targetMismatch" in line) == (name == "enter-first-mismatch")
+    assert ('"cleanup":[{' in line) == (name == "enter-up-failure")
     assert_json(original, result.wire())
 
 
@@ -941,6 +975,52 @@ def test_host_consumes_production_context_without_replacing_execution_facts(
     ui_output.result_line(result, result.command, Output())
     text = capsys.readouterr().out
     receipt = parse_result_line(text)
+    if name == "fill-original-effect":
+        assert result.result == "done"
+        assert result.data["fill"]["data"]["verification"] == "matches"
+        assert result.data["effect"]["fields"]["text"] == {
+            "before": "Old",
+            "after": "New",
+        }
+        assert result.data["observedChange"]["windows"]["state"] == "unchanged"
+        assert result.data["observedChange"]["content"]["state"] == "changed"
+        for field, expected in {
+            "baselineSequence": 17,
+            "baselineFinishedMs": 1000,
+            "baselineAgeMs": 500,
+            "baselineComputedAtMs": 1500,
+        }.items():
+            assert result.data["observedChange"][field] == expected
+            assert field not in receipt
+        assert receipt["change"].startswith("unsettled at content,field:text")
+        assert 'actualValue="New"' in receipt["fill"]
+        assert "effect" not in receipt
+    elif name == "fill-relocated-submit":
+        assert result.result == "done"
+        fill = result.data["fill"]["data"]
+        submit = result.data["submit"]["data"]
+        assert fill["selected"]["target"]["ref"] == "old"
+        assert fill["verificationTarget"]["ref"] == "new"
+        assert fill["verification"] == "matches"
+        assert (
+            result.data["fill"]["reason"]
+            == "Requested value matches the relocated input"
+        )
+        assert fill["platform"] == {"accepted": True, "callback": True}
+        assert "verificationError" not in fill
+        assert submit["selected"]["target"]["ref"] == "new"
+        assert submit["sent"] is True
+        assert receipt["submitTarget"] == "new"
+    elif name == "fill-focused-input":
+        assert result.result == "UNKNOWN"
+        assert result.exit_code() == 3
+        assert result.data["dispatchStarted"] is True
+        assert result.data["fill"]["data"]["verification"] == "unobservable"
+        assert result.data["fill"]["data"]["sent"] is True
+        assert result.data["submit"]["result"] == "not sent"
+        assert result.data["submit"]["data"]["sent"] is False
+        assert "requested text is in focused new" in text
+        assert receipt["next"] == "ime new"
     elif name == "ref-repair-refused":
         assert result.result == "not sent"
         assert result.data["freshRepair"] is True

@@ -1033,7 +1033,8 @@
             "reason": "Original field is stale",
             "data": {"sent": false},
             "error": {
-              "code": "staleRef",
+              "code": "stale",
+              "subject": "ref",
               "message": "Original field is stale"
             },
             "command": "submit"
@@ -1103,7 +1104,8 @@
           }
         },
         "error": {
-          "code": "staleRef",
+          "code": "stale",
+          "subject": "ref",
           "message": "Original field is stale"
         },
         "command": "fill"
@@ -1322,6 +1324,235 @@
         "command": "fill"
       },
       "name": "enter-done"
+    },
+    {
+      "expect": "not sent",
+      "request": {
+        "args": {
+          "ref": "e7",
+          "submit": true,
+          "value": "hello"
+        },
+        "command": "fill"
+      },
+      "response": {
+        "result": "not sent",
+        "reason": "focus=done; fill=done; submit=not sent",
+        "data": {
+          "dispatchStarted": true,
+          "submit": {
+            "result": "not sent",
+            "reason": "Keys targetMismatch",
+            "data": {
+              "keys": {
+                "lastReturned": null,
+                "stop": "targetMismatch",
+                "possibleDown": [],
+                "cleanup": [],
+                "failure": {
+                  "downTime": 100,
+                  "possibleDown": [],
+                  "pending": false,
+                  "index": 0,
+                  "targetMismatch": true,
+                  "error": {
+                    "code": "workerFailure",
+                    "message": "Target mismatch"
+                  },
+                  "mode": 1,
+                  "keyCode": 66,
+                  "metaState": 0,
+                  "eventTime": 100,
+                  "action": 0,
+                  "returnedAt": 102,
+                  "attempted": true,
+                  "callTime": 101
+                },
+                "plannedEvents": 2,
+                "omitted": {
+                  "through": null,
+                  "count": 0,
+                  "from": null
+                },
+                "inFlight": null,
+                "attempted": 1,
+                "successfulPrefix": null,
+                "returned": 0
+              },
+              "inputTarget": {
+                "uid": 10089,
+                "package": "pkg",
+                "source": "node",
+                "displayId": 0,
+                "userId": 0
+              },
+              "sent": true,
+              "selected": {
+                "action": "key",
+                "key": "enter",
+                "target": {
+                  "ref": "e7",
+                  "role": "textbox",
+                  "name": "",
+                  "bounds": [
+                    0,
+                    0,
+                    100,
+                    100
+                  ],
+                  "windowId": 1
+                }
+              }
+            },
+            "command": "submit"
+          },
+          "focus": {
+            "result": "done",
+            "reason": null,
+            "data": {"sent": false},
+            "command": "focus"
+          },
+          "fill": {
+            "result": "done",
+            "reason": null,
+            "data": {
+              "actualValue": "hello",
+              "sent": false,
+              "verification": "matches"
+            },
+            "command": "fill"
+          }
+        },
+        "command": "fill"
+      },
+      "name": "enter-first-mismatch"
+    },
+    {
+      "expect": "UNKNOWN",
+      "request": {
+        "args": {
+          "ref": "e7",
+          "submit": true,
+          "value": "hello"
+        },
+        "command": "fill"
+      },
+      "response": {
+        "result": "UNKNOWN",
+        "reason": "focus=done; fill=done; submit=UNKNOWN",
+        "data": {
+          "dispatchStarted": true,
+          "submit": {
+            "result": "UNKNOWN",
+            "reason": "Keys inputUnconfirmed",
+            "data": {
+              "keys": {
+                "lastReturned": {
+                  "downTime": 100,
+                  "mode": 1,
+                  "keyCode": 66,
+                  "metaState": 0,
+                  "pending": false,
+                  "eventTime": 103,
+                  "index": 1,
+                  "action": 1,
+                  "returnedAt": 105,
+                  "attempted": true,
+                  "returned": false,
+                  "callTime": 104
+                },
+                "stop": "inputUnconfirmed",
+                "possibleDown": [66],
+                "cleanup": [{
+                  "downTime": 100,
+                  "mode": 0,
+                  "keyCode": 66,
+                  "metaState": 0,
+                  "pending": false,
+                  "eventTime": 106,
+                  "index": 0,
+                  "action": 1,
+                  "returnedAt": 108,
+                  "attempted": true,
+                  "returned": false,
+                  "callTime": 107
+                }],
+                "failure": {
+                  "downTime": 100,
+                  "possibleDown": [66],
+                  "pending": false,
+                  "index": 1,
+                  "mode": 1,
+                  "keyCode": 66,
+                  "metaState": 0,
+                  "eventTime": 103,
+                  "action": 1,
+                  "returnedAt": 105,
+                  "attempted": true,
+                  "returned": false,
+                  "callTime": 104
+                },
+                "plannedEvents": 2,
+                "omitted": {
+                  "through": 0,
+                  "count": 1,
+                  "from": 0
+                },
+                "inFlight": null,
+                "attempted": 2,
+                "successfulPrefix": [
+                  0,
+                  0
+                ],
+                "returned": 2
+              },
+              "inputTarget": {
+                "uid": 10089,
+                "package": "pkg",
+                "source": "node",
+                "displayId": 0,
+                "userId": 0
+              },
+              "sent": true,
+              "selected": {
+                "action": "key",
+                "key": "enter",
+                "target": {
+                  "ref": "e7",
+                  "role": "textbox",
+                  "name": "",
+                  "bounds": [
+                    0,
+                    0,
+                    100,
+                    100
+                  ],
+                  "windowId": 1
+                }
+              }
+            },
+            "command": "submit"
+          },
+          "focus": {
+            "result": "done",
+            "reason": null,
+            "data": {"sent": false},
+            "command": "focus"
+          },
+          "fill": {
+            "result": "done",
+            "reason": null,
+            "data": {
+              "actualValue": "hello",
+              "sent": true,
+              "verification": "matches"
+            },
+            "command": "fill"
+          }
+        },
+        "command": "fill"
+      },
+      "name": "enter-up-failure"
     }
   ],
   "actionResults": [
@@ -1625,6 +1856,108 @@
     },
     {
       "request": {
+        "args": {
+          "ref": "field",
+          "value": "New"
+        },
+        "command": "fill"
+      },
+      "response": {
+        "result": "done",
+        "reason": "focus=done; fill=done",
+        "data": {
+          "dispatchStarted": true,
+          "observedChange": {
+            "baselineComputedAtMs": 1500,
+            "baselineSequence": 17,
+            "baselineAgeMs": 500,
+            "selection": {"state": "unchanged"},
+            "baselineFinishedMs": 1000,
+            "state": "changed",
+            "windows": {"state": "unchanged"},
+            "content": {"state": "changed"}
+          },
+          "effect": {
+            "state": "changed",
+            "source": {
+              "beforeObservation": {
+                "sequence": 17,
+                "finishedMs": 1000,
+                "connection": 1,
+                "startedMs": 10,
+                "target": {"displayId": 0}
+              },
+              "beforeValues": "fresh original target",
+              "afterObservation": {
+                "sequence": 19,
+                "finishedMs": 1400,
+                "connection": 1,
+                "startedMs": 10,
+                "target": {"displayId": 0}
+              }
+            },
+            "fields": {"text": {
+              "before": "Old",
+              "after": "New"
+            }},
+            "target": {
+              "ref": "field",
+              "windowId": 1
+            },
+            "unknownFields": [
+              "selected",
+              "stateDescription",
+              "roleDescription",
+              "paneTitle",
+              "tooltipText",
+              "heading",
+              "dataSensitive",
+              "chromeRole",
+              "targetUrl",
+              "error",
+              "contentInvalid",
+              "rangeInfo"
+            ]
+          },
+          "settle": "unsettled",
+          "focus": {
+            "result": "done",
+            "reason": null,
+            "data": {"sent": true},
+            "command": "focus"
+          },
+          "fill": {
+            "result": "done",
+            "reason": null,
+            "data": {
+              "actualValue": "New",
+              "sent": true,
+              "verification": "matches"
+            },
+            "command": "fill"
+          },
+          "resolved": {
+            "method": "original",
+            "target": {
+              "ref": "field",
+              "role": "textbox",
+              "name": "Quantity",
+              "bounds": [
+                0,
+                0,
+                100,
+                100
+              ],
+              "windowId": 1
+            }
+          }
+        },
+        "command": "fill"
+      },
+      "name": "fill-original-effect"
+    },
+    {
+      "request": {
         "args": {"ref": "field"},
         "command": "click"
       },
@@ -1639,6 +1972,192 @@
         "command": "click"
       },
       "name": "repair-ambiguous-click"
+    },
+    {
+      "request": {
+        "args": {"ref": "field"},
+        "command": "fill"
+      },
+      "response": {
+        "result": "not sent",
+        "reason": "focus=not sent; fill=not sent",
+        "data": {
+          "focus": {
+            "result": "not sent",
+            "reason": "Focus has not been dispatched",
+            "data": {"sent": false},
+            "command": "focus"
+          },
+          "fill": {
+            "result": "not sent",
+            "reason": "Original ref signature has no clear best current match; inspect candidates before acting.\n7 targets match; use a ref or narrower scope\ncandidate ref=candidate1 role=\"textbox\" name=\"Quantity\" id=\"\" window=1\ncandidate ref=candidate2 role=\"textbox\" name=\"Quantity\" id=\"\" window=1\ncandidate ref=candidate3 role=\"textbox\" name=\"Quantity\" id=\"\" window=1\ncandidate ref=candidate4 role=\"textbox\" name=\"Quantity\" id=\"\" window=1\ncandidate ref=candidate5 role=\"textbox\" name=\"Quantity\" id=\"\" window=1\n2 candidates omitted; inspect snapshot",
+            "data": {"sent": false},
+            "error": {
+              "code": "ambiguous",
+              "message": "Original ref signature has no clear best current match; inspect candidates before acting.\n7 targets match; use a ref or narrower scope\ncandidate ref=candidate1 role=\"textbox\" name=\"Quantity\" id=\"\" window=1\ncandidate ref=candidate2 role=\"textbox\" name=\"Quantity\" id=\"\" window=1\ncandidate ref=candidate3 role=\"textbox\" name=\"Quantity\" id=\"\" window=1\ncandidate ref=candidate4 role=\"textbox\" name=\"Quantity\" id=\"\" window=1\ncandidate ref=candidate5 role=\"textbox\" name=\"Quantity\" id=\"\" window=1\n2 candidates omitted; inspect snapshot"
+            },
+            "command": "fill"
+          }
+        },
+        "error": {
+          "code": "ambiguous",
+          "message": "Original ref signature has no clear best current match; inspect candidates before acting.\n7 targets match; use a ref or narrower scope\ncandidate ref=candidate1 role=\"textbox\" name=\"Quantity\" id=\"\" window=1\ncandidate ref=candidate2 role=\"textbox\" name=\"Quantity\" id=\"\" window=1\ncandidate ref=candidate3 role=\"textbox\" name=\"Quantity\" id=\"\" window=1\ncandidate ref=candidate4 role=\"textbox\" name=\"Quantity\" id=\"\" window=1\ncandidate ref=candidate5 role=\"textbox\" name=\"Quantity\" id=\"\" window=1\n2 candidates omitted; inspect snapshot"
+        },
+        "command": "fill"
+      },
+      "name": "repair-ambiguous-fill"
+    },
+    {
+      "request": {
+        "args": {
+          "ref": "old",
+          "submit": true,
+          "value": "https://example.org/"
+        },
+        "command": "fill"
+      },
+      "response": {
+        "result": "UNKNOWN",
+        "reason": "focus=done; fill=UNKNOWN; submit=not sent",
+        "data": {
+          "dispatchStarted": true,
+          "submit": {
+            "result": "not sent",
+            "reason": "Submit has not been dispatched",
+            "data": {"sent": false},
+            "command": "submit"
+          },
+          "effect": {
+            "reason": "Original target is not identifiable in the final observation",
+            "state": "unknown",
+            "source": {
+              "beforeObservation": {
+                "sequence": 1,
+                "finishedMs": 20,
+                "connection": 1,
+                "startedMs": 10,
+                "target": {"displayId": 0}
+              },
+              "beforeValues": "fresh original target",
+              "afterObservation": {
+                "sequence": 2,
+                "finishedMs": 20,
+                "connection": 1,
+                "startedMs": 10,
+                "target": {"displayId": 0}
+              }
+            },
+            "focusedInput": {
+              "ref": "new",
+              "action": "ime",
+              "windowId": 1
+            },
+            "target": {
+              "ref": "old",
+              "windowId": 1
+            }
+          },
+          "focus": {
+            "result": "done",
+            "reason": null,
+            "data": {"sent": true},
+            "command": "focus"
+          },
+          "fill": {
+            "result": "UNKNOWN",
+            "reason": "Original field is no longer visible",
+            "data": {
+              "sent": true,
+              "verification": "unobservable"
+            },
+            "command": "fill"
+          }
+        },
+        "command": "fill"
+      },
+      "name": "fill-focused-input"
+    },
+    {
+      "request": {
+        "args": {
+          "ref": "old",
+          "submit": true,
+          "value": "https://example.org/"
+        },
+        "command": "fill"
+      },
+      "response": {
+        "result": "done",
+        "reason": "focus=done; fill=done; submit=done",
+        "data": {
+          "dispatchStarted": true,
+          "submit": {
+            "result": "done",
+            "reason": null,
+            "data": {
+              "sent": true,
+              "selected": {
+                "action": "ime",
+                "target": {
+                  "ref": "new",
+                  "role": "textbox",
+                  "name": "",
+                  "bounds": [
+                    0,
+                    0,
+                    100,
+                    100
+                  ],
+                  "windowId": 1
+                }
+              },
+              "platform": {
+                "accepted": true,
+                "callback": true
+              }
+            },
+            "command": "submit"
+          },
+          "focus": {
+            "result": "done",
+            "reason": null,
+            "data": {"sent": true},
+            "command": "focus"
+          },
+          "fill": {
+            "result": "done",
+            "reason": "Requested value matches the relocated input",
+            "data": {
+              "verificationTarget": {"ref": "new"},
+              "actualValue": "https://example.org/",
+              "sent": true,
+              "selected": {
+                "action": "fill",
+                "target": {
+                  "ref": "old",
+                  "role": "textbox",
+                  "name": "",
+                  "bounds": [
+                    0,
+                    0,
+                    100,
+                    100
+                  ],
+                  "windowId": 1
+                }
+              },
+              "platform": {
+                "accepted": true,
+                "callback": true
+              },
+              "verification": "matches"
+            },
+            "command": "fill"
+          }
+        },
+        "command": "fill"
+      },
+      "name": "fill-relocated-submit"
     },
     {
       "request": {

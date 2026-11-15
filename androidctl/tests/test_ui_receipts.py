@@ -127,6 +127,21 @@ def test_receipt_summaries_keep_known_facts_without_inventing_full_values(
             "stateDescriptionSummary": summary,
         }
         field = "stateDescriptionSummary"
+    elif command == "fill":
+        data = {
+            "dispatchStarted": True,
+            "focus": {"result": "done", "data": {"sent": True}},
+            "fill": {
+                "result": "done",
+                "data": {
+                    "sent": True,
+                    "verification": "matches",
+                    "actualValueSummary": summary,
+                },
+            },
+            "submit": {"result": "not sent", "data": {"sent": False}},
+        }
+        field = "actualValueSummary"
     elif command == "scroll-until":
         data = {
             "containsSummary": summary,
@@ -146,11 +161,19 @@ def test_receipt_summaries_keep_known_facts_without_inventing_full_values(
     ui_output.result_line(result, command, Output())
     text = capsys.readouterr().out
     receipt = parse_result_line(text)
+    if command == "fill":
+        assert (
+            field + "=" + json.dumps(summary, separators=(",", ":")) in receipt["fill"]
+        )
     elif command == "wait":
         assert receipt["match"][field] == summary
     else:
         assert receipt[field] == summary
     assert result.wire() == original
+    if command == "fill":
+        assert 'verification="matches"' in receipt["fill"]
+        assert receipt["submit"].startswith("not sent")
+        assert "actualValue=" not in receipt["fill"]
     elif command == "wait":
         assert "matchedText" not in receipt["match"]
     elif command == "scroll-until":

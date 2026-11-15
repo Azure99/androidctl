@@ -41,7 +41,6 @@ from .protocol import (
 )
 from .user_files import create, require_new_file
 
-FILL_STEPS = (("focus", "focus"), ("fill", "fill"), ("submit", "ime"))
 DEFAULT_BODY_BYTES = 65_536
 
 
@@ -139,44 +138,9 @@ class CaptureMetadata(NamedTuple):
     encoding: str
     decoded_size: int
     decoded_sha256: str
-    compound = command == "fill"
-    steps = (
-        [
-            (step, result.data[step], action)
-            for step, action in FILL_STEPS
-            if isinstance(result.data.get(step), dict)
-        ]
-        if compound
-        else []
-    )
-        if compound and "fill" not in result.data:
-            parts.append("step results=unknown")
-    for step, item, default_action in steps:
-        parts.append(step_facts(step, item, default_action, result.result))
     if "imagePath" in result.data:
         image = result.data["image"]
         parts.append(f"imageSize={image['width']} x {image['height']} px")
-def step_facts(
-    step: str, item: dict[str, Any], default_action: str, result: str
-) -> str:
-    facts = [f"{step}={item['result']}"]
-    if item.get("reason") and item["result"] != "done":
-        facts.append("reason=" + compact(item["reason"]))
-    data = item.get("data", {})
-    keep_sent = result != "done" or item["result"] != "done"
-    if data.get("sent") is False or (data.get("sent") is True and keep_sent):
-        facts.append("sent=" + str(data["sent"]).lower())
-    elif keep_sent and not isinstance(data.get("sent"), bool):
-        facts.append("sent=unknown")
-    facts.extend(value_facts(data))
-    selected = data.get("selected", {})
-    if selected.get("action") and selected["action"] != default_action:
-        facts.append("action=" + selected["action"])
-        if selected.get("key"):
-            facts.append("key=" + selected["key"])
-    return ", ".join(facts)
-
-
 
 
 class UiClient:

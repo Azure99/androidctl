@@ -36,9 +36,10 @@ internal object UiVerification {
         action: UiAction,
         args: JSONObject,
         node: JSONObject,
+        afterAcceptedTextWrite: Boolean,
     ): VerificationState =
         when {
-            action == UiAction.FILL -> textState(node, args.getString("value"))
+            action == UiAction.FILL -> textState(node, args.getString("value"), afterAcceptedTextWrite)
             node.text("checked") !in listOf("false", "true", "mixed") -> VerificationState.UNOBSERVABLE
             node.getString("checked") == if (action == UiAction.CHECK) "true" else "false" -> VerificationState.MATCHES
             else -> VerificationState.DIFFERS
@@ -47,13 +48,32 @@ internal object UiVerification {
     private fun textState(
         node: JSONObject,
         value: String,
+        afterAcceptedTextWrite: Boolean,
     ): VerificationState =
         when {
             node.getBoolean("password") -> VerificationState.UNOBSERVABLE
             node.unavailable("text") -> VerificationState.UNOBSERVABLE
-            (if (node.optBoolean("showingHintText")) "" else node.text("text")) == value -> VerificationState.MATCHES
+            textMatches(
+                inputText(
+                    node.text("text"),
+                    node.optBoolean("showingHintText"),
+                    node.text("hint").takeIf { afterAcceptedTextWrite && value.isEmpty() && !node.unavailable("hint") },
+                ),
+                value,
+            ) -> VerificationState.MATCHES
             else -> VerificationState.DIFFERS
         }
+
+    fun inputText(
+        text: String?,
+        showingHintText: Boolean,
+        hint: String?,
+    ): String? = if (showingHintText || (text != null && text == hint)) "" else text
+
+    fun textMatches(
+        actual: String?,
+        expected: String,
+    ): Boolean = actual != null && actual.replace("↵\n", "\n") == expected.replace("↵\n", "\n")
 
     fun knownPassword(node: JSONObject): Boolean = node.getBoolean("password")
 
@@ -61,9 +81,10 @@ internal object UiVerification {
         action: UiAction,
         args: JSONObject,
         node: JSONObject,
+        afterAcceptedTextWrite: Boolean = false,
     ): Verification {
-        val verified = state(action, args, node)
         if (action == UiAction.RANGE) return NodeRange.evaluate(args, node)
+        val verified = state(action, args, node, afterAcceptedTextWrite)
         val facts = JSONObject()
         if (verified == VerificationState.UNOBSERVABLE) {
             facts.put(
@@ -79,7 +100,7 @@ internal object UiVerification {
             facts.put(
                 "actualValue",
                 if (action == UiAction.FILL) {
-                    if (node.optBoolean("showingHintText")) "" else node.text("text")
+                    node.opt("text") ?: JSONObject.NULL
                 } else {
                     node.getString("checked")
                 },
@@ -115,7 +136,7 @@ internal object UiVerification {
             "result",
             when (verified.state) {
                 VerificationState.MATCHES -> Outcome.DONE
-                VerificationState.DIFFERS -> Outcome.FAILED
+                VerificationState.DIFFERS -> if (result.optString("command") == "fill") Outcome.UNKNOWN else Outcome.FAILED
                 VerificationState.UNOBSERVABLE -> Outcome.UNKNOWN
             },
         )
@@ -123,7 +144,11 @@ internal object UiVerification {
             answer.put(
                 "reason",
                 if (verified.state == VerificationState.DIFFERS) {
-                    "Requested value did not match within the budget"
+                    if (result.optString("command") == "fill") {
+                        "Accessible text did not exactly match the requested value"
+                    } else {
+                        "Requested value did not match within the budget"
+                    }
                 } else {
                     facts.optString("verificationError", "Requested value could not be verified")
                 },

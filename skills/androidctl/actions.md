@@ -135,6 +135,58 @@ fallback. Read `platformValue`, verification and `afterRange`: an exact local
 match is done, a differing value is failed, and unavailable original-target
 readback is UNKNOWN. This verifies the control value, not media/business state.
 
+## Fill And Checked Values
+
+`fill REF TEXT` replaces the whole field. `check REF` and `uncheck REF` verify
+the original checked control. Already matching readable values need no input,
+even on disabled controls. Password masks cannot establish equality; an accepted
+password write can be done with unobservable verification.
+
+Fill reports separate focus/fill and optional submit steps. A later not-sent
+step does not erase earlier input; inspect each step and `dispatchStarted`.
+Once focus or writing occurred, a rejection cannot repair/retry the whole command.
+If fill becomes UNKNOWN after only focus was sent, read its attached observation
+and select the target again from that new view.
+With `--submit`, a matched ordinary value or accepted password write precedes
+fresh focus/identity admission. Submit prefers the field's IME action; only a
+known single-line field with complete actions lacking IME permits one Enter.
+An IME action may insert a newline,
+and Enter can trigger multiple submissions or none; verify business effects.
+
+After an accepted ordinary write, fill checks the same original object. Matching
+readback is done; differing or unavailable readback is UNKNOWN/exit 3. Read the
+raw `actualValue` before another attempt. Comparison normalizes only `↵` followed
+by a newline. After an accepted clear, text equal to a known hint counts as
+empty; equality to a hint before writing does not by itself prove emptiness.
+App formatting, labels and whitespace otherwise remain significant.
+
+Local verification and final tree/image delivery are separate. A later snapshot
+error preserves an already known value/step result. With `--submit`, an accepted
+write whose original field becomes unobservable can submit through another field's
+IME action. That field must be the unique visible, editable input focus in the
+same window and package, have a usable REF, be enabled and non-password, and
+exactly match a nonempty requested value. The sample held when fill started must
+show a different readable value or establish absence in that complete window;
+absence from an incomplete sample is insufficient. This compares samples and
+does not prove the field was absent immediately before this write. The final
+fresh identity, focus, value and IME checks must still pass. This route never
+uses Enter.
+
+The fill step keeps its original write target. A confirmed relocated value names
+the new `verificationTarget`; submit's selection and `submitTarget=REF` identify
+the actual submission target. A target that disappears after submission remains
+a historical reference, not a promise that the REF is still usable. Without
+these qualifications, fill remains UNKNOWN and can report the current matching
+field. Follow a reported `next=ime REF` explicitly: that submit was not sent.
+Fill's readback and final observation share the original settle window;
+`--settle 0` can still attempt the required first local read within the request
+budget. Focus confirmation also permits its first read within the request budget
+after focus and before submit. Relocation reuses that observation; only a new
+submit dispatch starts its own final observation within the remaining request
+budget. A larger settle cap can
+allow a delayed value but does not authorize refilling or extend the total budget.
+For done with nonzero exit, also read the top-level cleanup reason.
+
 Check/uncheck can click a qualified collection row once and verify its unique
 checkable control. Read `selected` and `verificationTarget` if they differ from
 the requested ref. The click can open details without changing the control;

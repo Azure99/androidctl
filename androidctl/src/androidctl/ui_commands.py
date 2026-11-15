@@ -992,11 +992,10 @@ def register(app: typer.Typer) -> None:
 
     @app.command(
         "fill",
-        cls=CliCommand,
+        cls=UiCommand,
         help="Set text once; verify exposed text or report a password write receipt.",
     )
     def fill(
-        ctx: typer.Context,
         values: Annotated[list[str], typer.Argument(metavar="[REF] TEXT")],
         role: Role = None,
         name: Name = None,
@@ -1004,35 +1003,44 @@ def register(app: typer.Typer) -> None:
         identifier: Identifier = None,
         package: Package = None,
         window: Window = None,
+        windows: Windows = None,
+        all_windows: AllWindows = False,
         timeout: Timeout = DEFAULT_TIMEOUT_MS,
         settle_ms: Settle = DEFAULT_SETTLE_MS,
         screenshot: Screenshot = False,
-        image_out: ImageOut = None,
-        print_body: Print = False,
+        no_print: NoPrint = False,
         submit: Annotated[
             bool,
             typer.Option(
                 "--submit",
-                help="After text verification or a positive password write receipt, "
-                "submit the same focused target once.",
+                help="Submit once after text verification or a positive password "
+                "write receipt.",
             ),
         ] = False,
-    ) -> None:
+    ) -> UiInvocation:
         fields = selector(role, name, text, identifier)
         if len(values) != (1 if fields else 2):
+            example = "androidctl fill e15 hello"
+            if not fields and len(values) == 1:
+                example = shlex.join(["androidctl", "fill", values[0], "hello"])
             raise Fault(
-                "arguments", "Use fill REF TEXT or fill TEXT with selector flags"
+                "arguments",
+                "Use fill REF TEXT or fill TEXT with selector flags; "
+                f"for example, {example} or "
+                "androidctl fill hello --role textbox",
             )
-        args = target(None if fields else values[0], fields, scope(package, window))
-        run_action(
-            ctx,
+        args = target(
+            None if fields else values[0],
+            fields,
+            scope(package, window, windows, all_windows),
+        )
+        return run_action(
             "fill",
             {**args, "value": values[-1], "submit": submit},
             timeout,
             settle_ms,
             screenshot,
-            image_out,
-            print_body,
+            no_print,
         )
 
     @app.command(

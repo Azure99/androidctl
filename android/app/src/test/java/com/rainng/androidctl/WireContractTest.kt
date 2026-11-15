@@ -9,6 +9,7 @@ import org.json.JSONObject
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -615,7 +616,7 @@ class WireContractTest {
 
     private fun compoundResults(): JSONArray {
         val target = node("e7", "Search").put("editable", true).put("focused", true).put("isMultiLine", false)
-        target.put("actions", JSONArray(listOf("fill", "ime")))
+        target.put("actions", testActions("fill", "ime"))
         UiSemantics.project(listOf(target))
 
         fun sample(
@@ -634,7 +635,7 @@ class WireContractTest {
                     run.begin(progress.pending(step, "${step.command} result pending"))
                     progress.started(step)
                 }
-                val stepResult = outcome(step.command, data = UiActions.stepData(action, target))
+                val stepResult = outcome(step.command, data = fillStepData(action, target))
                 val result =
                     if (step == FillStep.FILL) {
                         UiVerification.verifiedResult(stepResult, Verification(VerificationState.MATCHES))
@@ -644,13 +645,13 @@ class WireContractTest {
                 progress.record(step, result)
             }
             if (blockedSubmit) {
-                progress.fail(FillStep.SUBMIT, Rejected("staleRef", "Original field is stale"))
+                progress.fail(FillStep.SUBMIT, Rejected("stale", "Original field is stale", subject = "ref"))
             } else if (submitField != null) {
                 run.begin(progress.pending(FillStep.SUBMIT, "Submit result pending"))
                 progress.started(FillStep.SUBMIT)
-                progress.record(FillStep.SUBMIT, outcome("submit", data = json("selected" to UiActions.submitSelection(submitField))))
+                progress.record(FillStep.SUBMIT, outcome("submit", data = json("selected" to fillSubmitSelection(submitField))))
             }
-            run.remember(progress.result(run.dispatchStarted))
+            run.remember(progress.result())
             val result = run.response()
             val expected = if (blockedSubmit) Outcome.NOT_SENT else Outcome.DONE
             assertEquals(expected, result.getString("result"))
@@ -667,16 +668,67 @@ class WireContractTest {
             )
         }
 
-        val enterField = copy(target).put("actions", JSONArray(listOf("fill")))
+        val enterField = copy(target).put("actions", testActions("fill"))
         return JSONArray(
             listOf(
                 sample("ordinary-write"),
                 sample("no-op-fill-submit-not-sent", blockedSubmit = true),
                 sample("ime-done", submitField = target),
                 sample("enter-done", submitField = enterField),
-            ),
+            ) + inputCompoundResults(enterField),
         )
     }
+
+    private fun inputCompoundResults(target: JSONObject): List<JSONObject> =
+        listOf("enter-first-mismatch", "enter-up-failure").map { name ->
+            val run = contractRun("fill", json("ref" to "e7", "value" to "hello", "submit" to true))
+            val progress = FillProgress(target, true)
+            progress.record(FillStep.FOCUS, outcome("focus"))
+            if (name == "enter-up-failure") progress.started(FillStep.FILL)
+            progress.record(FillStep.FILL, outcome("fill", data = json("verification" to "matches", "actualValue" to "hello")))
+            val fixture = KeyFixture(KeyPlan.single(66), "fill")
+            val submitted =
+                fixture
+                    .execute(
+                        data =
+                            json(
+                                "selected" to fillSubmitSelection(target),
+                                "inputTarget" to InputTarget("pkg", 10089, "node", 0, 0).json(),
+                            ),
+                        wrap = { progress.withStep(FillStep.SUBMIT, it.put("command", "submit")) },
+                        started = { progress.started(FillStep.SUBMIT) },
+                    ) { frame ->
+                        if (name == "enter-first-mismatch") {
+                            InputReceipt(
+                                attempted = true,
+                                mismatch = true,
+                                error =
+                                    json(
+                                        "code" to "workerFailure",
+                                        "message" to "Target mismatch",
+                                    ),
+                            )
+                        } else {
+                            InputReceipt(attempted = true, returned = frame.stroke.action == 0)
+                        }
+                    }.put("command", "submit")
+            run.begin(progress.withStep(FillStep.SUBMIT, submitted))
+            progress.record(FillStep.SUBMIT, submitted)
+            run.remember(progress.result())
+            json(
+                "name" to name,
+                "expect" to
+                    if (name ==
+                        "enter-first-mismatch"
+                    ) {
+                        Outcome.NOT_SENT
+                    } else {
+                        Outcome.UNKNOWN
+                    },
+                "request" to json("command" to run.command, "args" to run.args),
+                "response" to run.response(),
+            )
+        }
 
     private fun contractRun(
         command: String,
@@ -1454,8 +1506,76 @@ class WireContractTest {
             )
         }
 
+    private fun observedTargetResults(): List<JSONObject> {
+        val input = FocusedInputFixture()
+        input.before.getJSONArray("nodes").put(copy(input.current))
+        assertNull(relocatedInput(input.before, input.after, input.original, input.args))
+        val submitted = FocusedInputFixture()
+        return listOf(
+            Triple("fill-focused-input", copy(input.args).put("ref", "old"), input.result()),
+            Triple("fill-relocated-submit", copy(submitted.args).put("ref", "old"), submitted.submitted()),
+        ).map { (name, args, result) ->
+            val run = contractRun(result.getString("command"), args)
+            run.begin(result)
+            run.remember(result)
+            json("name" to name, "request" to json("command" to run.command, "args" to args), "response" to run.response())
+        }
+    }
+
+    private fun resultContextSamples(): List<JSONObject> {
+        fun field(
+            text: String,
+            ref: String = "field",
+        ) = node(ref, text, "root").put("editable", true).put("hint", "Quantity")
+
+        fun observed(
+            text: String,
+            sequence: Int,
+        ): JSONObject {
+            val nodes = listOf(node("root"), field(text))
+            UiSemantics.project(nodes)
+            return sampledTree(sequence, nodes).put("windows", JSONArray(listOf(observedWindow())))
+        }
+        val before = observed("Old", 17).put("finishedMs", 1000)
+        val after = observed("New", 19).put("finishedMs", 1400)
+        val original = before.getJSONArray("nodes").getJSONObject(1)
+        val progress = FillProgress(original, false)
+        val run = contractRun("fill", json("ref" to "field", "value" to "New"))
+        run.resolve("original", original)
+        run.begin(progress.pending(FillStep.FOCUS, "Focus result pending"))
+        progress.started(FillStep.FOCUS)
+        progress.record(FillStep.FOCUS, outcome("focus"))
+        run.begin(progress.pending(FillStep.FILL, "Fill result pending"))
+        progress.started(FillStep.FILL)
+        progress.record(
+            FillStep.FILL,
+            UiVerification.verifiedResult(
+                outcome("fill"),
+                Verification(
+                    VerificationState.MATCHES,
+                    facts =
+                        json(
+                            "actualValue" to "New",
+                        ),
+                ),
             ),
         )
+        run.beforeSequence = 777
+        val settled = SettledSamples(before)
+        settled.accept(after)
+        val fill =
+            PostActionObservation(
+                settled.report(after, computedAtMs = 1500L),
+            ).appliedTo(UiEffect.apply(progress.result(), before, after, original))
+        run.remember(fill)
+        val result =
+            mutableListOf(
+                json(
+                    "name" to "fill-original-effect",
+                    "request" to json("command" to "fill", "args" to json("ref" to "field", "value" to "New")),
+                    "response" to run.response(),
+                ),
+            )
         val candidates = (1..7).map { field("Old", "candidate$it").put("refAvailable", true) }
         val root = node("root")
         UiSemantics.project(listOf(root) + candidates)
@@ -1463,6 +1583,10 @@ class WireContractTest {
         for (command in listOf("click", "fill")) {
             val error = assertThrows(Rejected::class.java) { UiRefRepair.select(original, tree) }
             val answer =
+                if (command == "fill") {
+                    val failure = FillProgress(null, false)
+                    failure.fail(FillStep.FILL, error)
+                    failure.result()
                 } else {
                     contractRun(command, json("ref" to "field")).failure(error)
                 }

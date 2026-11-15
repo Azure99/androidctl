@@ -8,7 +8,6 @@ import android.os.Build
 import android.os.HandlerThread
 import android.os.Process
 import android.os.SystemClock
-import android.view.KeyEvent
 import android.view.Display
 import android.view.accessibility.AccessibilityWindowInfo
 import org.json.JSONObject
@@ -61,10 +60,13 @@ internal class UiBackend(
 
     fun submitEnter(
         run: UiRun,
+        target: JSONObject,
         data: JSONObject,
-        pending: JSONObject,
+        wrap: (JSONObject) -> JSONObject,
         started: () -> Unit,
-    ): JSONObject = system.key(run, KeyEvent.KEYCODE_ENTER, data, pending, started).put("command", "submit")
+    ): JSONObject =
+        system.keys(run, KeyPlan.single(android.view.KeyEvent.KEYCODE_ENTER), target, data, wrap, started).put("command", "submit")
+
 
     fun deviceFacts(): JSONObject = deviceFacts(context)
 
