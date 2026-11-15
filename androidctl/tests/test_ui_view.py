@@ -1034,6 +1034,7 @@ def test_default_actions_omit_unnamed_platform_advertisements_before_label_gaps(
     original = json.dumps(source)
     text = ui_view.render(ui_view.project({"nodes": [source]}))
     assert all(f"action-{identifier:x}" not in text for identifier in omitted)
+    assert 'action-name="select"' not in text
     for name in ("copy", "paste", "cut", "fill", "set-progress", "action-7f090011"):
         assert name in text
     detailed = ui_view.render(ui_view.project({"nodes": [source]}, all_nodes=True))

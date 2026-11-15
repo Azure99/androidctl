@@ -113,6 +113,7 @@ class WireContractTest {
             "sessionResults" to sessionResults(),
             "sessionManagementResults" to sessionManagementResults(),
             "wakeResults" to wakeContractSamples(),
+            "textResults" to textResults(),
             "waitResults" to waitResults(),
             "output" to outputChunks(),
             "shellCleanupFailure" to shellCleanupFailure(),
@@ -163,6 +164,7 @@ class WireContractTest {
             "sessionResults",
             "sessionManagementResults",
             "wakeResults",
+            "textResults",
             "waitResults",
             "textFolding",
         )) {
@@ -736,6 +738,37 @@ class WireContractTest {
         budget: UiBudget = UiBudget(5000) { 0 },
     ): UiRun = UiRun(command, Lease(1, SessionOwner("pair", "task", "host"), 0, Sessions.DEFAULT_IDLE_MS), args, budget)
 
+    private fun textResults(): JSONArray = JSONArray(selectionResults())
+
+    private fun selectionResults(): List<JSONObject> =
+        listOf("select-matches", "select-unchanged", "select-differs", "select-unobservable", "select-already-matches").map { name ->
+            val args = json("ref" to "e7", "start" to 2, "end" to 1)
+            val run = contractRun("select", args)
+            run.select("select", node("e7").put("editable", true).put("view", json("name" to "Field")))
+            val before = NodeSelection.facts("abc", 0, 0)
+            val after =
+                when (name) {
+                    "select-matches", "select-already-matches" -> NodeSelection.facts("abc", 1, 2)
+                    "select-unchanged" -> before
+                    "select-differs" -> NodeSelection.facts("abc", 0, 1)
+                    else -> NodeSelection.facts(null, -1, -1)
+                }
+            val dispatched = name != "select-already-matches"
+            val data =
+                json(
+                    "request" to NodeSelection.request(args),
+                    "selectionAttempted" to dispatched,
+                    "beforeSelection" to if (dispatched) before else after,
+                    "afterSelection" to after,
+                    "verification" to NodeSelection.verification(args, after),
+                )
+            if (dispatched) {
+                run.begin(outcome("select", Outcome.UNKNOWN, "Selection action pending", data))
+                data.put("platform", ActionReceipt(ActionAcceptance.Accepted(true), true).json())
+            }
+            run.remember(outcome("select", NodeSelection.outcome(args, before, after, Outcome.DONE), data = data))
+            json("name" to name, "request" to json("command" to "select", "args" to args), "response" to run.response())
+        }
 
     private fun waitResults(): JSONArray {
         fun tree(

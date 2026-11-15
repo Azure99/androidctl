@@ -54,6 +54,8 @@ def requested_action(command: str, args: dict[str, Any]) -> dict[str, Any]:
         "target": target,
         "action": f"scroll-{args['direction']}" if command == "scroll" else command,
     }
+    if command == "select":
+        requested.update(start=args["start"], end=args["end"], unit="utf16")
     if command == "range":
         requested["value"] = args["value"]
     if command == "key":

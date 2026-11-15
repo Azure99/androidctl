@@ -36,6 +36,17 @@ def predicate_summary(
 
 # Fields keep their declared order. Successful receipts omit failure-only facts.
 COMMAND_FIELDS: dict[str, tuple[tuple[str, ...], tuple[str, ...]]] = {
+    "select": (
+        ("beforeSelection", "afterSelection"),
+        (
+            "request",
+            "focus",
+            "focusIdentity",
+            "selectionAttempted",
+            "beforeSelection",
+            "afterSelection",
+        ),
+    ),
     "open": (
         ("taskMovement",),
         (
@@ -134,6 +145,8 @@ def result_line(
     parts.extend(observed_target_facts(result.data))
     parts.extend(input_facts(result.data, concise_success=concise_success))
     parts.extend(action_callback_facts(result.data))
+    if command == "select":
+        parts.extend(declared_field_facts(result, command))
     parts.extend(launch_facts(result, command))
     if command == "type" and result.result != "done" and "textLength" in result.data:
         parts.append("textLength=" + str(result.data["textLength"]))

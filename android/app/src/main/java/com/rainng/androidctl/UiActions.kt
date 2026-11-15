@@ -64,6 +64,12 @@ internal class UiActions(
 
     fun act(run: UiRun): JSONObject = withFillFailure(run) { actOnTarget(run) }
 
+    fun select(run: UiRun): JSONObject =
+        withOriginalTarget(run, ui.snapshots.target(run.args.getString("ref")), { target ->
+            run.resolve("ref", target)
+            run.select("select", target)
+        }) { original, node -> UiSelection(ui, this, run, node, original).perform() }
+
     fun scrollUntil(run: UiRun): JSONObject {
         val source = ui.snapshots.target(run.args.getString("ref"))
         val original = copy(source.facts)

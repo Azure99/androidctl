@@ -121,6 +121,7 @@ def test_wait_argument_errors_point_to_help_without_escaped_json(
             "ref",
             {"selector": {"name": "@name"}},
         ),
+        (["select", "@e15", "1", "2"], "ref", {}),
         (["range", "@e15", "0.5"], "ref", {}),
         (["reveal", "@e15"], "ref", {}),
         (

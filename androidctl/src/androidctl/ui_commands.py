@@ -701,6 +701,37 @@ def register(app: typer.Typer) -> None:
             no_print,
         )
 
+    @app.command(
+        "select",
+        cls=UiCommand,
+        help="Select a UTF-16 interval in the original AX node text; may focus it.",
+    )
+    def select_text(
+        ref: Annotated[str, typer.Argument(metavar="REF")],
+        start: Annotated[int, typer.Argument(min=0, max=2**31 - 1)],
+        end: Annotated[int, typer.Argument(min=0, max=2**31 - 1)],
+        package: Package = None,
+        window: Window = None,
+        windows: Windows = None,
+        all_windows: AllWindows = False,
+        timeout: Timeout = DEFAULT_TIMEOUT_MS,
+        settle_ms: Settle = DEFAULT_SETTLE_MS,
+        screenshot: Screenshot = False,
+        no_print: NoPrint = False,
+    ) -> UiInvocation:
+        return run_action(
+            "select",
+            {
+                "ref": ref,
+                "start": start,
+                "end": end,
+                "scope": scope(package, window, windows, all_windows),
+            },
+            timeout,
+            settle_ms,
+            screenshot,
+            no_print,
+        )
 
     @app.command(
         "reveal",

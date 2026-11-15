@@ -10,6 +10,25 @@ Fill's focus/submit and value rules are in [actions](actions.md#fill-and-checked
 It does not focus another field. Read the receipt and verify the App effect;
 an editor action can insert a newline rather than submit.
 
+## AX Selection
+
+```sh
+androidctl select e15 0 5
+```
+
+Select uses nonnegative Int32 UTF-16 offsets in the original accessible text.
+Reversed endpoints normalize; anchor direction is not promised. Labels and
+newline decoration can be part of that text; an emoji may occupy two UTF-16 units.
+It can focus the original node, then checks original identity and input focus.
+An already-focused matching interval sends no SET_SELECTION. Otherwise one
+advertised action is followed by observation and original-node readback, even
+with settle 0 when request time remains.
+
+A matching interval is done; an unchanged old interval is UNKNOWN. Another known
+interval is failed unless dispatch was unknown. Missing identity/focus/endpoints
+leaves UNKNOWN after dispatch. Read before/afterSelection and any focus prefix;
+these do not prove future selection or business state. Password text stays unknown.
+
 ## Explicit Keys
 
 ```sh

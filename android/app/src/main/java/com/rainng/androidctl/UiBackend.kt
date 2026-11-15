@@ -188,6 +188,7 @@ internal class UiBackend(
         InputRequest.validate(command, args)
         NodeActions.validate(command, args)
         if (command == "range") NodeRange.validate(args)
+        if (command == "select") NodeSelection.validate(args)
         val scope = UiScope.normalize(args.optJSONObject("scope") ?: JSONObject())
         if (args.has("scope")) args.put("scope", scope)
         if (command == "snapshot" && args.optBoolean("cached") && scope.length() > 0) {
@@ -231,6 +232,7 @@ internal class UiBackend(
             "locate" -> actions.locate(run)
             "wait" -> waitUiCondition(this, run)
             "scroll-until" -> actions.scrollUntil(run)
+            "select" -> actions.select(run)
             "key", "type" -> textOrKey(run)
             in RpcMethods.SYSTEM_ACTIONS -> system.perform(run)
             else -> actions.act(run)

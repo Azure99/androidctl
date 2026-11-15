@@ -1869,10 +1869,13 @@ def test_action_callback_protocol_problem_is_visible_and_preserves_json(
     }
     if consumer == "fill":
         data["fill"] = step
+    elif consumer == "select-focus":
+        data["focus"] = step
     elif consumer == "scroll-until":
         data.update(completedSteps=0, stopReason="platformUnknown", step=step)
     else:
         data["platform"] = platform
+    result = Result(
         command=command, result="done" if consumer == "select" else "UNKNOWN", data=data
     )
     original = result.wire()

@@ -5909,6 +5909,319 @@
     "partial": true,
     "target": {"displayId": 0}
   },
+  "textResults": [
+    {
+      "request": {
+        "args": {
+          "ref": "e7",
+          "start": 2,
+          "end": 1
+        },
+        "command": "select"
+      },
+      "response": {
+        "result": "done",
+        "reason": null,
+        "data": {
+          "request": {
+            "unit": "utf16",
+            "start": 2,
+            "end": 1
+          },
+          "dispatchStarted": true,
+          "afterSelection": {
+            "unit": "utf16",
+            "selectedTextTruncated": false,
+            "textSource": "accessibility node text; may include labels",
+            "selectedText": "b",
+            "start": 1,
+            "textLength": 3,
+            "end": 2
+          },
+          "selectionAttempted": true,
+          "beforeSelection": {
+            "unit": "utf16",
+            "selectedTextTruncated": false,
+            "textSource": "accessibility node text; may include labels",
+            "selectedText": "",
+            "start": 0,
+            "textLength": 3,
+            "end": 0
+          },
+          "verification": "matches",
+          "platform": {
+            "accepted": true,
+            "callback": true
+          },
+          "selected": {
+            "action": "select",
+            "target": {
+              "ref": "e7",
+              "role": "textbox",
+              "name": "Field",
+              "bounds": [
+                0,
+                0,
+                100,
+                100
+              ],
+              "windowId": 1
+            }
+          }
+        },
+        "command": "select"
+      },
+      "name": "select-matches"
+    },
+    {
+      "request": {
+        "args": {
+          "ref": "e7",
+          "start": 2,
+          "end": 1
+        },
+        "command": "select"
+      },
+      "response": {
+        "result": "UNKNOWN",
+        "reason": null,
+        "data": {
+          "request": {
+            "unit": "utf16",
+            "start": 2,
+            "end": 1
+          },
+          "dispatchStarted": true,
+          "afterSelection": {
+            "unit": "utf16",
+            "selectedTextTruncated": false,
+            "textSource": "accessibility node text; may include labels",
+            "selectedText": "",
+            "start": 0,
+            "textLength": 3,
+            "end": 0
+          },
+          "selectionAttempted": true,
+          "beforeSelection": {
+            "unit": "utf16",
+            "selectedTextTruncated": false,
+            "textSource": "accessibility node text; may include labels",
+            "selectedText": "",
+            "start": 0,
+            "textLength": 3,
+            "end": 0
+          },
+          "verification": "differs",
+          "platform": {
+            "accepted": true,
+            "callback": true
+          },
+          "selected": {
+            "action": "select",
+            "target": {
+              "ref": "e7",
+              "role": "textbox",
+              "name": "Field",
+              "bounds": [
+                0,
+                0,
+                100,
+                100
+              ],
+              "windowId": 1
+            }
+          }
+        },
+        "command": "select"
+      },
+      "name": "select-unchanged"
+    },
+    {
+      "request": {
+        "args": {
+          "ref": "e7",
+          "start": 2,
+          "end": 1
+        },
+        "command": "select"
+      },
+      "response": {
+        "result": "failed",
+        "reason": null,
+        "data": {
+          "request": {
+            "unit": "utf16",
+            "start": 2,
+            "end": 1
+          },
+          "dispatchStarted": true,
+          "afterSelection": {
+            "unit": "utf16",
+            "selectedTextTruncated": false,
+            "textSource": "accessibility node text; may include labels",
+            "selectedText": "a",
+            "start": 0,
+            "textLength": 3,
+            "end": 1
+          },
+          "selectionAttempted": true,
+          "beforeSelection": {
+            "unit": "utf16",
+            "selectedTextTruncated": false,
+            "textSource": "accessibility node text; may include labels",
+            "selectedText": "",
+            "start": 0,
+            "textLength": 3,
+            "end": 0
+          },
+          "verification": "differs",
+          "platform": {
+            "accepted": true,
+            "callback": true
+          },
+          "selected": {
+            "action": "select",
+            "target": {
+              "ref": "e7",
+              "role": "textbox",
+              "name": "Field",
+              "bounds": [
+                0,
+                0,
+                100,
+                100
+              ],
+              "windowId": 1
+            }
+          }
+        },
+        "command": "select"
+      },
+      "name": "select-differs"
+    },
+    {
+      "request": {
+        "args": {
+          "ref": "e7",
+          "start": 2,
+          "end": 1
+        },
+        "command": "select"
+      },
+      "response": {
+        "result": "UNKNOWN",
+        "reason": null,
+        "data": {
+          "request": {
+            "unit": "utf16",
+            "start": 2,
+            "end": 1
+          },
+          "dispatchStarted": true,
+          "afterSelection": {
+            "unit": "utf16",
+            "selectedTextTruncated": false,
+            "textSource": "accessibility node text; may include labels",
+            "selectedText": null,
+            "start": -1,
+            "textLength": null,
+            "end": -1
+          },
+          "selectionAttempted": true,
+          "beforeSelection": {
+            "unit": "utf16",
+            "selectedTextTruncated": false,
+            "textSource": "accessibility node text; may include labels",
+            "selectedText": "",
+            "start": 0,
+            "textLength": 3,
+            "end": 0
+          },
+          "verification": "unobservable",
+          "platform": {
+            "accepted": true,
+            "callback": true
+          },
+          "selected": {
+            "action": "select",
+            "target": {
+              "ref": "e7",
+              "role": "textbox",
+              "name": "Field",
+              "bounds": [
+                0,
+                0,
+                100,
+                100
+              ],
+              "windowId": 1
+            }
+          }
+        },
+        "command": "select"
+      },
+      "name": "select-unobservable"
+    },
+    {
+      "request": {
+        "args": {
+          "ref": "e7",
+          "start": 2,
+          "end": 1
+        },
+        "command": "select"
+      },
+      "response": {
+        "result": "done",
+        "reason": null,
+        "data": {
+          "request": {
+            "unit": "utf16",
+            "start": 2,
+            "end": 1
+          },
+          "dispatchStarted": false,
+          "afterSelection": {
+            "unit": "utf16",
+            "selectedTextTruncated": false,
+            "textSource": "accessibility node text; may include labels",
+            "selectedText": "b",
+            "start": 1,
+            "textLength": 3,
+            "end": 2
+          },
+          "selectionAttempted": false,
+          "beforeSelection": {
+            "unit": "utf16",
+            "selectedTextTruncated": false,
+            "textSource": "accessibility node text; may include labels",
+            "selectedText": "b",
+            "start": 1,
+            "textLength": 3,
+            "end": 2
+          },
+          "verification": "matches",
+          "selected": {
+            "action": "select",
+            "target": {
+              "ref": "e7",
+              "role": "textbox",
+              "name": "Field",
+              "bounds": [
+                0,
+                0,
+                100,
+                100
+              ],
+              "windowId": 1
+            }
+          }
+        },
+        "command": "select"
+      },
+      "name": "select-already-matches"
+    }
+  ],
   "vocabulary": {
     "keys": [
       "a",

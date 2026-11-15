@@ -98,6 +98,12 @@ blocks a sideloaded app's service as a restricted setting,
 open AndroidCtl's App info menu and allow restricted settings before enabling it.
 Gateway does not change this system service setting.
 
+Use `androidctl select REF START END` for AX-text UTF-16 selection and
+`androidctl type REF "TEXT"` for key input. REF key input requires an already
+focused field. Check the field and saved business state independently; do not
+repeat uncertain input. See [text input](skills/androidctl/input.md) for
+verification limits in Compose and decorated multiline web fields.
+
 AndroidCtl's management screen and dialogs are hidden from ordinary screenshots,
 screen recordings and screen sharing, including captures by other tools.
 AndroidCtl also withholds its own management UI's accessibility content and

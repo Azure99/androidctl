@@ -35,6 +35,7 @@ internal object RpcMethods {
                 "tap",
                 "swipe",
                 "type",
+                "select",
                 "long-click",
                 "expand",
                 "collapse",
