@@ -634,6 +634,7 @@ def test_help_keeps_complete_selector_choices(command, values):
     ("group", "commands"),
     [
         ("session", ("open", "close", "takeover")),
+        ("clipboard", ("get", "set", "clear")),
     ],
 )
 def test_bare_groups_offer_their_commands_in_one_line(

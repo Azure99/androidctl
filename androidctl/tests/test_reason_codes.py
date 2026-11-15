@@ -17,6 +17,7 @@ PYTHON_FORWARDED = {
 
 # Forwarded problems and serialization-budget placeholders do not mint codes.
 KOTLIN_FORWARDED = {
+    "ClipboardProjection.kt": {"worst"},
     "NetworkGateway.kt": {"client.rejection))"},
     "TreeCollector.kt": {"it"},
     "UiActions.kt": {"limits.first()"},

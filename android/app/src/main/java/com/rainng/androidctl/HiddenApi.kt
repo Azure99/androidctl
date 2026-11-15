@@ -84,6 +84,13 @@ import java.util.concurrent.ConcurrentHashMap
  *   listener.getBuffer(): ScreenshotHardwareBuffer; buffer.getHardwareBuffer(): HardwareBuffer,
  *   asBitmap(): Bitmap. WorkDisplay capture. [AOSP14/15/16 android.window.ScreenCapture;
  *   A17 r1 ScreenCaptureInternal; CaptureArgs.declaringClass selects the actual owner]
+ * - android.content.IClipboard.Stub: static asInterface(IBinder): IClipboard;
+ *   getPrimaryClip(String,String,int,int): ClipData, setPrimaryClip(ClipData,String,String,int,int):
+ *   void, clearPrimaryClip(String,String,int,int): void. ClipboardAccess explicit read/write. [AOSP14]
+ * - com.android.internal.app.IAppOpsService.Stub: static asInterface(IBinder): IAppOpsService;
+ *   noteOperation(int,int,String,String,boolean,String,boolean): SyncNotedAppOp [AOSP14/15/16/17];
+ *   android.app.SyncNotedAppOp.getOpMode(): int [SDK36]; AppOpsManager: static final
+ *   OP_READ_CLIPBOARD: int [AOSP14/16/17]. ClipboardAccess classifies a null read, not a nonempty set.
  * - android.hardware.display.DisplayManager: static final int VIRTUAL_DISPLAY_FLAG_ prefixes
  *   SUPPORTS_TOUCH/DESTROY_CONTENT_ON_REMOVAL/TRUSTED/OWN_FOCUS/STEAL_TOP_FOCUS_DISABLED
  *   [AOSP14 r1, SDK36]; android.view.Display: static final int FLAG_ prefixes

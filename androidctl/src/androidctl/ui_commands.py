@@ -314,9 +314,35 @@ def run_action(
 
 
 def register(app: typer.Typer) -> None:
+    clipboard = typer.Typer(help="Read or explicitly replace the device clipboard.")
+    app.add_typer(clipboard, name="clipboard")
 
+    @clipboard.command(
+        "get", cls=UiCommand, help="Read clipboard structure without UI capture."
+    )
+    def clipboard_get(timeout: Timeout = DEFAULT_TIMEOUT_MS) -> UiInvocation:
+        return UiInvocation("clipboard.get", {"timeoutMs": timeout}, View())
 
+    @clipboard.command(
+        "set",
+        cls=UiCommand,
+        help="Replace the clipboard with plain text and check readback.",
+    )
+    def clipboard_set(
+        text: Annotated[str, typer.Argument(metavar="TEXT")],
+        timeout: Timeout = DEFAULT_TIMEOUT_MS,
+    ) -> UiInvocation:
+        return UiInvocation(
+            "clipboard.set", {"value": text, "timeoutMs": timeout}, View()
+        )
 
+    @clipboard.command(
+        "clear",
+        cls=UiCommand,
+        help="Request clipboard clearing and check the resulting state.",
+    )
+    def clipboard_clear(timeout: Timeout = DEFAULT_TIMEOUT_MS) -> UiInvocation:
+        return UiInvocation("clipboard.clear", {"timeoutMs": timeout}, View())
 
     @app.command(
         "snapshot",

@@ -56,6 +56,9 @@ def requested_action(command: str, args: dict[str, Any]) -> dict[str, Any]:
     }
     if command == "select":
         requested.update(start=args["start"], end=args["end"], unit="utf16")
+    if command == "clipboard.set":
+        requested["textLength"] = len(args["value"].encode("utf-16-le")) // 2
+        requested["unit"] = "utf16"
     if command == "range":
         requested["value"] = args["value"]
     if command == "key":

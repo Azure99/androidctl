@@ -124,6 +124,8 @@ internal class UiBackend(
                 }
                 perform(run)
             } catch (error: Exception) {
+                if (ImageRegion.requested(run.command, run.args) || run.command in ClipboardMethods.commands) {
+                    run.remember(run.failure(error))
                 } else {
                     finish(run, run.failure(error))
                 }
@@ -185,6 +187,7 @@ internal class UiBackend(
         args: JSONObject,
     ) {
         if (command == "scroll-until") validateScrollUntil(args)
+        ClipboardMethods.validate(command, args)
         InputRequest.validate(command, args)
         NodeActions.validate(command, args)
         if (command == "range") NodeRange.validate(args)
@@ -200,6 +203,15 @@ internal class UiBackend(
     }
 
     private fun perform(run: UiRun) {
+        if (run.command in ClipboardMethods.commands) {
+            ClipboardOperations(
+                run,
+                AndroidClipboardAccess(context),
+                { current(run) },
+                { pending -> dispatch(run, pending) },
+            ).execute { HiddenApi.currentUser.invoke(null) as Int }
+            return
+        }
         if (run.command == "apps") {
             run.remember(system.apps())
             return

@@ -6282,6 +6282,193 @@
       "uncheck"
     ]
   },
+  "clipboardResults": [
+    {
+      "request": {
+        "args": {"timeoutMs": 5000},
+        "command": "clipboard.get"
+      },
+      "response": {
+        "result": "done",
+        "data": {
+          "read": {
+            "startedMs": 100,
+            "attempted": true,
+            "returnedClip": true,
+            "callReturned": true,
+            "returnedMs": 101
+          },
+          "clipboard": {
+            "mimeTypes": [
+              "text/html",
+              "text/plain"
+            ],
+            "label": "example",
+            "mimeTypeCount": 2,
+            "omissions": [],
+            "complete": true,
+            "items": [
+              {
+                "index": 0,
+                "text": "first",
+                "omissions": [],
+                "uri": null,
+                "intent": null,
+                "htmlText": "<b>first<\/b>"
+              },
+              {
+                "index": 1,
+                "text": "second",
+                "omissions": [],
+                "uri": "content://example/item",
+                "intent": "intent:#Intent;action=example;end",
+                "htmlText": null
+              }
+            ],
+            "itemCount": 2
+          }
+        },
+        "command": "clipboard.get"
+      },
+      "name": "structured"
+    },
+    {
+      "request": {
+        "args": {"timeoutMs": 5000},
+        "command": "clipboard.get"
+      },
+      "response": {
+        "result": "done",
+        "reason": "Null treated as empty using this read's admission sample",
+        "data": {"read": {
+          "startedMs": 100,
+          "attempted": true,
+          "emptyBasis": {
+            "sampleMs": 100,
+            "noteReturnedMs": 102,
+            "clipboardDeviceId": 0,
+            "keyguardShowing": false,
+            "noteStartedMs": 101,
+            "accepted": true,
+            "packageName": "com.android.shell",
+            "callerUid": 2000,
+            "userId": 0,
+            "readMode": 0,
+            "backgroundReadGranted": true,
+            "deviceLocked": false
+          },
+          "returnedClip": false,
+          "callReturned": true,
+          "returnedMs": 101
+        }},
+        "command": "clipboard.get"
+      },
+      "name": "empty-admitted"
+    },
+    {
+      "request": {
+        "args": {"timeoutMs": 5000},
+        "command": "clipboard.get"
+      },
+      "response": {
+        "result": "UNKNOWN",
+        "reason": "Null clipboard state has no current empty-state admission",
+        "data": {"read": {
+          "startedMs": 100,
+          "attempted": true,
+          "emptyBasis": {
+            "sampleMs": 100,
+            "noteReturnedMs": 102,
+            "clipboardDeviceId": 0,
+            "keyguardShowing": false,
+            "noteStartedMs": 101,
+            "accepted": false,
+            "packageName": "com.android.shell",
+            "callerUid": 2000,
+            "userId": 0,
+            "readMode": 1,
+            "backgroundReadGranted": true,
+            "deviceLocked": false
+          },
+          "returnedClip": false,
+          "callReturned": true,
+          "returnedMs": 101
+        }},
+        "command": "clipboard.get"
+      },
+      "name": "empty-unknown"
+    },
+    {
+      "request": {
+        "args": {
+          "timeoutMs": 5000,
+          "value": "text"
+        },
+        "command": "clipboard.set"
+      },
+      "response": {
+        "result": "done",
+        "data": {
+          "dispatchStarted": true,
+          "write": {
+            "attempted": true,
+            "callReturned": true
+          },
+          "readback": {
+            "startedMs": 100,
+            "attempted": true,
+            "returnedClip": true,
+            "callReturned": true,
+            "returnedMs": 101,
+            "verification": "matches"
+          }
+        },
+        "command": "clipboard.set"
+      },
+      "name": "set-matches"
+    },
+    {
+      "request": {
+        "args": {"timeoutMs": 5000},
+        "command": "clipboard.clear"
+      },
+      "response": {
+        "result": "UNKNOWN",
+        "reason": "Clipboard effect could not be verified",
+        "data": {
+          "dispatchStarted": true,
+          "write": {
+            "attempted": true,
+            "callReturned": true
+          },
+          "readback": {
+            "startedMs": 100,
+            "attempted": true,
+            "emptyBasis": {
+              "sampleMs": 100,
+              "noteReturnedMs": 102,
+              "clipboardDeviceId": 0,
+              "keyguardShowing": false,
+              "noteStartedMs": 101,
+              "accepted": false,
+              "packageName": "com.android.shell",
+              "callerUid": 2000,
+              "userId": 0,
+              "readMode": 1,
+              "backgroundReadGranted": true,
+              "deviceLocked": false
+            },
+            "returnedClip": false,
+            "callReturned": true,
+            "returnedMs": 101,
+            "verification": "unobservable"
+          }
+        },
+        "command": "clipboard.clear"
+      },
+      "name": "clear-unknown"
+    }
+  ],
   "nodeTargets": [
     {
       "node": {

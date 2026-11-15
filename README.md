@@ -104,6 +104,10 @@ focused field. Check the field and saved business state independently; do not
 repeat uncertain input. See [text input](skills/androidctl/input.md) for
 verification limits in Compose and decorated multiline web fields.
 
+Use `clipboard get/set/clear` for
+[clipboard structure and explicit writes](skills/androidctl/clipboard.md), without
+a UI capture.
+
 AndroidCtl's management screen and dialogs are hidden from ordinary screenshots,
 screen recordings and screen sharing, including captures by other tools.
 AndroidCtl also withholds its own management UI's accessibility content and

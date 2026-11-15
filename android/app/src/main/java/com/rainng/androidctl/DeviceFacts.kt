@@ -80,3 +80,12 @@ internal fun mainReadyForWorkDisplay(state: JSONObject) {
     }
 }
 
+internal fun clipboardLockFacts(current: () -> Unit): JSONObject {
+    current()
+    val user = HiddenApi.currentUser.invoke(null) as Int
+    current()
+    val keyguard = platform("window", HiddenApi.windowInterface, HiddenApi.keyguardLocked) as Boolean
+    current()
+    val locked = platform("trust", HiddenApi.trustInterface, HiddenApi.deviceLocked, user, Context.DEVICE_ID_DEFAULT) as Boolean
+    return json("sampleMs" to SystemClock.elapsedRealtime(), "userId" to user, "keyguardShowing" to keyguard, "deviceLocked" to locked)
+}

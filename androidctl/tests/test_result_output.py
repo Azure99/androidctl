@@ -632,6 +632,7 @@ def test_fill_without_device_step_results_keeps_compound_unknown_output(capsys):
     [
         ("click", None, "with read-only observations"),
         ("wait", None, "For a new sample, run snapshot"),
+        ("clipboard.get", None, "Read-only reply unavailable; query again"),
         ("open", "unexpectedTaskMove", "apps were moved to the virtual display"),
     ],
 )

@@ -145,6 +145,7 @@ def index_samples(section, samples, key="name"):
 
 
 CAPTURES = index_samples("captures", WIRE_CONTRACT["captures"])
+CLIPBOARD_RESULTS = index_samples("clipboardResults", WIRE_CONTRACT["clipboardResults"])
 COMPOUND_RESULTS = index_samples("compoundResults", WIRE_CONTRACT["compoundResults"])
 ACTION_RESULTS = index_samples("actionResults", WIRE_CONTRACT["actionResults"])
 WAIT_RESULTS = index_samples("waitResults", WIRE_CONTRACT["waitResults"])
@@ -1180,6 +1181,48 @@ def test_text_key_wire_keeps_actual_progress(name, capsys):
     if name == "type-unmappable":
         assert result.data["keys"]["attempted"] == 0
         assert result.data["dispatchStarted"] is False
+
+
+@pytest.mark.parametrize("name", sorted(CLIPBOARD_RESULTS))
+def test_clipboard_wire_preserves_structure_current_admission_and_write_receipts(
+    name, capsys
+):
+    sample = CLIPBOARD_RESULTS[name]
+    result = Result.model_validate(sample["response"])
+    before = result.wire()
+    ui_output.result_line(result, result.command, Output(), observed=False)
+    text = capsys.readouterr().out
+    receipt = parse_result_line(text)
+    assert "snapshot" not in text
+    assert "capture" not in result.data
+    assert "snapshotError" not in result.data
+    if name == "structured":
+        assert receipt["clipboard"] == "content"
+        assert "ClipData returned" in text
+        clip = result.data["clipboard"]
+        assert clip["itemCount"] == 2
+        assert clip["items"][0]["htmlText"] == "<b>first</b>"
+        assert clip["items"][1]["uri"] == "content://example/item"
+        assert "intent:#Intent" in text
+    elif name.startswith("empty-"):
+        assert result.data["read"]["returnedClip"] is False
+        basis = result.data["read"]["emptyBasis"]
+        assert basis["accepted"] is (name == "empty-admitted")
+        assert basis["backgroundReadGranted"] is True
+        assert basis["keyguardShowing"] is False
+        assert basis["deviceLocked"] is False
+        assert result.result == ("done" if name == "empty-admitted" else "UNKNOWN")
+        assert receipt["clipboard"] == (
+            "empty" if name == "empty-admitted" else "unavailable"
+        )
+        assert "clipboardReason" in receipt
+        assert "emptyBasis" not in text
+    else:
+        assert result.data["write"] == {"attempted": True, "callReturned": True}
+        assert result.data["readback"]["verification"] == (
+            "matches" if name == "set-matches" else "unobservable"
+        )
+    assert result.wire() == before
 
 
 @pytest.mark.parametrize("name", sorted(OPEN_ACTIONS))

@@ -4,6 +4,17 @@ Use `fill REF TEXT` for whole-field Unicode replacement. For insertion at a
 position/selection, use `type [REF] TEXT`.
 Fill's focus/submit and value rules are in [actions](actions.md#fill-and-checked-values).
 
+If `type` cannot map the text, use `fill` for whole-field replacement. Use the
+clipboard combination only for insertion into existing text. Continue only when
+this read's admission confirms an empty clipboard, or the complete contents are
+one plain-text item. Otherwise, explain that overwriting may lose content that
+cannot be restored to its original form, and ask the user before writing.
+For plain-text clipboard insertion, read and keep the original clipboard, use
+`clipboard set` to write the text, then `action REF --action-name paste` on the
+focused field advertising paste. Read the actual field value, then use
+`clipboard set` to write the original text back or `clipboard clear` if it was
+empty. These are separate commands; the caller performs the restoration.
+
 ## IME Action
 
 `ime REF` requests the already-focused original field's exposed IME action.

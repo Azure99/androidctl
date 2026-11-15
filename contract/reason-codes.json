@@ -22,6 +22,7 @@
   {"code": "changed", "category": "observe"},
   {"code": "checkPending", "category": "internal"},
   {"code": "chunk", "category": "report"},
+  {"code": "clipboardUnavailable", "category": "alternative"},
   {"code": "collectionLimit", "category": "internal"},
   {"code": "collectionProtocol", "category": "report"},
   {"code": "connectionBusy", "category": "retry"},

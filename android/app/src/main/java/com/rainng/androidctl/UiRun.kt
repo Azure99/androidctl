@@ -194,6 +194,7 @@ internal class UiRun(
     private fun missingFactReason(): String =
         when (command) {
             "wake", "apps" -> "Request budget exhausted before the $command receipt"
+            in ClipboardMethods.commands -> "Request budget exhausted before a clipboard receipt"
             else -> "Request budget exhausted; snapshot unavailable"
         }
 

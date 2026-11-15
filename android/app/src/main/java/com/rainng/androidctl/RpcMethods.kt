@@ -24,6 +24,7 @@ internal object RpcMethods {
     val SESSION_COMMANDS = setOf("session.open", "session.close", "session.takeover")
     val UI_COMMANDS =
         UI_READ_ONLY + DEVICE_UI_COMMANDS + SYSTEM_ACTIONS +
+            ClipboardMethods.commands +
             setOf(
                 "click",
                 "fill",
@@ -53,5 +54,6 @@ internal object RpcMethods {
             command in UI_COMMANDS &&
                 command != "wake" &&
                 command != "apps" &&
+                command !in ClipboardMethods.commands
         }
 }

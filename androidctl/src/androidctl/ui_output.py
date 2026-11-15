@@ -36,6 +36,13 @@ def predicate_summary(
 
 # Fields keep their declared order. Successful receipts omit failure-only facts.
 COMMAND_FIELDS: dict[str, tuple[tuple[str, ...], tuple[str, ...]]] = {
+    **dict.fromkeys(
+        CLIPBOARD_COMMANDS,
+        (
+            ("read", "clipboard", "write", "readback"),
+            ("read", "clipboard", "write", "readback"),
+        ),
+    ),
     "select": (
         ("beforeSelection", "afterSelection"),
         (
@@ -83,6 +90,9 @@ COMMAND_FIELDS: dict[str, tuple[tuple[str, ...], tuple[str, ...]]] = {
 def declared_field_facts(result: Result, command: str) -> list[str]:
     done_fields, other_fields = COMMAND_FIELDS[command]
     fields = done_fields if result.result == "done" else other_fields
+    render = (
+        structured_json
+        if command in CLIPBOARD_COMMANDS | NOTIFICATION_READS
         else compact
     )
     return [
@@ -145,6 +155,10 @@ def result_line(
     parts.extend(observed_target_facts(result.data))
     parts.extend(input_facts(result.data, concise_success=concise_success))
     parts.extend(action_callback_facts(result.data))
+    if command == "clipboard.get":
+        parts.extend(clipboard_get_facts(result))
+    elif command in CLIPBOARD_COMMANDS:
+        parts.extend(declared_field_facts(result, command))
     if command == "select":
         parts.extend(declared_field_facts(result, command))
     parts.extend(launch_facts(result, command))
@@ -175,6 +189,7 @@ def result_line(
     parts.extend(scroll_search_facts(result, command))
     parts.extend(completeness_facts(result))
     if (
+        command not in NOTIFICATION_READS | CLIPBOARD_COMMANDS | {"screenshot"}
         and not observed
         and (result.result != "not sent" or command in READ_ONLY_COMMANDS)
         and result.result in {"not sent", "failed", "UNKNOWN"}
@@ -208,6 +223,7 @@ def reason_facts(
     if (
         reason
         and (result.result != "done" or result.exit_code() != 0)
+        and command != "clipboard.get"
         and (not steps or all(reason != item.get("reason") for _, item, _ in steps))
     ):
         parts.append(display_name(reason, quoted=False))
@@ -396,6 +412,8 @@ def unknown_facts(result: Result, command: str) -> list[str]:
             "The launch already happened. Do not repeat it; tell the user which "
             "apps were moved to the virtual display"
             if result.error is not None and result.error.code == "unexpectedTaskMove"
+            else "Read-only reply unavailable; query again"
+            if command in NOTIFICATION_READS | {"clipboard.get"}
             else "Read-only reply unavailable; query again. "
             "For a new sample, run snapshot"
             if command in READ_ONLY_COMMANDS
@@ -532,6 +550,41 @@ def structured_json(value: Any) -> str:
         else char
         for char in compact(value)
     )
+
+
+def clipboard_get_facts(result: Result) -> list[str]:
+    read = result.data.get("read", {})
+    basis = read.get("emptyBasis", {})
+    clipboard = result.data.get("clipboard", {})
+    if read.get("returnedClip") is True:
+        state = "content"
+        reason = result.reason or (
+            "ClipData returned; structure is incomplete"
+            if clipboard.get("complete") is False
+            else "ClipData returned"
+        )
+    elif read.get("returnedClip") is False and basis.get("accepted") is True:
+        state = "empty"
+        reason = (
+            result.reason or "Null treated as empty using this read's admission sample"
+        )
+    else:
+        state = "unavailable"
+        error = read.get("error") or basis.get("error") or {}
+        reason = (
+            error.get("message")
+            or result.reason
+            or (result.error.message if result.error else None)
+            or (
+                "Null clipboard state has no current empty-state admission"
+                if read.get("returnedClip") is False
+                else "Clipboard read did not return a state"
+            )
+        )
+    facts = [f"clipboard={state}", "clipboardReason=" + structured_json(reason)]
+    if clipboard:
+        facts.append("content=" + structured_json(clipboard))
+    return facts
 
 
 def action_callback_facts(data: dict[str, Any]) -> list[str]:

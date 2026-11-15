@@ -114,6 +114,7 @@ class WireContractTest {
             "sessionManagementResults" to sessionManagementResults(),
             "wakeResults" to wakeContractSamples(),
             "textResults" to textResults(),
+            "clipboardResults" to clipboardContractSamples(),
             "waitResults" to waitResults(),
             "output" to outputChunks(),
             "shellCleanupFailure" to shellCleanupFailure(),
@@ -165,6 +166,7 @@ class WireContractTest {
             "sessionManagementResults",
             "wakeResults",
             "textResults",
+            "clipboardResults",
             "waitResults",
             "textFolding",
         )) {
