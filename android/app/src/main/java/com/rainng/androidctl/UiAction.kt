@@ -34,6 +34,7 @@ internal enum class UiAction(
             this == RANGE -> "set-progress"
             else -> wire
         }
+    val locatable: Boolean get() = this != RANGE
     val isScroll: Boolean
         get() =
             when (this) {

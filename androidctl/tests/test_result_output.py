@@ -424,6 +424,7 @@ def test_fill_without_device_step_results_keeps_compound_unknown_output(capsys):
     ("command", "error_code", "guidance"),
     [
         ("click", None, "with read-only observations"),
+        ("wait", None, "For a new sample, run snapshot"),
         ("open", "unexpectedTaskMove", "apps were moved to the virtual display"),
     ],
 )
@@ -1594,6 +1595,23 @@ def test_no_change_observed_wording_uses_only_the_device_fact(
         no_change is True
     )
     assert ("page may still be transitioning" in text) is (no_change is not True)
+    assert result.wire() == original
+
+
+@pytest.mark.parametrize("cutoff_stage", ["observation", "evaluation"])
+def test_wait_request_cutoff_stage_is_visible_without_altering_json(
+    capsys, cutoff_stage
+):
+    result = Result(
+        command="wait",
+        result="failed",
+        reason="Condition was not observed within the request budget",
+        data={"cutoffStage": cutoff_stage},
+    )
+    original = result.wire()
+    ui_output.result_line(result, "wait", Output())
+    receipt = parse_result_line(capsys.readouterr().out)
+    assert receipt["cutoffStage"] == cutoff_stage
     assert result.wire() == original
 
 

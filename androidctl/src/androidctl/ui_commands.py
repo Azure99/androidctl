@@ -388,11 +388,10 @@ def register(app: typer.Typer) -> None:
 
     @app.command(
         "wait",
-        cls=CliCommand,
-        help="Wait read-only for a text, app, absence, stability or change condition.",
+        cls=UiCommand,
+        help="Wait read-only for one condition.",
     )
     def wait(
-        ctx: typer.Context,
         contains: Annotated[
             str | None, typer.Option("--contains", help="Visible text substring.")
         ] = None,
@@ -400,13 +399,10 @@ def register(app: typer.Typer) -> None:
             str | None, typer.Option("--app", help="Active app package.")
         ] = None,
         gone: Annotated[
-            bool, typer.Option("--gone", help="No selector matches in a complete tree.")
-        ] = False,
-        idle: Annotated[
             bool,
             typer.Option(
-                "--idle",
-                help="Two complete samples with equal signatures and no loading.",
+                "--gone",
+                help="No matches in a complete tree, or two explicit-window absences.",
             ),
         ] = False,
         screen_change: Annotated[
@@ -421,53 +417,59 @@ def register(app: typer.Typer) -> None:
         identifier: Identifier = None,
         package: Package = None,
         window: Window = None,
+        windows: Windows = None,
+        all_windows: AllWindows = False,
         timeout: Timeout = DEFAULT_TIMEOUT_MS,
-        print_body: Print = False,
-    ) -> None:
-        if (
-            sum(
-                (
-                    contains is not None,
-                    package_name is not None,
-                    gone,
-                    idle,
-                    screen_change,
-                )
+        no_print: NoPrint = False,
+    ) -> UiInvocation:
+        fields = selector(role, name, text, identifier)
+        count = sum(
+            (
+                contains is not None,
+                package_name is not None,
+                gone,
+                screen_change,
+                bool(fields) and not gone,
             )
-            != 1
-            or contains == ""
-            or package_name == ""
-        ):
+        )
+        if gone and not fields:
             raise Fault(
                 "arguments",
-                "Provide exactly one nonempty condition: "
-                "--contains, --app, --gone, --idle or --screen-change",
+                "--gone requires at least one selector field; "
+                "for example, androidctl wait --gone --name Loading",
             )
-        fields = selector(role, name, text, identifier)
-        if gone and not fields:
-            raise Fault("arguments", "--gone requires at least one selector field")
-        if fields and not gone:
-            raise Fault("arguments", "Selector fields require --gone")
+        if count > 1:
+            raise Fault(
+                "arguments",
+                "Provide only one wait condition; "
+                "inspect examples with androidctl wait --help",
+            )
+        if count != 1 or contains == "" or package_name == "":
+            raise Fault(
+                "arguments",
+                "Provide one nonempty wait condition; "
+                "for example, androidctl wait --contains Ready",
+            )
+        condition: dict[str, Any] = (
+            {"text": contains}
+            if contains is not None
+            else {"app": package_name}
+            if package_name is not None
+            else {"gone": True, "selector": fields}
+            if gone
+            else {"screenChange": True}
+            if screen_change
+            else {"selector": fields}
+        )
 
-        execute(
-            ctx,
+        return UiInvocation(
             "wait",
             {
-                **(
-                    {"text": contains}
-                    if contains is not None
-                    else {"app": package_name}
-                    if package_name is not None
-                    else {"gone": True, "selector": fields}
-                    if gone
-                    else {"idle": True}
-                    if idle
-                    else {"screenChange": True}
-                ),
-                "scope": scope(package, window),
+                **condition,
+                "scope": scope(package, window, windows, all_windows),
                 "timeoutMs": timeout,
             },
-            View(print_body=print_body),
+            View(print_body=False if no_print else None),
         )
 
     @app.command(
@@ -517,17 +519,18 @@ def register(app: typer.Typer) -> None:
 
     @app.command(
         "locate",
-        cls=CliCommand,
+        cls=UiCommand,
         help="Wait for a unique, visible, enabled target supporting the action.",
     )
     def locate(
-        ctx: typer.Context,
         role: Role = None,
         name: Name = None,
         text: Text = None,
         identifier: Identifier = None,
         package: Package = None,
         window: Window = None,
+        windows: Windows = None,
+        all_windows: AllWindows = False,
         action: Annotated[
             str,
             typer.Option(
@@ -535,18 +538,36 @@ def register(app: typer.Typer) -> None:
             ),
         ] = "click",
         timeout: Timeout = DEFAULT_TIMEOUT_MS,
-        print_body: Print = False,
-    ) -> None:
+        all_nodes: AllNodes = False,
+        boxes: Boxes = False,
+        depth: Depth = None,
+        interactive: Interactive = False,
+        max_chars: MaxChars = None,
+        print_body: Print = None,
+    ) -> UiInvocation:
         if action not in LOCATE_ACTIONS:
-            raise Fault("arguments", "Use --action " + "|".join(LOCATE_ACTIONS))
+            raise Fault(
+                "arguments",
+                "Use --action "
+                + "|".join(LOCATE_ACTIONS)
+                + "; for example, --action click",
+            )
         args = target(
-            None, selector(role, name, text, identifier), scope(package, window)
+            None,
+            selector(role, name, text, identifier),
+            scope(package, window, windows, all_windows),
         )
-        execute(
-            ctx,
+        return UiInvocation(
             "locate",
             {**args, "action": action, "timeoutMs": timeout},
-            View(print_body=print_body),
+            View(
+                all_nodes=all_nodes,
+                boxes=boxes,
+                depth=depth,
+                interactive=interactive,
+                max_chars=max_chars,
+                print_body=print_body,
+            ),
         )
 
     def add_action(command: str, help_text: str) -> None:

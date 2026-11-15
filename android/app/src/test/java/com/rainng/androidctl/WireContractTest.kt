@@ -118,6 +118,15 @@ class WireContractTest {
             "fileFailures" to fileFailures(),
             "vocabulary" to selectorVocabulary(),
             "entityForms" to entityForms,
+            "textFolding" to
+                JSONArray(
+                    listOf(
+                        "compatibility" to "Ｒｅａｄｙ",
+                        "case-fold" to "Straße",
+                        "dash-space" to "  A—B\tC  ",
+                        "punctuation" to "A_B/C",
+                    ).map { (name, input) -> json("name" to name, "input" to input, "folded" to UiCondition.folded(input)) },
+                ),
             "limits" to limits,
             "queryMethods" to JSONArray(RpcMethods.QUERY_METHODS.sorted()),
             "sessionKinds" to JSONArray(DisplayKind.entries.map { it.wire }),
@@ -153,6 +162,8 @@ class WireContractTest {
             "sessionResults",
             "sessionManagementResults",
             "wakeResults",
+            "waitResults",
+            "textFolding",
         )) {
             compareNamedSamples(section, fixture.getJSONArray(section), produced.getJSONArray(section))
         }
@@ -377,10 +388,16 @@ class WireContractTest {
             )
         for ((node, expected) in samples) assertEquals(expected, UiSemantics.role(node))
         val roles = Role.entries.map { it.wire }.sorted()
-        val actions = UiAction.entries.map { it.wire }.sorted()
+        val actions =
+            UiAction.entries
+                .filter { it.locatable }
+                .map { it.wire }
+                .sorted()
         UiAction.entries.forEach { assertTrue(it.platformId > 0) }
-        return json("roles" to JSONArray(roles), "actions" to JSONArray(actions))
+        return json(
             "roles" to JSONArray(roles),
+            "actions" to JSONArray(actions),
+        )
     }
 
     private fun fields(value: JSONObject): Set<String> = value.keys().asSequence().toSet()
@@ -674,63 +691,69 @@ class WireContractTest {
             UiSemantics.project(listOf(target))
             return json(
                 "sequence" to sequence,
+                "finishedMs" to 1000,
                 "partial" to false,
                 "connection" to 1,
-                "scope" to json("window" to 1),
-                "windows" to JSONArray(),
+                "target" to json("displayId" to 0),
+                "scope" to rootScope(),
+                "windows" to JSONArray(listOf(observedWindow(target.getInt("windowId")))),
+                "selectionScope" to JSONObject(),
                 "nodes" to JSONArray(listOf(target)),
             )
         }
         val ready = node("e1", "Ready")
-        val loading = node("e1").put("className", "android.widget.ProgressBar")
         val gone = json("gone" to true, "selector" to json("text" to "Saving"))
+        val goneSessions = Sessions({ 0L }) { }
+        val goneDelivery = UiDelivery(goneSessions, "contract-worker")
+        val goneLease = goneSessions.openForTest(SessionOwner("pair", "task", "host"))
+        val goneWait = UiWait(gone)
+        val goneRun = contractRun("wait", gone)
+        goneRun.remember(goneWait.start(goneDelivery, goneLease, null, computedAtMs = 1500L))
+        goneRun.remember(goneWait.observe(tree(ready), goneRun.budget))
         val results =
-            JSONArray(
-                listOf(
-                    Triple("gone-absent", gone, listOf(tree(ready))),
-                    Triple("idle-loading", json("idle" to true), listOf(tree(loading), tree(copy(loading), sequence = 2))),
-                ).map { (name, args, observations) ->
-                    val sessions = Sessions({ 0L }, {})
-                    val delivery = UiDelivery(sessions, "contract-worker")
-                    val lease = sessions.acquire(SessionOwner("pair", "task", "host"))
-                    val wait = UiWait(args)
-                    val run = contractRun("wait", args)
-                    run.remember(wait.start(delivery, lease, null))
-                    for (tree in observations) run.remember(wait.observe(tree))
-                    json(
-                        "name" to name,
-                        "request" to json("command" to "wait", "args" to copy(args)),
-                        "response" to run.response(),
-                    )
-                },
+            JSONArray().put(
+                json(
+                    "name" to "gone-absent",
+                    "request" to json("command" to "wait", "args" to copy(gone)),
+                    "response" to goneRun.response(),
+                ),
             )
+        val invalidArgs = json("text" to "")
+        val invalidCondition = assertThrows(Rejected::class.java) { UiWait(invalidArgs) }
+        results.put(
+            json(
+                "name" to "invalid-condition",
+                "request" to json("command" to "wait", "args" to invalidArgs),
+                "response" to contractRun("wait", invalidArgs).failure(invalidCondition),
+            ),
+        )
         for (name in listOf(
             "screen-change-cross-window",
             "screen-change-scope-mismatch",
         )) {
-            val sessions = Sessions({ 0L }, {})
+            val sessions = Sessions({ 0L }) { }
             val delivery = UiDelivery(sessions, "worker")
-            val lease = sessions.acquire(SessionOwner("pair", "task", "host"))
+            val lease = sessions.openForTest(SessionOwner("pair", "task", "host"))
             val args =
                 json(
                     "screenChange" to true,
                     "scope" to if (name == "screen-change-scope-mismatch") json("window" to 1) else JSONObject(),
                 )
-            val run = UiRun("wait", lease, args, UiBudget(5000) { 0 })
+            val run = UiRun("wait", lease, args, UiBudget(5000) { 1500L })
             val wait = UiWait(args)
             val before =
                 tree(node("e1", "Before"))
                     .put("selectionScope", JSONObject())
-                    .put("scope", json("window" to 1, "package" to "fixture"))
-            delivery.createCapture(lease, UiDelivery.prepareTree(before), false)
-            val initial = wait.start(delivery, lease, before)
+                    .put("scope", rootScope())
+            delivery.createCapture(lease, before, false, run.budget)
+            val initial = wait.start(delivery, lease, before, computedAtMs = 1500L)
             run.remember(initial)
             if (initial.getString("result") != Outcome.NOT_SENT) {
                 val after =
                     tree(node("e1", "After").put("windowId", 2), sequence = 2)
                         .put("selectionScope", JSONObject())
-                        .put("scope", json("window" to 2, "package" to "other"))
-                run.remember(wait.observe(after))
+                        .put("scope", rootScope(2, "other"))
+                run.remember(wait.observe(after, run.budget))
             }
             results.put(
                 json(
@@ -740,7 +763,115 @@ class WireContractTest {
                 ),
             )
         }
+        val static = node("static", "Create new contact").put("enabled", false)
+        val sample = sampledTree(sequence = 7, nodes = listOf(static))
+        UiSemantics.project(listOf(static))
+        UiRefs(300).replace(sample)
+        val selectorArgs = json("selector" to json("name" to "Create new contact"))
+        val selectorRun = contractRun("wait", selectorArgs)
+        selectorRun.remember(UiWait(selectorArgs).observe(sample, selectorRun.budget))
+        results.put(
+            json(
+                "name" to "selector-static",
+                "request" to json("command" to "wait", "args" to selectorArgs),
+                "response" to selectorRun.response(),
+            ),
+        )
+        val nodes =
+            listOf(
+                node("root"),
+                node("first", "Ready", "root"),
+                node("second", "Ready", "root"),
+                node("hidden", "Ready", "root").put("visible", false),
+            )
+        UiSemantics.project(nodes)
+        val multiple =
+            sampledTree(sequence = 11, nodes = nodes)
+                .put("partial", true)
+                .put("missing", JSONArray(listOf(json("reason" to "nodeLimit"))))
+        UiRefs(400).replace(multiple)
+        for ((name, args, observations) in listOf(
+            Triple("selector-multiple-partial", json("selector" to json("name" to "Ready")), listOf(multiple)),
+            Triple(
+                "gone-repeated-node-limit",
+                json("gone" to true, "selector" to json("name" to "Ready")),
+                listOf(multiple, copy(multiple).put("sequence", 12)),
+            ),
+        )) {
+            val run = contractRun("wait", args)
+            val wait = UiWait(args)
+            for (observation in observations) run.remember(wait.observe(observation, run.budget))
+            results.put(json("name" to name, "request" to json("command" to "wait", "args" to args), "response" to run.response()))
+        }
+        val sessions = Sessions({ 0L }) { }
+        val delivery = UiDelivery(sessions, "worker")
+        val lease = sessions.openForTest(SessionOwner("pair", "task", "host"))
+        val directoryBefore =
+            sampledTree(nodes = listOf(node("root", "Ready"))).put("finishedMs", 1000).put("windows", JSONArray(listOf(observedWindow())))
+        UiSemantics.project(directoryBefore.getJSONArray("nodes").objects())
+        delivery.createCapture(lease, directoryBefore, false, UiBudget(5000) { 0L })
+        val directoryArgs = json("screenChange" to true)
+        val directoryWait = UiWait(directoryArgs)
+        directoryWait.start(delivery, lease, directoryBefore, computedAtMs = 1500L)
+        val directoryAfter =
+            copy(directoryBefore).put("sequence", 2).put(
+                "treeProblem",
+                json(
+                    "code" to "scopeUnknown",
+                    "message" to "No unique active window",
+                ),
+            )
+        directoryAfter.remove("nodes")
+        directoryAfter.remove("scope")
+        directoryAfter.getJSONArray("windows").put(observedWindow(2))
+        val signals = UiSignals(1, "androidctl")
+        val directoryResult =
+            directoryWait.observe(
+                UiSample(directoryAfter, UiCheck(signals, signals.beforeCheck(null))),
+                UiBudget(5000) { 1500L },
+            )
+        results.put(
+            json(
+                "name" to "screen-change-directory-without-scope",
+                "request" to json("command" to "wait", "args" to directoryArgs),
+                "response" to directoryResult,
+            ),
+        )
+        results.put(windowAbsenceResult())
         return results
+    }
+
+    private fun windowAbsenceResult(): JSONObject {
+        val sessions = Sessions({ 0L }) { }
+        val owner = SessionOwner("pair", "task", "host")
+        val lease = sessions.openForTest(owner)
+        val delivery = UiDelivery(sessions, "absence")
+        val args = json("gone" to true, "selector" to json("text" to "Saving"), "scope" to json("window" to 1))
+        val run = UiRun("wait", lease, args, UiBudget(5000) { 1500L })
+        val wait = UiWait(args)
+        val signals = UiSignals(1, "androidctl")
+        for (sequence in 1..2) {
+            val observation = absentWindowObservation(sequence)
+            run.recordSample(observation)
+            run.remember(wait.observe(UiSample(observation, UiCheck(signals, signals.beforeCheck(1))), run.budget))
+        }
+        val observation = requireNotNull(run.observation)
+        val capture = delivery.createCapture(lease, observation, false, run.budget)
+        val answer = run.response()
+        val data = answer.getJSONObject("data")
+        data.put("samples", run.samples).put("capture", capture).put("artifacts", delivery.describe(lease, capture))
+        UiPublication.attachSnapshotProblem(run, data)
+        UiPublication.reportSnapshotDelivery(run, answer, observation, false, null)
+        return json(
+            "name" to "gone-window-absent",
+            "request" to json("command" to "wait", "args" to args),
+            "response" to answer,
+            "treeRead" to
+                delivery.read(
+                    owner,
+                    json("capture" to capture, "kind" to "tree", "offset" to 0),
+                ),
+        )
     }
 
     private fun actionResults(): JSONArray {

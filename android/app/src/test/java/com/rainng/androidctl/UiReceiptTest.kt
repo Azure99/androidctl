@@ -34,6 +34,27 @@ class UiReceiptTest {
         }
     }
 
+    @Test fun matchedWaitTextIsSummarizedWithoutChangingTheMatchingOutcome() {
+        val matchedText = "Ready" + "\u0001".repeat(65531)
+        assertEquals(Limits.TEXT_BYTES, matchedText.toByteArray().size)
+        // This tests the public receipt projection; Android ICU text matching requires a device.
+        val wait =
+            outcome(
+                "wait",
+                data =
+                    json(
+                        "predicate" to json("condition" to "text", "field" to "text", "windowId" to 1, "matchedText" to matchedText),
+                    ),
+            )
+        val delivered = JSONObject(encodeWorkerResult(wait)).getJSONObject("result")
+        val predicate = delivered.getJSONObject("data").getJSONObject("predicate")
+        assertEquals(Outcome.DONE, delivered.getString("result"))
+        assertEquals("text", predicate.getString("condition"))
+        assertFalse(predicate.has("matchedText"))
+        assertTrue(predicate.has("matchedTextSummary"))
+        assertEquals(matchedText, wait.getJSONObject("data").getJSONObject("predicate").getString("matchedText"))
+    }
+
     @Test fun longStateDescriptionIsSummarizedOnlyAtTheOuterLimit() {
         val field = node("e1").put("checked", "true").put("stateDescription", "\u0001".repeat(65536))
         val receipt = UiVerification.verifiedResult(outcome("check"), UiVerification.evaluate(UiAction.CHECK, json(), field))

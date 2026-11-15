@@ -60,6 +60,32 @@ class UiActionsTest {
         backend.snapshots.close(null)
     }
 
+    @Test fun rangeRemainsOutsideTheWorkerLocateGrammar() {
+        val backend = UiBackend(TestContext(), Sessions({ 0L }) { }, "worker")
+        val run =
+            UiRun(
+                "locate",
+                Lease(1, SessionOwner("pair", "task", "host"), 0, Sessions.DEFAULT_IDLE_MS),
+                json("action" to "range"),
+                UiBudget(5000) { 0L },
+            )
+        val explicitRange = assertThrows(Rejected::class.java) { UiActions(backend).locate(run) }
+        assertEquals("arguments", explicitRange.code)
+        assertEquals("action", explicitRange.argument)
+        assertEquals("locate does not support range; use its explicit REF command", explicitRange.message)
+        run.args.put("action", "not-an-action")
+        val unknown = assertThrows(Rejected::class.java) { UiActions(backend).locate(run) }
+        assertEquals("arguments", unknown.code)
+        assertEquals("action", unknown.argument)
+        val allowed =
+            unknown.message
+                .orEmpty()
+                .substringAfter("; use ")
+                .split("|")
+        assertFalse("range" in allowed)
+        assertEquals(true, "click" in allowed)
+    }
+
     private class TestContext : ContextWrapper(null) {
         override fun getPackageName(): String = "androidctl"
 

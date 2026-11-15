@@ -145,8 +145,6 @@ class CaptureMetadata(NamedTuple):
             parts.append("step results=unknown")
     for step, item, default_action in steps:
         parts.append(step_facts(step, item, default_action, result.result))
-    if result.data.get("predicate"):
-        parts.append("match=" + compact(result.data["predicate"]))
     if "imagePath" in result.data:
         image = result.data["image"]
         parts.append(f"imageSize={image['width']} x {image['height']} px")
@@ -613,6 +611,17 @@ def projection_options(view: View) -> dict[str, Any]:
     }
 
 
+def is_node_wait_success(command: str, result: Result) -> bool:
+    return (
+        command == "wait"
+        and result.result == "done"
+        and result.data.get("predicate", {}).get("condition") in {"selector", "text"}
+    )
+
+
+def observation_body_needed(command: str, result: Result) -> bool:
+    if command == "wait" and result.result == "done":
+        return is_node_wait_success(command, result)
     return (
         result.result != "not sent"
         or command in READ_ONLY_COMMANDS
@@ -636,6 +645,8 @@ def deliver(
     body = None
     summary = None
     tree_delivered = observation is not None and observation.get("tree") is not None
+    predicate = result.data.get("predicate", {})
+    node_wait = is_node_wait_success(command, result)
     windows_delivered = (
         observation is not None and observation.get("windows") is not None
     )
@@ -656,6 +667,7 @@ def deliver(
                     )
                     if key in result.data
                 },
+                wait_predicate=predicate if node_wait else None,
             )
             for field, value in rendered.facts.items():
                 if field == "snapshotError":
@@ -714,6 +726,7 @@ def render_observation(
     *,
     source: dict[str, Any],
     image: dict[str, Any] | None,
+    wait_predicate: dict[str, Any] | None = None,
 ) -> RenderedObservation:
     facts: dict[str, Any] = {}
     summary = None
@@ -722,8 +735,22 @@ def render_observation(
         tree = observation.get("tree")
         elements: list[ui_view.ProjectionNode] = []
         if tree is None:
+            if wait_predicate is not None:
+                raise Fault(
+                    "captureUnavailable",
+                    "The successful wait's matched node observation is unavailable",
+                )
             if view.ref is not None or view.query is not None:
                 facts["snapshotError"] = "Node observation is unavailable"
+        elif wait_predicate is not None:
+            sequence = wait_predicate.get("sequence")
+            if type(sequence) is not int or sequence != tree["source"]["sequence"]:
+                raise Fault(
+                    "captureMismatch",
+                    "Wait matches and the returned observation "
+                    "come from different samples",
+                )
+            elements = ui_view.matched_nodes(tree, wait_predicate.get("refs") or [])
         elif not view.raw or view.query is not None or view.ref is not None:
             try:
                 elements, match_count = ui_view.observation_nodes(
@@ -974,6 +1001,8 @@ def finish_delivery_result(
                 or result.data.get("windowsError")
                 or "Observation file was not delivered"
             )
+    node_wait = is_node_wait_success(command, result)
+    observation_requested = view.out is not None or view.print_body is True or node_wait
     if (
         observation_requested
         and not observation_delivered

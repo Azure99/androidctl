@@ -399,7 +399,41 @@ def project(
 
 def folded(value: str) -> str:
     return " ".join(
-        unicodedata.normalize("NFKC", value).casefold().replace("-", " ").split()
+        "".join(
+            " " if unicodedata.category(char) == "Pd" else char
+            for char in unicodedata.normalize("NFKC", value).casefold()
+        ).split()
+    )
+
+
+def matched_nodes(tree: dict[str, Any], refs: list[str]) -> list[ProjectionNode]:
+    if (
+        not isinstance(refs, list)
+        or not refs
+        or any(not isinstance(ref, str) for ref in refs)
+    ):
+        raise Fault(
+            "captureMismatch", "A successful node wait requires its actual matched refs"
+        )
+    by_ref = {node["ref"]: node for node in tree["nodes"]}
+    included: set[str] = set()
+    pending = list(refs)
+    while pending:
+        ref = pending.pop()
+        if ref in included:
+            continue
+        if ref not in by_ref:
+            raise Fault(
+                "captureMismatch",
+                "Wait matched node or ancestor is absent "
+                "from the returned observation: " + ref,
+            )
+        included.add(ref)
+        if parent := fact(by_ref[ref], "parent"):
+            pending.append(parent)
+    return project(
+        {**tree, "nodes": [node for node in tree["nodes"] if node["ref"] in included]},
+        search=True,
     )
 
 

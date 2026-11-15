@@ -667,6 +667,27 @@ def test_action_and_reading_help_describe_only_their_own_options():
 
 
 @pytest.mark.parametrize(
+    ("arguments", "hint"),
+    [
+        (
+            ["wait", "--contains", "a", "--app", "example.app"],
+            "only one wait condition",
+        ),
+        (["wait", "--gone", "--contains", "x"], "--gone requires"),
+        (["wait", "--contains", ""], "nonempty wait condition"),
+    ],
+)
+def test_invalid_conditions_and_negative_notification_keys_offer_specific_fixes(
+    monkeypatch, capsys, arguments, hint
+):
+    run_main(monkeypatch, ["--json", *arguments])
+    result = json.loads(capsys.readouterr().out)
+    assert result["result"] == "not sent"
+    assert result["error"]["code"] == "arguments"
+    assert hint in result["reason"]
+
+
+@pytest.mark.parametrize(
     "scope_args",
     [
         ["--in", "com.x"],
@@ -879,6 +900,8 @@ def test_pair_syntax_is_checked_before_daemon_and_preserves_leading_zeros(
 @pytest.mark.parametrize(
     ("arguments", "option"),
     [
+        (["wait", "--idle"], "--idle"),
+        (["wait", "--any-of", '[{"text":"Ready"}]'], "--any-of"),
         (["open", "--extra", "string:name=value"], "--extra"),
         (["--install-completion", "bash"], "--install-completion"),
         (["--show-completion", "bash"], "--show-completion"),

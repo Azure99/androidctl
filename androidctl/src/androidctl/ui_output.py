@@ -12,6 +12,25 @@ from .protocol import CLIPBOARD_COMMANDS, NOTIFICATION_READS, READ_ONLY_COMMANDS
 
 
 
+def predicate_summary(
+    predicate: dict[str, Any], *, concise: bool = False
+) -> dict[str, Any]:
+    summary = dict(predicate)
+    summary.pop("baselineAgeMs", None)
+    if concise:
+        for field in (
+            "sequence",
+            "sampleMs",
+            "baselineSequence",
+            "baselineFinishedMs",
+            "baselineComputedAtMs",
+            "observations",
+        ):
+            summary.pop(field, None)
+    if isinstance(refs := predicate.get("refs"), list):
+        summary["refs"] = refs[:20]
+        summary.setdefault("matches", len(refs))
+    return summary
 
 
 # Fields keep their declared order. Successful receipts omit failure-only facts.
@@ -36,6 +55,7 @@ COMMAND_FIELDS: dict[str, tuple[tuple[str, ...], tuple[str, ...]]] = {
             "taskMovement",
         ),
     ),
+    "wait": (("cutoffStage",), ("cutoffStage",)),
 }
 
 
@@ -89,6 +109,15 @@ def result_line(
     parts.extend(input_facts(result.data, concise_success=concise_success))
     parts.extend(action_callback_facts(result.data))
     parts.extend(launch_facts(result, command))
+    if result.data.get("predicate"):
+        predicate = result.data["predicate"]
+        if (
+        parts.append(
+            "match="
+            + compact(predicate_summary(predicate, concise=result.result == "done"))
+        )
+    if command == "wait":
+        parts.extend(declared_field_facts(result, command))
     parts.extend(completeness_facts(result))
     if (
         and not observed

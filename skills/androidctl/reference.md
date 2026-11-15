@@ -116,8 +116,6 @@ Durations use nonnegative integers with ms/s/m/h; only 0 may omit the unit.
 | Shell/transfer --run | 1ms–10m. |
 | Shell/transfer/job get --wait | 0–60s; job get defaults to 0. Expiry does not cancel. |
 
-`locate` waits for the target's direct action readiness; check/uncheck can also use
-a qualified suggested row.
 `scroll` accepts `forward`, `backward`, `up`, `down`, `left` or `right`; omitted
 direction defaults to `forward`.
 
@@ -213,41 +211,6 @@ input-focus window. Without a ref it is global and rejects scope. Platform input
 and animation waits can exceed the budget, and effects can arrive after UNKNOWN;
 they do not revise that result or authorize repetition. Key completion does not
 verify animation completion or the App's business result.
-
-`wait` accepts exactly one of `--contains`, `--app`, `--gone`, `--idle` or
-`--screen-change`.
-The positive text condition uses visible
-text/descriptions/state descriptions, excluding hints and unknown fields, with
-NFKC/whitespace/case/hyphen normalization also used by `find`. A reliable partial
-match can succeed with that sample attached; only failed collection can attach
-explicitly cached facts. An admitted wait whose sampling budget expires is failed,
-even without a first observation.
-
-`--gone` requires at least one exact selector field (`--role`, `--name`, `--id`,
-`--text`). It succeeds only when a complete tree has zero true or unknown selector
-matches; invisible nodes do not match. A missing explicit window is a collection
-failure, not an empty tree. Selector fields are accepted only with `--gone`;
-`--contains` is a normalized substring condition, while selector `--text` is exact.
-
-`--idle` requires two consecutive complete trees with the same signature and no
-recognized loading indicator. A partial tree, collection failure or loading sample
-breaks that sequence. This describes tree stability; silent work or Canvas animation
-may continue. `data.predicate` retains the last sampled judgment on expiry: gone
-reports matches/unknown/complete, and idle reports sequence/complete/loading/stable.
-
-`--screen-change` compares complete new samples with the same session's current
-complete published capture. Downloading the capture is not required. Missing or
-partial baselines and a different collection policy are rejected as not sent before
-sampling; after reopening a session, take a new snapshot first. Collection policy
-comes from the original sampling input: default active scope can cross Activity or
-app, `--in PACKAGE` permits another window of that package, and `--window ID` fixes
-the window. Use the same policy for the baseline and wait. An admitted wait that
-only sees partial or unchanged samples, or collection failures, ends failed.
-Its predicate keeps `baseline=published`, `baselineCapture`, `baselineSequence`,
-`selectionScope`, the baseline's actual `scope` and the last sample's `sequence`,
-`complete` and `currentScope`.
-Without a new sample, only the admitted baseline facts are known. A changed tree
-can precede business readiness; verify the result needed for the next action.
 
 Read actual saved content before relying on it; expand the same file when the
 host's display is truncated. If a decision depends on a new PNG, wait for the image

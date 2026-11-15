@@ -6,6 +6,8 @@ ktlintGradle = "14.1.0"
 detekt = "1.23.8"
 coreKtx = "1.18.0"
 junit = "4.13.2"
+# JVM text tests use Android 14/API 34's ICU version, per developer.android.com/guide/topics/resources/internationalization.
+icu4j = "72.1"
 activityCompose = "1.13.0"
 composeBom = "2026.03.00"
 json = "20251224"
@@ -17,6 +19,7 @@ websocket = "1.6.0"
 [libraries]
 androidx-core-ktx = { group = "androidx.core", name = "core-ktx", version.ref = "coreKtx" }
 junit = { group = "junit", name = "junit", version.ref = "junit" }
+icu4j = { group = "com.ibm.icu", name = "icu4j", version.ref = "icu4j" }
 androidx-activity-compose = { group = "androidx.activity", name = "activity-compose", version.ref = "activityCompose" }
 androidx-compose-bom = { group = "androidx.compose", name = "compose-bom", version.ref = "composeBom" }
 androidx-compose-ui = { group = "androidx.compose.ui", name = "ui" }

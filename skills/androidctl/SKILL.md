@@ -92,6 +92,8 @@ the rejected REF was not verified in that sample.
 Partial sampling can establish positive facts, but cannot prove absence.
 On long web pages, use the browser's Find in page to reach the target, then read it.
 Selector rejections report sampling gaps and observed candidates.
+After opening a web page, take a `snapshot` before waiting for text. Wait for
+visible business content; a complete sample alone is insufficient.
 
 Text results save the full body in `.txt`. Bodies over 64 KiB of UTF-8 text print
 a summary and file path; smaller bodies print in full.
@@ -137,16 +139,6 @@ entered dispatch; each fill step keeps its own `selected` and `sent` facts.
 Missing facts do not mean false.
 Read focus/fill/submit independently, including verification and `actualValue`.
 Use `--json` for the [complete result fields](reference.md#json-field-guide).
-
-Prefer positive business conditions, such as `wait --contains "Order confirmed"`
-or `wait --app PACKAGE`. Read the result area: an input echo alone is insufficient.
-`wait --gone --text "Saving"` requires a complete sample with zero true or unknown
-selector matches among nodes reported visible; it does not prove pixel absence.
-`wait --idle` requires complete stable samples, which can still precede business
-readiness.
-`wait --screen-change` compares against the session's preceding complete published
-observation; retain its collection policy. Missing/partial baselines or changed
-scope are rejected. Use exactly one wait condition.
 
 Do not repeat a done action for an unchanged/partial observation or nonzero exit.
 The main result and process exit describe different facts;

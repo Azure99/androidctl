@@ -44,6 +44,13 @@ inspect scope before choosing another input. For [node touch](#node-touch), it c
 instead identify a higher window covering the touch point. Tree drawing-order
 overlap is only a hint, not a precise hit test for arbitrary overlays.
 
+`locate` waits for a unique directly actionable target without dispatching it:
+
+```sh
+androidctl locate --role button --name "Save" --action click
+androidctl click e15
+```
+
 Locate does not lock the target. Rejected actions normally print a receipt;
 only a refusal following a successful fresh ref-repair read includes its new tree.
 Read the rejection's advice and any attached new tree first. To inspect a still-valid

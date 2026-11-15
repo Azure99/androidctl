@@ -36,7 +36,21 @@ internal class UiActions(
     private val ui: UiBackend,
 ) {
     fun locate(run: UiRun): JSONObject {
-        val action = UiAction.parse(run.args.getString("action"))
+        val requested = run.args.getString("action")
+        val action =
+            UiAction.entries.firstOrNull { it.wire == requested }
+                ?: throw Rejected(
+                    "arguments",
+                    "Unsupported action: $requested; use ${UiAction.entries.filter { it.locatable }.joinToString("|") { it.wire }}",
+                    argument = "action",
+                )
+        if (!action.locatable) {
+            throw Rejected(
+                "arguments",
+                "locate does not support ${action.wire}; use its explicit REF command",
+                argument = "action",
+            )
+        }
         val target = run.measure("preWaitMs") { selected(run, action) }
         return outcome(
             "locate",
@@ -730,6 +744,11 @@ internal class UiActions(
         val target =
             matches.targets.singleOrNull()
                 ?: return "No target matches the selector in the complete observation" + UiAdvice.directionAdvice(action, null)
+        if (run.command != "locate") return null
+        UiAdvice.checkAdvice(tree, target, action)
+        val condition = action.notReadyReason(target) ?: return null
+        return "Unique target is not ready for ${action.wire}: $condition" +
+            UiAdvice.visibilityAdvice(target) + UiAdvice.directionAdvice(action, target)
     }
 
     internal fun readOriginal(

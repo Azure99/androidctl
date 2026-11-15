@@ -151,6 +151,46 @@ ordinary observation deadline for collection and retries. Two identical complete
 without an App window can end sampling; unavailable App roots are not empty trees.
 Back/home/recents and keys without REF keep their ordinary observation cap.
 
+## Waiting
+
+Wait is read-only and accepts one condition, with shared scope/timeout:
+
+```sh
+androidctl wait --contains "Ready"
+androidctl wait --role button --name "Save"
+androidctl wait --gone --name "Loading"
+androidctl wait --app example.package
+androidctl wait --screen-change
+```
+
+Contains matches visible text/descriptions/state descriptions, excluding hints
+and unknown fields, with NFKC/case/whitespace/hyphen normalization. Selector
+fields remain exact. Positive waits can succeed on reliable matches in a partial
+sample and need neither uniqueness nor action readiness. Offscreen nodes cannot
+confirm arrival. Node waits return their actual matches and ancestor paths.
+`data.predicate.refs` can include unavailable refs; consult the body's ref status.
+Unknown visible text facts can leave a negative text check incomplete.
+
+Gone requires selector fields and a complete tree with zero true or unknown
+matches. With a single --window, two consecutive successful directories omitting
+that window also satisfy it with `basis=windowAbsent`; this proves observation
+absence, not destruction.
+
+Screen-change requires the same session's current complete published tree and
+matching normalized scope policy. Reopening needs a fresh snapshot; a newer
+partial tree cannot reuse an older complete baseline. Directory changes can
+satisfy it even when content is unreadable. Image-only screenshots preserve an
+existing matching tree baseline but create none themselves.
+
+Unmet gone waits stop after two consecutive samples hit the same node/byte
+or three-second collection limit; `collectionCutoff` distinguishes a collection
+limit from a request or settle cutoff. Other conditions continue within the
+request budget. Node-match receipts show up to 20 refs and the total; JSON retains
+all refs.
+Successful non-node waits print status without a body/file; read snapshot --cached
+if needed. Failed waits return the current page with cache/gap facts. An admitted
+wait whose budget expires is failed, even if no first observation was obtained.
+
 ## Recent Event Facts
 
 Default lines show only toast text, including in oversized summaries. Raw retains

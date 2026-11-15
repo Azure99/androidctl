@@ -46,7 +46,9 @@ def construct(argv, context):
     [
         ["snapshot", "--out", "body with spaces.xml", "--timeout", "2s"],
         ["snapshot", "e1", "--all", "--boxes"],
+        ["wait", "--contains", "Ready"],
         ["find", "Pay"],
+        ["locate", "--text", "Pay"],
         *[
             [name, "e1"]
             for name in (
@@ -85,6 +87,7 @@ def test_real_ui_callbacks_construct_requests_without_execution(
     [
         ["snapshot", "--cached", "--window", "1"],
         ["click", "e1", "--name", "Pay"],
+        ["wait", "--contains", "Ready", "--app", "example.app"],
         ["open"],
     ],
 )
@@ -859,6 +862,33 @@ def test_action_text_keeps_cached_age_and_json_keeps_comparison_baseline(capsys,
         "AgeMs" in field or field in {"sequence", "sample"} for field in facts
     )
     ui_client.print_delivery(execution, output=Output(), command="click", as_json=True)
+    assert json.loads(capsys.readouterr().out) == original
+    assert result.wire() == original
+
+
+def test_wait_timeout_output_preserves_last_comparison_baseline(capsys):
+    predicate = {
+        "condition": "screen-change",
+        "sequence": 7,
+        "complete": True,
+        "baselineSequence": 2,
+        "baselineFinishedMs": 1000,
+        "baselineAgeMs": 500,
+        "baselineComputedAtMs": 1500,
+    }
+    result = Result(
+        command="wait",
+        result="failed",
+        reason="Timed out",
+        data={"predicate": predicate},
+    )
+    original = deepcopy(result.wire())
+    execution = ui_client.UiExecution(result, body=None, observed=True)
+    ui_client.print_delivery(execution, output=Output(), command="wait", as_json=False)
+    assert parse_result_line(capsys.readouterr().out)["match"] == {
+        key: value for key, value in predicate.items() if key != "baselineAgeMs"
+    }
+    ui_client.print_delivery(execution, output=Output(), command="wait", as_json=True)
     assert json.loads(capsys.readouterr().out) == original
     assert result.wire() == original
 

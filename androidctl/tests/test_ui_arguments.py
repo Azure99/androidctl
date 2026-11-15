@@ -90,6 +90,25 @@ def test_argument_rejections_offer_usable_cli_examples(
 
 
 @pytest.mark.parametrize(
+    "flags",
+    [
+        ["--contains", "Ready", "--app", "example.app"],
+    ],
+)
+def test_wait_argument_errors_point_to_help_without_escaped_json(
+    captured_ui_calls, flags, monkeypatch, capsys
+):
+    monkeypatch.setattr(sys, "argv", ["androidctl", "wait", *flags])
+    with pytest.raises(SystemExit) as stopped:
+        cli.main()
+    text = capsys.readouterr().out
+    assert stopped.value.code == 2
+    assert "androidctl wait --help" in text
+    assert '\\"' not in text
+    assert captured_ui_calls == []
+
+
+@pytest.mark.parametrize(
     ("arguments", "field", "unchanged"),
     [
         (["click", "@e15"], "ref", {}),
@@ -300,7 +319,6 @@ def test_wait_contains_preserves_selector_text(captured_ui_calls, args, field):
 @pytest.mark.parametrize(
     ("args", "expected"),
     [
-        (["wait", "--idle"], {"idle": True}),
         (["wait", "--screen-change"], {"screenChange": True}),
         (["wait", "--app", "example.shop"], {"app": "example.shop"}),
         (
@@ -323,15 +341,14 @@ def test_wait_conditions_reach_the_existing_ui_call(captured_ui_calls, args, exp
     "args",
     [
         ["wait"],
-        ["wait", "--text", "Ready"],
         ["wait", "--gone"],
-        ["wait", "--gone", "--text", "Saving", "--idle"],
-        ["wait", "--idle", "--name", "Saving"],
+        ["wait", "--gone", "--text", "Saving", "--app", "example.app"],
+        ["wait", "--app", "example.app", "--name", "Saving"],
         ["wait", "--contains", "Ready", "--text", "Saving"],
         ["wait", "--app", "example.shop", "--role", "text"],
-        ["wait", "--app", "example.shop", "--idle"],
+        ["wait", "--app", "example.shop", "--contains", "Ready"],
         ["wait", "--contains", ""],
-        ["wait", "--screen-change", "--idle"],
+        ["wait", "--screen-change", "--contains", "Ready"],
         ["wait", "--screen-change", "--text", "Saving"],
     ],
 )
@@ -728,6 +745,8 @@ def test_key_preserves_requested_key_ref_and_ui_budget(monkeypatch, key, ref):
     "command",
     [
         ["snapshot"],
+        ["wait", "--contains", "Ready"],
+        ["locate", "--name", "Ready"],
         ["click", "e1"],
     ],
 )
@@ -789,3 +808,21 @@ def test_collection_scope_real_cli_reports_arguments_without_connecting(
     result = json.loads(response.stdout)
     assert result["result"] == "not sent"
     assert result["error"]["code"] == "arguments"
+
+
+@pytest.mark.parametrize(
+    "fields",
+    [
+        ["--text", "Ready"],
+        ["--name", ""],
+        ["--role", "text", "--name", "Create new contact"],
+    ],
+)
+def test_positive_selector_wait_uses_the_existing_wait_call(captured_ui_calls, fields):
+    response = CliRunner().invoke(cli.app, ["wait", *fields, "--all-windows"])
+    assert len(captured_ui_calls) == 1, response.output
+    command, args = captured_ui_calls[0]
+    assert command == "wait"
+    assert args["scope"] == {"allWindows": True}
+    assert args["selector"]
+    assert "gone" not in args

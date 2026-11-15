@@ -88,27 +88,33 @@ internal class UiDelivery(
 
     fun publishedBaseline(
         lease: Lease,
-        tree: JSONObject?,
+        observation: JSONObject?,
     ): JSONObject {
         val baseline =
             sessions.withCurrentLease(lease) {
                 synchronized(this) {
-                    val capture =
-                        current?.takeIf { it.lease === lease && tree != null && it.sequence == tree.getLong("sequence") }
-                            ?: throw Rejected("noPublishedSnapshot", "No current published observation; run snapshot")
-                    val observed = requireNotNull(tree)
-                    if (observed.getBoolean("partial")) {
-                        throw Rejected("partialBaseline", "Published screen-change baseline must be complete")
+                    val published =
+                        publishedTree?.takeIf { it.lease === lease }
+                            ?: throw Rejected("noSnapshot", "No current published node observation; run snapshot")
+                    if (observation == null || published.sequence != observation.optLong("sequence")) {
+                        throw Rejected("noSnapshot", "No current published node observation; run snapshot")
                     }
+                    if (!completeTree(observation)) throw Rejected("partialBaseline", "Published screen-change baseline must be complete")
                     json(
-                        "capture" to capture.id,
-                        "sequence" to capture.sequence,
-                        "scope" to copy(observed.getJSONObject("scope")),
-                        "selectionScope" to copy(observed.getJSONObject("selectionScope")),
-                    )
+                        "capture" to published.capture,
+                        "sequence" to published.sequence,
+                        "finishedMs" to observation.getLong("finishedMs"),
+                        "connection" to observation.getInt("connection"),
+                        "target" to observation.getJSONObject("target"),
+                        "scope" to observation.getJSONArray("scope"),
+                        "selectionScope" to observation.getJSONObject("selectionScope"),
+                    ).let(::copy)
                 }
             }
-        return baseline.put("signature", UiSnapshot.signature(requireNotNull(tree)))
+        val comparison = ObservedChange.facts(requireNotNull(observation))
+        for (field in listOf("directory", "roots", "complete")) baseline.put(field, comparison.opt(field))
+        baseline.put("contentSignature", UiSnapshot.contentSignature(observation))
+        return baseline
     }
 
     fun cached(

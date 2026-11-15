@@ -54,6 +54,11 @@ internal fun summarizeUiReceipt(result: JSONObject): JSONObject {
                 (holder.opt(field) as? String)?.let { ReceiptText(holder, field, it) }
             }
         } +
+            listOfNotNull(data.optJSONObject("predicate")).flatMap { predicate ->
+                listOf("matchedText", "expected").mapNotNull { field ->
+                    (predicate.opt(field) as? String)?.let { ReceiptText(predicate, field, it) }
+                }
+            } +
             when (result.optString("command")) {
                 "action", "reveal", "range" -> actionReceiptTexts(projected)
                 else -> emptyList()

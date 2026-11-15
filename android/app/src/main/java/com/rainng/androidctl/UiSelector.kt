@@ -22,6 +22,11 @@ internal class UiSelector(
             field to forms(selector.getString(field))
         }
 
+    fun inSample(tree: JSONObject): SelectorMatches {
+        val nodes = tree.optJSONArray("nodes")?.objects().orEmpty()
+        return inSample(tree, nodes, completeTree(tree))
+    }
+
     fun inSelectionSample(tree: JSONObject): SelectorMatches =
         inSample(tree, tree.optJSONArray("nodes")?.objects().orEmpty(), selectionComplete(tree))
 

@@ -13,6 +13,7 @@
         "reason": "",
         "data": {"predicate": {
           "condition": "gone",
+          "refs": [],
           "complete": true,
           "matches": 0,
           "unknown": 0
@@ -23,22 +24,21 @@
     },
     {
       "request": {
-        "args": {"idle": true},
+        "args": {"text": ""},
         "command": "wait"
       },
       "response": {
-        "result": "failed",
-        "reason": "Condition was not met within the request budget",
-        "data": {"predicate": {
-          "sequence": 2,
-          "condition": "idle",
-          "stable": false,
-          "complete": true,
-          "loading": true
-        }},
+        "result": "not sent",
+        "reason": "Wait condition must not be empty; for example, --contains Ready",
+        "data": {},
+        "error": {
+          "argument": "condition",
+          "code": "arguments",
+          "message": "Wait condition must not be empty; for example, --contains Ready"
+        },
         "command": "wait"
       },
-      "name": "idle-loading"
+      "name": "invalid-condition"
     },
     {
       "request": {
@@ -52,20 +52,49 @@
         "result": "done",
         "reason": "",
         "data": {"predicate": {
-          "sequence": 2,
-          "condition": "screen-change",
+          "baselineComputedAtMs": 1500,
           "baselineSequence": 1,
           "selectionScope": {},
-          "currentScope": {
+          "currentScope": [{
             "package": "other",
-            "window": 2
+            "window": 2,
+            "state": "full"
+          }],
+          "change": {
+            "selection": {
+              "reason": "Actual root selection changed",
+              "before": {
+                "count": 1,
+                "windows": [1]
+              },
+              "state": "changed",
+              "after": {
+                "count": 1,
+                "windows": [2]
+              }
+            },
+            "state": "changed",
+            "windows": {
+              "appeared": 1,
+              "disappeared": 1,
+              "state": "changed"
+            },
+            "content": {
+              "reason": "Actual roots differ or are unknown",
+              "state": "unknown"
+            }
           },
-          "scope": {
-            "package": "fixture",
-            "window": 1
-          },
-          "baselineCapture": "worker:1",
           "baseline": "published",
+          "sequence": 2,
+          "condition": "screen-change",
+          "baselineAgeMs": 500,
+          "scope": [{
+            "package": "fixture",
+            "window": 1,
+            "state": "full"
+          }],
+          "baselineCapture": "worker:1",
+          "baselineFinishedMs": 1000,
           "complete": true
         }},
         "command": "wait"
@@ -91,6 +120,220 @@
         "command": "wait"
       },
       "name": "screen-change-scope-mismatch"
+    },
+    {
+      "request": {
+        "args": {"selector": {"name": "Create new contact"}},
+        "command": "wait"
+      },
+      "response": {
+        "result": "done",
+        "reason": "",
+        "data": {"predicate": {
+          "sequence": 7,
+          "condition": "selector",
+          "refs": ["e300"],
+          "complete": true,
+          "matches": 1,
+          "targets": 1,
+          "unknown": 0
+        }},
+        "command": "wait"
+      },
+      "name": "selector-static"
+    },
+    {
+      "request": {
+        "args": {"selector": {"name": "Ready"}},
+        "command": "wait"
+      },
+      "response": {
+        "result": "done",
+        "reason": "",
+        "data": {"predicate": {
+          "sequence": 11,
+          "condition": "selector",
+          "refs": [
+            "e401",
+            "e402"
+          ],
+          "complete": false,
+          "matches": 2,
+          "targets": 2,
+          "limits": ["nodeLimit"],
+          "unknown": 0
+        }},
+        "command": "wait"
+      },
+      "name": "selector-multiple-partial"
+    },
+    {
+      "request": {
+        "args": {
+          "selector": {"name": "Ready"},
+          "gone": true
+        },
+        "command": "wait"
+      },
+      "response": {
+        "result": "failed",
+        "reason": "Two consecutive observations hit nodeLimit before the wait condition matched",
+        "data": {"predicate": {
+          "condition": "gone",
+          "refs": [
+            "e401",
+            "e402"
+          ],
+          "complete": false,
+          "matches": 2,
+          "limits": ["nodeLimit"],
+          "unknown": 0
+        }},
+        "error": {
+          "code": "nodeLimit",
+          "message": "Two consecutive observations hit nodeLimit before the wait condition matched"
+        },
+        "command": "wait"
+      },
+      "name": "gone-repeated-node-limit"
+    },
+    {
+      "request": {
+        "args": {"screenChange": true},
+        "command": "wait"
+      },
+      "response": {
+        "result": "done",
+        "reason": "",
+        "data": {"predicate": {
+          "baselineComputedAtMs": 1500,
+          "baselineSequence": 1,
+          "selectionScope": {},
+          "change": {
+            "selection": {
+              "reason": "Current root selection is unavailable",
+              "state": "unknown"
+            },
+            "state": "changed",
+            "windows": {
+              "appeared": 1,
+              "state": "changed"
+            },
+            "content": {
+              "reason": "Node observation incomplete",
+              "state": "unknown"
+            }
+          },
+          "baseline": "published",
+          "sequence": 2,
+          "condition": "screen-change",
+          "baselineAgeMs": 500,
+          "scope": [{
+            "package": "fixture",
+            "window": 1,
+            "state": "full"
+          }],
+          "observationProblem": {
+            "code": "scopeUnknown",
+            "message": "No unique active window"
+          },
+          "baselineCapture": "worker:1",
+          "baselineFinishedMs": 1000,
+          "complete": false
+        }},
+        "command": "wait"
+      },
+      "name": "screen-change-directory-without-scope"
+    },
+    {
+      "request": {
+        "args": {
+          "scope": {"window": 1},
+          "selector": {"text": "Saving"},
+          "gone": true
+        },
+        "command": "wait"
+      },
+      "response": {
+        "result": "done",
+        "reason": "",
+        "data": {
+          "predicate": {
+            "sequence": 2,
+            "reason": "Window 1 is absent from the sampled window directories; node query was not started",
+            "condition": "gone",
+            "observations": [
+              {
+                "sequence": 1,
+                "finishedMs": 20,
+                "windowIds": [2],
+                "connection": 1,
+                "startedMs": 10,
+                "target": {"displayId": 0}
+              },
+              {
+                "sequence": 2,
+                "finishedMs": 20,
+                "windowIds": [2],
+                "connection": 1,
+                "startedMs": 10,
+                "target": {"displayId": 0}
+              }
+            ],
+            "basis": "windowAbsent",
+            "complete": false,
+            "windowId": 1
+          },
+          "capture": "absence:1",
+          "samples": 2,
+          "artifacts": {
+            "image": {"state": "not requested"},
+            "tree": {
+              "reason": "Window 1 is absent from the current directory; it may be obscured",
+              "state": "notApplicable",
+              "basis": "windowAbsent",
+              "windowId": 1
+            },
+            "windows": {"state": "available"}
+          }
+        },
+        "command": "wait"
+      },
+      "name": "gone-window-absent",
+      "treeRead": {
+        "result": "done",
+        "reason": null,
+        "data": {
+          "reason": "Window 1 is absent from the current directory; it may be obscured",
+          "capture": "absence:1",
+          "state": "notApplicable",
+          "basis": "windowAbsent",
+          "windowId": 1
+        },
+        "command": "ui.read"
+      }
+    }
+  ],
+  "textFolding": [
+    {
+      "input": "Ｒｅａｄｙ",
+      "name": "compatibility",
+      "folded": "ready"
+    },
+    {
+      "input": "Straße",
+      "name": "case-fold",
+      "folded": "strasse"
+    },
+    {
+      "input": "  A\u2014B\tC  ",
+      "name": "dash-space",
+      "folded": "a b c"
+    },
+    {
+      "input": "A_B/C",
+      "name": "punctuation",
+      "folded": "a_b/c"
     }
   ],
   "captures": [

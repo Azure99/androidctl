@@ -41,6 +41,29 @@ def test_repair_rejection_reports_its_sample_timing_without_resolving_a_target(c
 
 
 @pytest.mark.parametrize(
+    ("command", "condition"),
+    [("wait", "selector"), ("scroll-until", "selector")],
+)
+def test_match_summary_prints_twenty_refs_and_total_without_changing_json(
+    command, condition, capsys
+):
+    refs = [f"e{index}" for index in range(35)]
+    result = Result(
+        command=command,
+        result="done",
+        data={
+            "predicate": {"condition": condition, "refs": refs, "matches": len(refs)}
+        },
+    )
+    original = result.wire()
+    ui_output.result_line(result, command, Output())
+    predicate = parse_result_line(capsys.readouterr().out)["match"]
+    assert predicate["refs"] == refs[:20]
+    assert predicate["matches"] == 35
+    assert result.wire() == original
+
+
+@pytest.mark.parametrize(
     "issue",
     [
         {"code": "arguments", "argument": "key"},
@@ -93,6 +116,9 @@ def test_receipt_summaries_keep_known_facts_without_inventing_full_values(
             "stateDescriptionSummary": summary,
         }
         field = "stateDescriptionSummary"
+    else:
+        data = {"predicate": {"condition": "text", "matchedTextSummary": summary}}
+        field = "matchedTextSummary"
     result = Result(
         command=command,
         result="failed" if command in {"fill", "scroll-until"} else "done",
@@ -102,6 +128,10 @@ def test_receipt_summaries_keep_known_facts_without_inventing_full_values(
     ui_output.result_line(result, command, Output())
     text = capsys.readouterr().out
     receipt = parse_result_line(text)
+    elif command == "wait":
+        assert receipt["match"][field] == summary
     else:
         assert receipt[field] == summary
     assert result.wire() == original
+    elif command == "wait":
+        assert "matchedText" not in receipt["match"]

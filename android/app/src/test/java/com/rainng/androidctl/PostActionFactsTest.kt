@@ -469,6 +469,66 @@ class PostActionFactsTest {
         assertFalse(facts.has("snapshotError"))
     }
 
+    @Test fun sampleLimitsStopNegativeWaitsButRequestCutoffsDoNotAndLateSamplesStayUnevaluated() {
+        fun limited(source: String) =
+            tree(node("e1", "Other"))
+                .put("partial", true)
+                .put("missing", JSONArray(listOf(json("reason" to "collectionLimit"))))
+                .put("collectionCutoff", source)
+        val longBudget = UiBudget(11000) { 0L }
+        val args = json("gone" to true, "selector" to json("text" to "Missing"))
+        val wait = UiWait(args)
+        assertFalse(wait.observe(limited("sampleLimit"), longBudget).has("error"))
+        val limitedResult = wait.observe(limited("sampleLimit"), longBudget)
+        assertEquals("collectionLimit", limitedResult.getJSONObject("error").getString("code"))
+        assertTrue(limitedResult.getString("reason").contains("cannot prove absence"))
+        assertTrue(limitedResult.getString("reason").contains("use a positive condition"))
+        val requestOnly = UiWait(args)
+        repeat(2) { assertFalse(requestOnly.observe(limited("request"), longBudget).has("error")) }
+        var now = 0L
+        val shortBudget = UiBudget(5000) { now }
+        val shortWait = UiWait(args)
+        shortWait.observe(limited("sampleLimit"), shortBudget)
+        now = shortBudget.deadline
+        val late = shortWait.observe(limited("request"), shortBudget)
+        assertEquals("observation", late.getJSONObject("data").getString("cutoffStage"))
+        assertTrue(late.getString("reason").contains("per-sample collection time limit"))
+        assertTrue(late.getString("reason").contains("use a positive condition"))
+        assertFalse(late.has("error"))
+    }
+
+    @Test fun positiveWaitFailuresReportSampleLimitsWithoutSuggestingAnotherPositiveCondition() {
+        var now = 0L
+        val budget = UiBudget(11000) { now }
+        val wait = UiWait(json("text" to "Missing"))
+        val limited =
+            tree(node("e1", "Other"))
+                .put("partial", true)
+                .put("missing", JSONArray(listOf(json("reason" to "collectionLimit"))))
+                .put("collectionCutoff", "sampleLimit")
+        repeat(2) {
+            val result = wait.observe(limited, budget)
+            assertFalse(result.has("error"))
+            assertTrue(result.getString("reason").startsWith("Condition was not met within the request budget"))
+            assertTrue(result.getString("reason").contains("per-sample collection time limit"))
+            assertFalse(result.getString("reason").contains("use a positive condition"))
+            assertFalse(result.getString("reason").contains("cannot prove absence"))
+        }
+        now = budget.deadline
+        val expired = wait.observe(limited, budget)
+        assertTrue(expired.getString("reason").contains("per-sample collection time limit"))
+        assertFalse(expired.getString("reason").contains("use a positive condition"))
+        assertFalse(expired.has("error"))
+    }
+
+    @Test fun aMissingTextMatchDoesNotClaimCompletenessWhenAnEligibleTextFieldCouldNotBeRead() {
+        val unreadable = node("e1", "").put("unavailable", JSONArray(listOf(json("field" to "text"))))
+        val result = UiWait(json("text" to "Missing")).observe(tree(unreadable), UiBudget(5000) { 0L })
+        val predicate = result.getJSONObject("data").getJSONObject("predicate")
+        assertFalse(predicate.getBoolean("complete"))
+        assertEquals(1, predicate.getInt("unknown"))
+    }
+
     @Test fun repairProvenanceSurvivesAChangedRefusalReasonButDoesNotDescribeOtherSamplesOrDispatches() {
         val sampled = tree(node("e1", "Ready")).put("sequence", 2)
 

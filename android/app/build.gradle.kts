@@ -265,4 +265,5 @@ dependencies {
     implementation(libs.bcpkix)
     testImplementation(libs.json)
     testImplementation(libs.junit)
+    testImplementation(libs.icu4j)
 }

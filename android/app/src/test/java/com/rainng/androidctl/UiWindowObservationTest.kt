@@ -57,7 +57,43 @@ class UiWindowObservationTest {
         assertEquals(Settlement.UNCHANGED, samples.classification())
     }
 
+    @Test fun directoryChangesRemainPositiveWhenTheNewRootOrScopeIsUnreadable() {
+        val before = observation()
+        val after = copy(before).put("sequence", 2).put("partial", true)
+        after.getJSONArray("windows").put(window(2))
+        after.remove("nodes")
+        after.remove("scope")
+        after.put("treeProblem", json("code" to "scopeUnknown", "message" to "No unique active window"))
+        val change = ObservedChange.compare(before, after)
+        assertEquals("changed", change.getString("state"))
+        assertEquals("changed", change.getJSONObject("windows").getString("state"))
+        assertEquals("unknown", change.getJSONObject("selection").getString("state"))
+        assertEquals("unknown", change.getJSONObject("content").getString("state"))
+        val sessions = Sessions({ 0L }) { }
+        val lease = sessions.openForTest(SessionOwner("pair", "task", "host"))
+        val delivery = UiDelivery(sessions, "worker")
+        delivery.createCapture(lease, before, false, UiBudget(5000) { 0L })
+        val wait = UiWait(json("screenChange" to true))
+        wait.start(delivery, lease, before, computedAtMs = 1500L)
+        val signals = UiSignals(1, "androidctl")
+        val sample = UiSample(after, UiCheck(signals, signals.beforeCheck(null)))
+        val result = wait.observe(sample, UiBudget(5000) { 1500L })
+        assertEquals(Outcome.DONE, result.getString("result"))
+        val predicate = result.getJSONObject("data").getJSONObject("predicate")
+        assertFalse(predicate.getBoolean("complete"))
+        assertEquals("scopeUnknown", predicate.getJSONObject("observationProblem").getString("code"))
+        assertFalse(predicate.has("currentScope"))
+        assertEquals(
+            "scopeUnknown",
+            assertThrows(Rejected::class.java) {
+                UiWait(json("selector" to json("name" to "Missing"))).observe(sample, UiBudget(5000) { 0L })
+            }.code,
+        )
+        val settled = SettledSamples(before)
+        settled.accept(after)
+        assertEquals(Settlement.UNSETTLED, settled.classification())
     }
+
     @Test fun scopeChangesContentGapsAndSourceChangesStaySeparate() {
         val before = observation()
         before.getJSONArray("windows").put(window(2))

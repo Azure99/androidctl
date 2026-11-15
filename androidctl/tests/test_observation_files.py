@@ -36,6 +36,105 @@ from ui_test_support import (
 )
 
 
+@pytest.mark.parametrize("condition", ["selector", "text"])
+def test_successful_wait_saves_only_actual_matches_and_their_ancestors(
+    tmp_path, monkeypatch, capsys, condition
+):
+    raw = tree()
+    raw["nodes"] = [
+        node("e1", "item", "Account", clickable=False, actions=[]),
+        node("e2", "item", "Container", parent="e1", clickable=False, actions=[]),
+        node(
+            "e3",
+            "text",
+            "Ready",
+            parent="e2",
+            text="Ready",
+            clickable=False,
+            actions=[],
+        ),
+        node("e4", "text", "Unrelated child", parent="e3", clickable=False, actions=[]),
+        node(
+            "e5",
+            "text",
+            "Ready",
+            parent="e1",
+            text="Ready",
+            clickable=False,
+            actions=[],
+            refAvailable=False,
+            refReason="incomplete",
+        ),
+        node(
+            "e6", "text", "Unrelated sibling", parent="e1", clickable=False, actions=[]
+        ),
+    ]
+    raw["nodes"][2]["view"]["nameConsumed"] = True
+    original = deepcopy(raw)
+    monkeypatch.setattr(
+        ui_view,
+        "find",
+        lambda *args: pytest.fail("wait must use the device's actual matched refs"),
+    )
+    predicate = {
+        "condition": condition,
+        "refs": ["e3", "e5"],
+        "sequence": 7,
+    }
+    result = completed("wait", {"capture": "worker:9", "predicate": predicate})
+    execution = deliver_and_print(
+        result,
+        observation(raw),
+        command="wait",
+        context=CliOptions(None, "task", False, workspace_root=tmp_path),
+    )
+    body = execution.body
+    assert body is not None
+    assert capsys.readouterr().out.partition("\n")[2] == body
+    assert read_body(Path(result.data["snapshotPath"])) == body
+    assert [attrs["name"] for _, attrs in body_lines(body) if "name" in attrs] == [
+        "Account",
+        "Container",
+        "Ready",
+        "Ready",
+    ]
+    matches = [attrs for _, attrs in body_lines(body) if attrs.get("name") == "Ready"]
+    assert matches[0]["ref"] == "e3"
+    assert "clickable" not in matches[0]
+    assert matches[1]["ref-unavailable"] == "incomplete"
+    assert "ref" not in matches[1]
+    assert "Unrelated" not in body
+    assert body_metadata(body)["source"]["capture"] == "worker:9"
+    assert result.data["snapshotSequence"] == predicate["sequence"]
+    assert "sequence" not in body_metadata(body)["snapshotFacts"]
+    assert result.result == "done"
+    assert result.exit_code() == 0
+    assert raw == original
+
+
+@pytest.mark.parametrize("condition", ["app", "gone", "screen-change"])
+@pytest.mark.parametrize("as_json", [False, True])
+def test_non_node_wait_success_has_only_status_and_no_observation_file(
+    tmp_path, capsys, condition, as_json
+):
+    result = completed("wait", {"predicate": {"condition": condition}})
+    execution = deliver_and_print(
+        result,
+        observation(tree()),
+        command="wait",
+        context=CliOptions(None, "task", as_json, workspace_root=tmp_path),
+    )
+    assert execution.body is None
+    output = capsys.readouterr().out
+    assert len(output.splitlines()) == 1
+    assert "Pay & finish" not in output
+    assert "snapshotPath" not in result.data
+    assert "snapshotError" not in result.data
+    assert not (tmp_path / ".androidctl").exists()
+    assert result.result == "done"
+    assert result.exit_code() == 0
+
+
 @pytest.mark.parametrize(
     ("state", "dispatch_started", "has_body"),
     [
@@ -63,6 +162,53 @@ def test_only_a_rejected_action_suppresses_its_page(
     assert ("snapshotPath" in result.data) is has_body
     assert "snapshotError" not in result.data
     assert result.result == state
+
+
+@pytest.mark.parametrize("refs", [None, [], ["absent"], "e15"])
+def test_invalid_wait_matches_report_delivery_failure_without_guessing_a_page(
+    tmp_path, capsys, refs
+):
+    result = completed(
+        "wait", {"predicate": {"condition": "selector", "refs": refs, "sequence": 7}}
+    )
+    execution = deliver_and_print(
+        result,
+        observation(tree()),
+        command="wait",
+        context=CliOptions(None, "task", False, workspace_root=tmp_path),
+    )
+    assert result.result == "done"
+    assert result.exit_code() == 1
+    assert execution.body is None
+    assert "snapshotError" in result.data
+    assert "snapshotPath" not in result.data
+    assert "Pay & finish" not in capsys.readouterr().out
+    assert not (tmp_path / ".androidctl").exists()
+
+
+def test_failed_wait_keeps_the_default_current_page(tmp_path, capsys):
+    raw = tree()
+    raw["nodes"].append(
+        node("e16", "text", "Other current content", clickable=False, actions=[])
+    )
+    raw["partial"] = True
+    raw["missing"] = [{"reason": "nodeLimit"}]
+    result = Result(
+        command="wait",
+        result="failed",
+        data={"predicate": {"condition": "gone", "refs": ["e15"], "complete": False}},
+    )
+    execution = deliver_and_print(
+        result,
+        observation(raw),
+        command="wait",
+        context=CliOptions(None, "task", False, workspace_root=tmp_path),
+    )
+    assert "Other current content" in execution.body
+    assert "Pay & finish" in execution.body
+    assert read_body(Path(result.data["snapshotPath"])) == execution.body
+    assert "Other current content" in capsys.readouterr().out
+    assert result.result == "failed"
 
 
 @pytest.mark.parametrize("loading", [None, False, True])
@@ -1257,13 +1403,17 @@ def test_missing_primary_artifact_does_not_rewrite_dispatch_facts(
     assert "Do not repeat" not in output.output
 
 
-def test_partial_wait_match_is_visible_beside_older_tree(capsys, tmp_path, monkeypatch):
+def test_wait_matches_are_not_projected_from_a_different_cached_sample(
+    capsys, tmp_path, monkeypatch
+):
     monkeypatch.chdir(tmp_path)
     predicate = {
         "condition": "text",
         "field": "description",
         "matchedText": "Ready",
         "windowId": 20,
+        "refs": ["e15"],
+        "sequence": 8,
     }
     result = Result(
         command="wait",
@@ -1276,24 +1426,34 @@ def test_partial_wait_match_is_visible_beside_older_tree(capsys, tmp_path, monke
             "snapshotAgeMs": 50,
         },
     )
-    ui_client.result_line(result, "wait", Output())
-    ui_client.deliver(
+    ui_output.result_line(result, "wait", Output())
+    deliver_and_print(
         result,
-        tree(),
-        None,
-        ui_client.View(),
-        time.monotonic() + 1,
+        observation(tree()),
+        deadline=time.monotonic() + 1,
         command="wait",
         context=CliOptions(None, "default", False, workspace_root=tmp_path),
     )
     output = capsys.readouterr().out
-    assert "cached; sequence=7" in output
-    assert "sample=100ms" in output
-    assert "match=" + json.dumps(predicate, separators=(",", ":")) in output
-    assert "<screen" not in output
-    saved = (tmp_path / result.data["snapshotPath"]).read_text(encoding="utf-8")
-    assert '<screen app="example.shop"' in saved
-    assert 'id="12"' in saved
+    summary = parse_result_line(output)
+    assert summary["cached"] is True
+    assert "sequence" not in summary
+    assert "sample" not in summary
+    assert summary["match"] == {
+        "condition": "text",
+        "field": "description",
+        "matchedText": "Ready",
+        "windowId": 20,
+        "refs": ["e15"],
+        "matches": 1,
+    }
+    assert result.data["predicate"] == predicate
+    assert result.data["snapshotSequence"] == 7
+    assert result.result == "done"
+    assert result.exit_code() == 1
+    assert "different samples" in result.data["snapshotError"]
+    assert "snapshotPath" not in result.data
+    assert "Pay & finish" not in output
 
 
 def test_raw_json_does_not_require_reading_projection(monkeypatch, capsys, tmp_path):

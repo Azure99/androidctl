@@ -149,6 +149,7 @@ ACTION_RESULTS = index_samples("actionResults", WIRE_CONTRACT["actionResults"])
 WAIT_RESULTS = index_samples("waitResults", WIRE_CONTRACT["waitResults"])
 FILE_FAILURES = index_samples("fileFailures", WIRE_CONTRACT["fileFailures"])
 ENTITY_FORMS = index_samples("entityForms", WIRE_CONTRACT["entityForms"], "input")
+TEXT_FOLDING = index_samples("textFolding", WIRE_CONTRACT["textFolding"])
 OPEN_ACTIONS = {
     "open-alias",
     "open-video",
@@ -270,6 +271,10 @@ CONTEXT_ACTIONS = {
     "ref-repair-refused",
     "repair-ambiguous-click",
 }
+CONTEXT_WAITS = {
+    "gone-window-absent",
+    "screen-change-directory-without-scope",
+}
 COORDINATE_ADMISSION_ACTIONS = {
     "coordinate-protected": "protected",
     "coordinate-inspection-failed": "workerFailure",
@@ -281,30 +286,12 @@ WAIT_EXPECTED = {
     "gone-absent": (
         "done",
         0,
-        [
-            'wait: done; match={"condition":"gone","complete":true,'
-            '"matches":0,"unknown":0}'
-        ],
-    ),
-    "idle-loading": (
-        "failed",
-        1,
-        [
-            "wait: failed; Condition was not met within the request budget; "
-            'match={"sequence":2,"condition":"idle","stable":false,'
-            '"complete":true,"loading":true}'
-        ],
+        [],
     ),
     "screen-change-cross-window": (
         "done",
         0,
-        [
-            'wait: done; match={"sequence":2,"condition":"screen-change",'
-            '"baselineSequence":1,"selectionScope":{},'
-            '"currentScope":{"package":"other","window":2},'
-            '"scope":{"package":"fixture","window":1},"baselineCapture":"worker:1",'
-            '"baseline":"published","complete":true}'
-        ],
+        [],
     ),
     "screen-change-scope-mismatch": (
         "not sent",
@@ -317,6 +304,25 @@ WAIT_EXPECTED = {
     ),
 }
 
+WAIT_EXPECTED.update(
+    {
+        "invalid-condition": (
+            "not sent",
+            2,
+            [
+                "wait: not sent; Wait condition must not be empty; "
+                "for example, --contains Ready; "
+                "code=arguments; argument=condition"
+            ],
+        ),
+        "selector-static": (
+            "done",
+            0,
+            [],
+        ),
+        "selector-multiple-partial": ("done", 0, []),
+        "gone-repeated-node-limit": ("failed", 1, []),
+    }
 )
 
 FILE_FAILURE_EXPECTED = {
@@ -384,7 +390,9 @@ FILE_FAILURE_EXPECTED = {
                 "range-unobservable",
             },
         ),
+        (WAIT_RESULTS, WAIT_EXPECTED.keys() | CONTEXT_WAITS),
         (FILE_FAILURES, FILE_FAILURE_EXPECTED.keys()),
+        (TEXT_FOLDING, {"compatibility", "case-fold", "dash-space", "punctuation"}),
     ],
     ids=[
         "captures",
@@ -392,12 +400,17 @@ FILE_FAILURE_EXPECTED = {
         "actionResults",
         "waitResults",
         "fileFailures",
+        "textFolding",
     ],
 )
 def test_named_sample_coverage_is_exact(samples, names):
     assert samples.keys() == names
 
 
+@pytest.mark.parametrize("name", sorted(TEXT_FOLDING))
+def test_host_and_device_text_folding_match_the_shared_samples(name):
+    sample = TEXT_FOLDING[name]
+    assert ui_view.folded(sample["input"]) == sample["folded"]
 
 
 @pytest.mark.parametrize("key", ["name", "input"])
@@ -769,8 +782,40 @@ def test_host_consumes_device_wait_predicates_without_action_facts(name, capsys)
     assert result.result == expected_result
     assert result.exit_code() == expected_exit
     assert not {"requested", "selected", "sent", "dispatchStarted"} & result.data.keys()
-    ui_client.result_line(result, "wait", Output())
-    assert capsys.readouterr().out.splitlines() == expected_lines
+    ui_output.result_line(result, "wait", Output())
+    lines = capsys.readouterr().out.splitlines()
+    if expected_lines:
+        assert_json(parse_result_line(expected_lines[0]), parse_result_line(lines[0]))
+        assert lines[1:] == expected_lines[1:]
+    else:
+        receipt = parse_result_line(lines[0])
+        assert receipt["command"] == "wait"
+        assert receipt["result"] == expected_result
+        printed = receipt["match"]
+        predicate = result.data["predicate"]
+        assert printed["condition"] == predicate["condition"]
+        assert all(predicate[key] == value for key, value in printed.items())
+        if "refs" in predicate:
+            assert printed["refs"] == predicate["refs"]
+        if expected_result == "done":
+            assert "sequence" not in printed
+    if name == "selector-static":
+        assert result.data["predicate"]["refs"] == ["e300"]
+    elif name in {
+        "selector-multiple-partial",
+        "gone-repeated-node-limit",
+    }:
+        assert result.data["predicate"]["refs"] == ["e401", "e402"]
+    if name == "screen-change-cross-window":
+        predicate = result.data["predicate"]
+        assert predicate["change"]["windows"]["state"] == "changed"
+        assert predicate["change"]["selection"]["state"] == "changed"
+        assert predicate["change"]["content"]["state"] == "unknown"
+        assert predicate["baselineSequence"] == 1
+        assert predicate["baselineFinishedMs"] == 1000
+        assert predicate["baselineAgeMs"] == 500
+        assert predicate["baselineComputedAtMs"] == 1500
+        assert parse_result_line(lines[0])["match"]["change"] == predicate["change"]
     assert_json(original, result.wire())
 
 
@@ -853,6 +898,52 @@ def test_host_consumes_production_context_without_replacing_execution_facts(
         assert text.count("candidate ref=candidate1") == 1
         assert "candidates omitted" in text
     assert result.wire() == original
+
+
+def test_host_consumes_directory_only_screen_change_as_a_current_predicate(capsys):
+    result = Result.model_validate(
+        WAIT_RESULTS["screen-change-directory-without-scope"]["response"]
+    )
+    assert result.result == "done"
+    predicate = result.data["predicate"]
+    assert predicate["complete"] is False
+    assert predicate["observationProblem"]["code"] == "scopeUnknown"
+    assert predicate["change"]["windows"]["state"] == "changed"
+    assert predicate["change"]["content"]["state"] == "unknown"
+    assert predicate["baselineSequence"] == 1
+    assert predicate["baselineFinishedMs"] == 1000
+    assert predicate["baselineAgeMs"] == 500
+    assert predicate["baselineComputedAtMs"] == 1500
+    ui_output.result_line(result, "wait", Output())
+    text = capsys.readouterr().out
+    printed = parse_result_line(text)["match"]
+    assert printed["change"] == predicate["change"]
+    assert "sequence" not in printed
+
+
+def test_host_consumes_window_absence_and_generic_not_applicable_tree(capsys):
+    case = WAIT_RESULTS["gone-window-absent"]
+    result = Result.model_validate(case["response"])
+    assert result.result == "done"
+    assert result.exit_code() == 0
+    predicate = result.data["predicate"]
+    assert predicate["basis"] == "windowAbsent"
+    assert predicate["windowId"] == 1
+    assert predicate["complete"] is False
+    assert [source["sequence"] for source in predicate["observations"]] == [1, 2]
+    assert all(source["windowIds"] == [2] for source in predicate["observations"])
+    tree_read = Result.model_validate(case["treeRead"])
+    assert tree_read.data["state"] == "notApplicable"
+    assert "bytes" not in tree_read.data
+    assert result.data["artifacts"]["tree"] == {
+        key: value for key, value in tree_read.data.items() if key != "capture"
+    }
+    assert "snapshotError" not in result.data
+    ui_output.result_line(result, "wait", Output())
+    printed = parse_result_line(capsys.readouterr().out)["match"]
+    assert printed["basis"] == predicate["basis"]
+    assert printed["windowId"] == predicate["windowId"]
+    assert "sequence" not in printed
 
 
 @pytest.mark.parametrize("name", sorted(OPEN_ACTIONS))

@@ -31,6 +31,7 @@ def test_piped_help_preserves_copyable_options_and_action_values(
         environment.pop(name, None)
     for args in (
         [],
+        ["locate"],
         ["snapshot"],
         ["shell"],
         ["job", "output"],

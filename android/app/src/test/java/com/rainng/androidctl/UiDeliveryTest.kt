@@ -40,25 +40,6 @@ class UiDeliveryTest {
         }
     }
 
-    @Test fun publishedBaselineUsesOnlyTheCurrentCompleteCaptureWithoutRequiringRead() {
-        val sessions = Sessions({ 0L }, {})
-        val delivery = UiDelivery(sessions, "worker")
-        val owner = SessionOwner("pair", "task", "host")
-        val lease = sessions.acquire(owner)
-        val sample = publishedTree()
-        val prepared = UiDelivery.prepareTree(sample)
-        assertEquals("noPublishedSnapshot", assertThrows(Rejected::class.java) { delivery.publishedBaseline(lease, sample) }.code)
-        val capture = delivery.createCapture(lease, prepared, false)
-        val baseline = delivery.publishedBaseline(lease, sample)
-        assertEquals(capture, baseline.getString("capture"))
-        assertEquals(1L, baseline.getLong("sequence"))
-        assertEquals(0, baseline.getJSONObject("selectionScope").length())
-        assertEquals(UiSnapshot.signature(sample), baseline.getString("signature"))
-        sample.getJSONObject("scope").put("window", 2)
-        assertEquals(1, baseline.getJSONObject("scope").getInt("window"))
-        assertEquals("noPublishedSnapshot", assertThrows(Rejected::class.java) { delivery.publishedBaseline(lease, publishedTree(2)) }.code)
-        sessions.close(owner)
-        assertEquals("sessionChanged", assertThrows(Rejected::class.java) { delivery.publishedBaseline(lease, sample) }.code)
     @Test fun anExpiredBudgetOrEndedLeaseDoesNotNotifyNodePublication() {
         for (endedLease in listOf(false, true)) {
             val request = Request()
@@ -71,38 +52,8 @@ class UiDeliveryTest {
         }
     }
 
-    @Test fun partialAndInvalidatedPublicationCannotReuseAnOlderCompleteBaseline() {
-        val sessions = Sessions({ 0L }, {})
-        val delivery = UiDelivery(sessions, "worker")
-        val lease = sessions.acquire(SessionOwner("pair", "task", "host"))
-        delivery.createCapture(lease, UiDelivery.prepareTree(publishedTree()), false)
-        val partial = publishedTree(2).put("partial", true)
-        delivery.createCapture(lease, UiDelivery.prepareTree(partial), false)
-        assertEquals("partialBaseline", assertThrows(Rejected::class.java) { delivery.publishedBaseline(lease, partial) }.code)
-        delivery.clear()
-        assertEquals("noPublishedSnapshot", assertThrows(Rejected::class.java) { delivery.publishedBaseline(lease, partial) }.code)
-        val oversized = publishedTree(3).put("padding", "x".repeat(Limits.TREE_BYTES + 1))
-        val prepared = UiDelivery.prepareTree(oversized)
-        assertEquals(0, prepared.size)
-        assertEquals("treeByteLimit", assertThrows(Rejected::class.java) { delivery.createCapture(lease, prepared, false) }.code)
-        assertEquals("noPublishedSnapshot", assertThrows(Rejected::class.java) { delivery.publishedBaseline(lease, oversized) }.code)
     }
 
-    @Test fun baselineRejectsLeasePublicationAndPartialBeforeInspectingNodes() {
-        val sessions = Sessions({ 0L }, {})
-        val delivery = UiDelivery(sessions, "worker")
-        val owner = SessionOwner("pair", "task", "host")
-        val lease = sessions.acquire(owner)
-        val partial = publishedTree().put("partial", true).apply { remove("nodes") }
-
-        assertEquals("noPublishedSnapshot", assertThrows(Rejected::class.java) { delivery.publishedBaseline(lease, partial) }.code)
-        delivery.createCapture(lease, UiDelivery.prepareTree(partial), false)
-        partial.put("sequence", 2)
-        assertEquals("noPublishedSnapshot", assertThrows(Rejected::class.java) { delivery.publishedBaseline(lease, partial) }.code)
-        partial.put("sequence", 1)
-        assertEquals("partialBaseline", assertThrows(Rejected::class.java) { delivery.publishedBaseline(lease, partial) }.code)
-        sessions.close(owner)
-        assertEquals("sessionChanged", assertThrows(Rejected::class.java) { delivery.publishedBaseline(lease, partial) }.code)
     }
 
     @Test fun partialCollectionProblemsSurviveAttachmentEncodingAndReading() {
@@ -163,14 +114,6 @@ class UiDeliveryTest {
         assertEquals(structure(tree.getJSONObject("source")), structure(windows.getJSONObject("source")))
     }
 
-    private fun publishedTree(sequence: Int = 1): JSONObject =
-        json(
-            "sequence" to sequence,
-            "selectionScope" to JSONObject(),
-            "scope" to json("window" to 1, "package" to "fixture"),
-            "partial" to false,
-            "nodes" to JSONArray(),
-            "windows" to JSONArray(),
     @Test fun publishedAttachmentsAndPendingImagesRemainReadableDuringSameLeaseUiWork() {
         val request = Request()
         val capture = request.delivery.createCapture(request.lease, sampledTree(), true, request.budget)
@@ -231,6 +174,19 @@ class UiDeliveryTest {
         assertEquals(capture, request.delivery.publishedBaseline(reopened, sample).getString("capture"))
         assertEquals("available", request.read(capture).getString("state"))
         assertEquals("i1", request.read(capture, "image").getJSONObject("image").getString("id"))
+    }
+
+    @Test fun aNewLeaseCannotReuseThePreviousLeasesPublishedTree() {
+        val request = Request()
+        val sample = sampledTree()
+        request.delivery.createCapture(request.lease, sample, false, request.budget)
+        val close = request.sessions.prepareClose(request.owner)
+        request.sessions.finished(close.resource)
+        val replacement = request.sessions.openForTest(request.owner)
+        assertEquals(
+            "noSnapshot",
+            assertThrows(Rejected::class.java) { request.delivery.publishedBaseline(replacement, sample) }.code,
+        )
     }
 
     @Test fun historicalImageIsExcludedOnlyFromTheNextObservationEstimate() {
@@ -315,6 +271,32 @@ class UiDeliveryTest {
         assertTrue(tree.getInt("decodedSize") <= Limits.TREE_BYTES)
         assertEquals(80, decoded(tree).getJSONArray("nodes").length())
         assertEquals("available", request.read(capture, "windows").getString("state"))
+    }
+
+    @Test fun publishedBaselineIsCurrentCompleteTreeWithoutReadAcknowledgement() {
+        val request = Request()
+        val sample = sampledTree()
+        assertEquals(
+            "noSnapshot",
+            assertThrows(Rejected::class.java) { request.delivery.publishedBaseline(request.lease, sample) }.code,
+        )
+        val capture = request.delivery.createCapture(request.lease, sample, false, request.budget)
+        val baseline = request.delivery.publishedBaseline(request.lease, sample)
+        assertEquals(capture, baseline.getString("capture"))
+        assertEquals(UiSnapshot.contentSignature(sample), baseline.getString("contentSignature"))
+        assertFalse(baseline.has("nodes"))
+        sample.getJSONArray("scope").getJSONObject(0).put("window", 2)
+        assertEquals(1, baseline.getJSONArray("scope").getJSONObject(0).getInt("window"))
+        val partial = sampledTree(2).put("partial", true)
+        request.delivery.createCapture(request.lease, partial, false, request.budget)
+        assertEquals(
+            "partialBaseline",
+            assertThrows(Rejected::class.java) { request.delivery.publishedBaseline(request.lease, partial) }.code,
+        )
+        assertEquals(
+            "noSnapshot",
+            assertThrows(Rejected::class.java) { request.delivery.publishedBaseline(request.lease, sample) }.code,
+        )
     }
 
     @Test fun warmFinalizationUsesReservedTimeAndCountsSeparateBlobBlocks() {

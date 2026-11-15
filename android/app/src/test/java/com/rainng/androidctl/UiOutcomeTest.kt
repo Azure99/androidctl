@@ -4,7 +4,6 @@ import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
-import org.junit.Assert.assertNull
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -113,11 +112,11 @@ class UiOutcomeTest {
         val lease = sessions.openForTest(SessionOwner("pair", "task", "host"))
         val delivery = UiDelivery(sessions, "worker")
         val before = tree("Before").put("sequence", 1).put("selectionScope", JSONObject())
-        val capture = delivery.createCapture(lease, UiDelivery.prepareTree(before), false)
+        val capture = delivery.createCapture(lease, before, false, UiBudget(5000) { 0L })
         val args = json("screenChange" to true)
         val wait = UiWait(args)
         val run = UiRun("wait", lease, args, UiBudget(5000) { 0 })
-        run.remember(wait.start(delivery, lease, before))
+        run.remember(wait.start(delivery, lease, before, computedAtMs = 1500L))
         val response = run.response(expired = true)
         val data = response.getJSONObject("data")
         val predicate = data.getJSONObject("predicate")
@@ -134,7 +133,7 @@ class UiOutcomeTest {
         val tree = tree("Saving").put("partial", true)
         val run =
             UiRun("wait", Lease(1, SessionOwner("pair", "task", "host"), 0, Sessions.DEFAULT_IDLE_MS), JSONObject(), UiBudget(5000) { 0 })
-        run.remember(wait.observe(tree))
+        run.remember(wait.observe(tree, run.budget))
         val result = run.response(expired = true)
         val data = result.getJSONObject("data")
         assertEquals(Outcome.FAILED, result.getString("result"))
@@ -166,9 +165,13 @@ class UiOutcomeTest {
 
     @Test fun missingWaitFactDistinguishesInvalidConditionAndDispatch() {
         val lease = Lease(1, SessionOwner("pair", "task", "host"), 0, Sessions.DEFAULT_IDLE_MS)
-        for ((code, expected) in listOf("condition" to "not sent", "timeout" to "failed")) {
+        for ((error, expected) in listOf(
+            Rejected("arguments", "Invalid condition", argument = "condition") to Outcome.NOT_SENT,
+            Rejected("arguments", "Other invalid argument", argument = "scope") to Outcome.FAILED,
+            Rejected("arguments", "Missing argument detail") to Outcome.FAILED,
+            Rejected("timeout", "No wait fact") to Outcome.FAILED,
+        )) {
             val run = UiRun("wait", lease, JSONObject(), UiBudget(5000) { 0 })
-            val error = Rejected(code, "No wait fact")
             assertEquals(expected, run.failure(error).getString("result"))
             run.begin(null)
             assertEquals(Outcome.UNKNOWN, run.failure(error).getString("result"))
@@ -580,10 +583,24 @@ class UiOutcomeTest {
 
     @Test fun appConditionRequiresOneActiveTaskWindowWithTheMatchingRootAndScope() {
         val condition = UiCondition(json("app" to "fixture"))
-        val window = json("id" to 1, "type" to "application", "active" to true, "rootAvailable" to true, "packageName" to "fixture")
-        val ime = json("id" to 2, "type" to "inputMethod", "active" to true)
-        val tree = json("scope" to json("window" to 1), "finishedMs" to 20, "windows" to JSONArray(listOf(window, ime)), "partial" to true)
-        val evaluation = condition.evaluate(tree)
+        val window =
+            json(
+                "id" to 1,
+                "displayId" to 0,
+                "type" to "application",
+                "active" to true,
+                "content" to json("state" to "full", "packageName" to "fixture"),
+            )
+        val ime = json("id" to 2, "displayId" to 0, "type" to "inputMethod", "active" to true)
+        val tree =
+            json(
+                "sequence" to 1,
+                "scope" to rootScope(),
+                "finishedMs" to 20,
+                "windows" to JSONArray(listOf(window, ime)),
+                "partial" to true,
+            )
+        val evaluation = condition.evaluate(tree, computedAtMs = 1500L)
         assertTrue(evaluation.matched)
         val match = evaluation.predicate!!
         assertEquals("app", match.getString("condition"))
@@ -591,21 +608,21 @@ class UiOutcomeTest {
         assertEquals(1, match.getInt("windowId"))
         assertFalse(match.has("sampleMs"))
         assertFalse(match.has("scope"))
-        window.put("rootAvailable", false)
-        val missing = condition.evaluate(tree)
+        window.getJSONObject("content").put("state", "rootUnavailable")
+        val missing = condition.evaluate(tree, computedAtMs = 1500L)
         assertFalse(missing.matched)
-        assertNull(missing.predicate)
-        window.put("rootAvailable", true).put("packageName", "other")
-        assertFalse(condition.evaluate(tree).matched)
-        window.put("packageName", "fixture")
-        tree.getJSONObject("scope").put("window", 2)
-        assertFalse(condition.evaluate(tree).matched)
-        tree.getJSONObject("scope").put("window", 1)
+        assertEquals("fixture", missing.predicate!!.getString("expected"))
+        window.getJSONObject("content").put("state", "full").put("packageName", "other")
+        assertFalse(condition.evaluate(tree, computedAtMs = 1500L).matched)
+        window.getJSONObject("content").put("packageName", "fixture")
+        tree.getJSONArray("scope").getJSONObject(0).put("window", 2)
+        assertFalse(condition.evaluate(tree, computedAtMs = 1500L).matched)
+        tree.getJSONArray("scope").getJSONObject(0).put("window", 1)
         tree.getJSONArray("windows").put(copy(window).put("id", 3))
-        assertFalse(condition.evaluate(tree).matched)
-        assertEquals("condition", assertThrows(Rejected::class.java) { UiCondition(JSONObject()) }.code)
-        assertEquals("condition", assertThrows(Rejected::class.java) { UiCondition(json("app" to "fixture", "text" to "value")) }.code)
-        assertEquals("condition", assertThrows(Rejected::class.java) { UiCondition(json("app" to "")) }.code)
+        assertFalse(condition.evaluate(tree, computedAtMs = 1500L).matched)
+        assertEquals("arguments", assertThrows(Rejected::class.java) { UiCondition(JSONObject()) }.code)
+        assertEquals("arguments", assertThrows(Rejected::class.java) { UiCondition(json("app" to "fixture", "text" to "value")) }.code)
+        assertEquals("arguments", assertThrows(Rejected::class.java) { UiCondition(json("app" to "")) }.code)
     }
 
     private fun tree(text: String): JSONObject {

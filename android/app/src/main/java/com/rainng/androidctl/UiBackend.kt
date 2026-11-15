@@ -202,8 +202,6 @@ internal class UiBackend(
                     capture(run)
                     outcome("screenshot")
                 }
-                "locate" -> actions.locate(run)
-                "wait" -> waitUiCondition(this, run)
                 "tap", "swipe" -> visuals.perform(run)
                 "key" ->
                     if (run.args.has("ref")) {
@@ -232,6 +230,8 @@ internal class UiBackend(
                 }
                 outcome("snapshot")
             }
+            "locate" -> actions.locate(run)
+            "wait" -> waitUiCondition(this, run)
             in RpcMethods.SYSTEM_ACTIONS -> system.perform(run)
             else -> actions.act(run)
         }
