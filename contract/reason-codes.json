@@ -95,6 +95,7 @@
   {"code": "revoked", "category": "user"},
   {"code": "revokeUnconfirmed", "category": "internal"},
   {"code": "rootUnavailable", "category": "retry"},
+  {"code": "routeUnavailable", "category": "alternative"},
   {"code": "scopeMismatch", "category": "adjust"},
   {"code": "scopeUnknown", "category": "adjust"},
   {"code": "screenshotUnavailable", "category": "retry"},

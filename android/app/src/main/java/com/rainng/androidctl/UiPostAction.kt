@@ -95,6 +95,7 @@ internal class UiPostAction(
         requirePostSample: Boolean = false,
         start: Long = run.budget.currentTime(),
         checkedIdentityEnded: Boolean = false,
+        inspect: ((Result<JSONObject>) -> Boolean)? = null,
         originalTarget: JSONObject? = null,
         operationUntil: Long = run.budget.deadline,
     ): PostActionObservation {
@@ -118,6 +119,7 @@ internal class UiPostAction(
                     ui.awaitNextCheck(run, sampled.check, until = retryUntil, afterSample = true)
                 } catch (error: Exception) {
                     samples.missing(message(error))
+                    inspect?.invoke(Result.failure(error))
                     break
                 }
                 continue
@@ -137,6 +139,7 @@ internal class UiPostAction(
                 ui.awaitNextCheck(run, sampled?.check, previousWork, retryUntil, afterSample = true)
             } catch (error: Exception) {
                 samples.missing(message(error))
+                inspect?.invoke(Result.failure(error))
                 break
             }
             if (!window.canStart(run.budget.currentTime())) break
@@ -205,6 +208,7 @@ internal class UiPostAction(
         before: JSONObject?,
         window: PostActionWindow,
         samples: SettledSamples,
+        inspect: ((Result<JSONObject>) -> Boolean)?,
     ): Pair<UiSample?, Boolean> {
         // Ordinary scopeUnknown retries still need the actual sample/check when requireScope fails.
         var sampled: UiSample? = null
@@ -215,6 +219,7 @@ internal class UiPostAction(
                     sampled = current
                     if (run.requestedWindow == null) current.requireScope() else current.observation
                 },
+                inspect,
             )
         return sampled to keepObserving
     }
@@ -246,6 +251,7 @@ internal class SettledSamples(
 
     fun observe(
         read: () -> JSONObject,
+        inspect: ((Result<JSONObject>) -> Boolean)?,
     ): Boolean {
         val observation =
             try {
@@ -256,6 +262,7 @@ internal class SettledSamples(
                 missing(message(error))
                 Result.failure(error)
             }
+        val keepObserving = inspect?.invoke(observation) ?: true
         val failure = observation.exceptionOrNull()?.let(::rootCause) as? Rejected
         return failure?.code != "collectionProtocol" && keepObserving
     }

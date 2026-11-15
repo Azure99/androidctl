@@ -70,6 +70,18 @@ def deliver_invocation(invocation: UiInvocation, ctx: Any) -> NoReturn:
 
 DEFAULT_TIMEOUT_MS = 5000
 DEFAULT_SETTLE_MS = 1500
+SCROLL_DIRECTIONS = (
+    "forward",
+    "backward",
+    "up",
+    "down",
+    "left",
+    "right",
+    "page-up",
+    "page-down",
+    "page-left",
+    "page-right",
+)
 
 ROLES = (
     "button",
@@ -100,6 +112,10 @@ LOCATE_ACTIONS = (
     "scroll-down",
     "scroll-left",
     "scroll-right",
+    "scroll-page-up",
+    "scroll-page-down",
+    "scroll-page-left",
+    "scroll-page-right",
 )
 Role = Annotated[
     str | None, typer.Option("--role", help="Exact role: " + ", ".join(ROLES))
@@ -972,11 +988,10 @@ def register(app: typer.Typer) -> None:
 
     @app.command(
         "scroll",
-        cls=CliCommand,
-        help="Scroll a REF or selector once: forward/backward/up/down/left/right.",
+        cls=UiCommand,
+        help="Scroll a REF or selector once: " + "/".join(SCROLL_DIRECTIONS) + ".",
     )
     def scroll(
-        ctx: typer.Context,
         values: Annotated[
             list[str] | None, typer.Argument(metavar="[REF] [DIRECTION]")
         ] = None,
@@ -986,41 +1001,128 @@ def register(app: typer.Typer) -> None:
         identifier: Identifier = None,
         package: Package = None,
         window: Window = None,
+        windows: Windows = None,
+        all_windows: AllWindows = False,
         timeout: Timeout = DEFAULT_TIMEOUT_MS,
         settle_ms: Settle = DEFAULT_SETTLE_MS,
         screenshot: Screenshot = False,
-        image_out: ImageOut = None,
-        print_body: Print = False,
-    ) -> None:
+        no_print: NoPrint = False,
+    ) -> UiInvocation:
         fields = selector(role, name, text, identifier)
         parts = list(values or [])
-        directions = {"forward", "backward", "up", "down", "left", "right"}
-        if not fields and parts and parts[0] in directions:
+        if not fields and parts and parts[0] in SCROLL_DIRECTIONS:
             raise Fault(
-                "arguments", "Provide a scroll ref or selector before the direction"
+                "arguments",
+                "Provide a scroll ref or selector before the direction: "
+                "androidctl scroll e15 down",
             )
         ref = parts.pop(0) if not fields and parts else None
         if len(parts) > 1:
-            raise Fault("arguments", "Use scroll REF [DIRECTION] or selector flags")
-        direction = parts[0] if parts else "forward"
-        if direction not in directions:
             raise Fault(
-                "arguments", "Direction must be forward|backward|up|down|left|right"
+                "arguments",
+                f"Use androidctl scroll {ref or 'e15'} down or "
+                "androidctl scroll down --role scroll",
             )
-        args = target(ref, fields, scope(package, window))
-        run_action(
-            ctx,
+        direction = parts[0] if parts else "forward"
+        if direction not in SCROLL_DIRECTIONS:
+            choices = "|".join(SCROLL_DIRECTIONS)
+            raise Fault(
+                "arguments",
+                f"Direction must be {choices}; "
+                f"use androidctl scroll {ref or 'e15'} down",
+            )
+        args = target(ref, fields, scope(package, window, windows, all_windows))
+        return run_action(
             "scroll",
             {**args, "direction": direction},
             timeout,
             settle_ms,
             screenshot,
-            image_out,
-            print_body,
+            no_print,
         )
 
     @app.command(
         "screenshot", cls=CliCommand, help="Capture PNG and its task snapshot."
+        "scroll-until",
+        cls=UiCommand,
+        help="Observe reliable visible text or exact selector matches strictly "
+        "inside the original container using bounded scrolls; matches need not "
+        "be unique or actionable, and are never clicked.",
+    )
+    def scroll_until(
+        container_ref: Annotated[str, typer.Argument(metavar="CONTAINER_REF")],
+        direction: Annotated[str, typer.Argument(metavar="DIRECTION")],
+        max_steps: Annotated[
+            int,
+            typer.Option(
+                "--max-steps",
+                min=1,
+                max=2**31 - 1,
+                help="Maximum platform scroll attempts; required.",
+            ),
+        ],
+        contains: Annotated[
+            str | None,
+            typer.Option(
+                "--contains",
+                help="Complete on any reliable visible text substring match, including "
+                "in partial samples, as in wait --contains; "
+                "use without selector flags.",
+            ),
+        ] = None,
+        role: Role = None,
+        name: Name = None,
+        text: Text = None,
+        identifier: Identifier = None,
+        package: Package = None,
+        window: Window = None,
+        windows: Windows = None,
+        all_windows: AllWindows = False,
+        timeout: Timeout = DEFAULT_TIMEOUT_MS,
+        settle_ms: Settle = DEFAULT_SETTLE_MS,
+        screenshot: Screenshot = False,
+        no_print: NoPrint = False,
+    ) -> UiInvocation:
+        fields = selector(role, name, text, identifier)
+        if not container_ref or (not fields and contains is None):
+            raise Fault(
+                "arguments",
+                "Provide a container REF and --contains or selector flags: "
+                f"androidctl scroll-until {container_ref or 'e15'} down "
+                "--max-steps 10 --contains Settings",
+            )
+        if contains == "" or (contains is not None and fields):
+            raise Fault(
+                "arguments",
+                "Use a nonempty --contains without selector flags: "
+                f"androidctl scroll-until {container_ref} down "
+                "--max-steps 10 --contains Settings",
+            )
+        if direction not in SCROLL_DIRECTIONS:
+            choices = "|".join(SCROLL_DIRECTIONS)
+            raise Fault(
+                "arguments",
+                f"Direction must be {choices}; "
+                f"use androidctl scroll-until {container_ref} down "
+                "--max-steps 10 --contains Settings",
+            )
+        condition: dict[str, Any] = (
+            {"contains": contains} if contains is not None else {"selector": fields}
+        )
+        return run_action(
+            "scroll-until",
+            {
+                "ref": container_ref,
+                "direction": direction,
+                "maxSteps": max_steps,
+                **condition,
+                "scope": scope(package, window, windows, all_windows),
+            },
+            timeout,
+            settle_ms,
+            screenshot,
+            no_print,
+        )
 
     )
     def screenshot(

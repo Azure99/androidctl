@@ -1622,6 +1622,7 @@
         "command": "scroll"
       },
       "name": "scroll-page-not-sent"
+    },
     {
       "request": {
         "args": {"ref": "field"},
@@ -1638,6 +1639,921 @@
         "command": "click"
       },
       "name": "repair-ambiguous-click"
+    },
+    {
+      "request": {
+        "args": {
+          "ref": "container",
+          "settleMs": 0,
+          "timeoutMs": 5000,
+          "scope": {},
+          "maxSteps": 2,
+          "selector": {"text": "Needle"},
+          "screenshot": false,
+          "direction": "forward"
+        },
+        "command": "scroll-until"
+      },
+      "response": {
+        "result": "done",
+        "reason": "Visible matches observed in the original container subtree",
+        "data": {
+          "container": {
+            "ref": "container",
+            "role": "scroll",
+            "root": {
+              "sourceId": "root",
+              "windowId": 1
+            },
+            "name": "Results",
+            "bounds": [
+              0,
+              0,
+              100,
+              100
+            ],
+            "windowId": 1
+          },
+          "completedSteps": 0,
+          "stopReason": "found",
+          "predicate": {
+            "sampleMs": 20,
+            "sequence": 1,
+            "condition": "scroll-until",
+            "refs": ["inside"],
+            "complete": true,
+            "matches": 1,
+            "unknown": 0
+          },
+          "dispatchStarted": false,
+          "maxSteps": 2,
+          "selector": {"text": "Needle"},
+          "samples": 1,
+          "direction": "forward",
+          "resolved": {
+            "method": "original",
+            "target": {
+              "ref": "container",
+              "role": "scroll",
+              "name": "Results",
+              "bounds": [
+                0,
+                0,
+                100,
+                100
+              ],
+              "windowId": 1
+            }
+          }
+        },
+        "command": "scroll-until"
+      },
+      "name": "scroll-until-initial-found"
+    },
+    {
+      "request": {
+        "args": {
+          "ref": "container",
+          "settleMs": 0,
+          "timeoutMs": 5000,
+          "scope": {},
+          "maxSteps": 1,
+          "selector": {"text": "Needle"},
+          "screenshot": false,
+          "direction": "forward"
+        },
+        "command": "scroll-until"
+      },
+      "response": {
+        "result": "done",
+        "reason": "Visible matches observed in the original container subtree",
+        "data": {
+          "container": {
+            "ref": "container",
+            "role": "scroll",
+            "root": {
+              "sourceId": "root",
+              "windowId": 1
+            },
+            "name": "Results",
+            "bounds": [
+              0,
+              0,
+              100,
+              100
+            ],
+            "windowId": 1
+          },
+          "completedSteps": 1,
+          "stopReason": "found",
+          "predicate": {
+            "sampleMs": 20,
+            "sequence": 2,
+            "condition": "scroll-until",
+            "refs": ["inside"],
+            "complete": true,
+            "matches": 1,
+            "unknown": 0
+          },
+          "dispatchStarted": true,
+          "maxSteps": 1,
+          "selector": {"text": "Needle"},
+          "step": {
+            "result": "done",
+            "reason": null,
+            "data": {
+              "dispatchStarted": true,
+              "action": "scroll-forward",
+              "platform": {
+                "accepted": true,
+                "callback": true
+              }
+            },
+            "index": 1,
+            "command": "scroll-forward"
+          },
+          "samples": 2,
+          "selected": {
+            "action": "scroll-forward",
+            "target": {
+              "ref": "container",
+              "role": "scroll",
+              "name": "Results",
+              "bounds": [
+                0,
+                0,
+                100,
+                100
+              ],
+              "windowId": 1
+            }
+          },
+          "direction": "forward",
+          "resolved": {
+            "method": "original",
+            "target": {
+              "ref": "container",
+              "role": "scroll",
+              "name": "Results",
+              "bounds": [
+                0,
+                0,
+                100,
+                100
+              ],
+              "windowId": 1
+            }
+          }
+        },
+        "command": "scroll-until"
+      },
+      "name": "scroll-until-last-step-found"
+    },
+    {
+      "request": {
+        "args": {
+          "ref": "container",
+          "settleMs": 0,
+          "timeoutMs": 5000,
+          "scope": {},
+          "maxSteps": 2,
+          "selector": {"text": "Needle"},
+          "screenshot": false,
+          "direction": "forward"
+        },
+        "command": "scroll-until"
+      },
+      "response": {
+        "result": "failed",
+        "reason": "After scrolling 1 steps, the next scroll was not sent: Original container refresh failed",
+        "data": {
+          "container": {
+            "ref": "container",
+            "role": "scroll",
+            "root": {
+              "sourceId": "root",
+              "windowId": 1
+            },
+            "name": "Results",
+            "bounds": [
+              0,
+              0,
+              100,
+              100
+            ],
+            "windowId": 1
+          },
+          "completedSteps": 1,
+          "stopReason": "stale",
+          "predicate": {
+            "sampleMs": 20,
+            "sequence": 2,
+            "condition": "scroll-until",
+            "refs": [],
+            "complete": true,
+            "matches": 0,
+            "unknown": 0
+          },
+          "dispatchStarted": true,
+          "maxSteps": 2,
+          "selector": {"text": "Needle"},
+          "step": {
+            "result": "not sent",
+            "reason": "After scrolling 1 steps, the next scroll was not sent: Original container refresh failed",
+            "data": {"dispatchStarted": false},
+            "index": 2,
+            "error": {
+              "code": "stale",
+              "subject": "ref",
+              "message": "Original container refresh failed"
+            },
+            "command": "scroll-forward"
+          },
+          "samples": 2,
+          "selected": {
+            "action": "scroll-forward",
+            "target": {
+              "ref": "container",
+              "role": "scroll",
+              "name": "Results",
+              "bounds": [
+                0,
+                0,
+                100,
+                100
+              ],
+              "windowId": 1
+            }
+          },
+          "direction": "forward",
+          "resolved": {
+            "method": "original",
+            "target": {
+              "ref": "container",
+              "role": "scroll",
+              "name": "Results",
+              "bounds": [
+                0,
+                0,
+                100,
+                100
+              ],
+              "windowId": 1
+            }
+          }
+        },
+        "command": "scroll-until"
+      },
+      "name": "scroll-until-next-step-not-sent"
+    },
+    {
+      "request": {
+        "args": {
+          "ref": "container",
+          "settleMs": 0,
+          "timeoutMs": 5000,
+          "scope": {},
+          "maxSteps": 2,
+          "selector": {"text": "Needle"},
+          "screenshot": false,
+          "direction": "forward"
+        },
+        "command": "scroll-until"
+      },
+      "response": {
+        "result": "failed",
+        "reason": "After scrolling 1 steps, the container is at its end; no target matched",
+        "data": {
+          "container": {
+            "ref": "container",
+            "role": "scroll",
+            "root": {
+              "sourceId": "root",
+              "windowId": 1
+            },
+            "name": "Results",
+            "bounds": [
+              0,
+              0,
+              100,
+              100
+            ],
+            "windowId": 1
+          },
+          "completedSteps": 1,
+          "stopReason": "routeUnavailable",
+          "predicate": {
+            "sampleMs": 20,
+            "sequence": 2,
+            "condition": "scroll-until",
+            "refs": [],
+            "complete": true,
+            "matches": 0,
+            "unknown": 0
+          },
+          "dispatchStarted": true,
+          "maxSteps": 2,
+          "selector": {"text": "Needle"},
+          "step": {
+            "result": "not sent",
+            "reason": "After scrolling 1 steps, the container is at its end; no target matched",
+            "data": {"dispatchStarted": false},
+            "index": 2,
+            "error": {
+              "code": "routeUnavailable",
+              "message": "After scrolling 1 steps, the container is at its end; no target matched"
+            },
+            "command": "scroll-forward"
+          },
+          "samples": 2,
+          "selected": {
+            "action": "scroll-forward",
+            "target": {
+              "ref": "container",
+              "role": "scroll",
+              "name": "Results",
+              "bounds": [
+                0,
+                0,
+                100,
+                100
+              ],
+              "windowId": 1
+            }
+          },
+          "direction": "forward",
+          "resolved": {
+            "method": "original",
+            "target": {
+              "ref": "container",
+              "role": "scroll",
+              "name": "Results",
+              "bounds": [
+                0,
+                0,
+                100,
+                100
+              ],
+              "windowId": 1
+            }
+          }
+        },
+        "command": "scroll-until"
+      },
+      "name": "scroll-until-route-unavailable"
+    },
+    {
+      "request": {
+        "args": {
+          "ref": "container",
+          "settleMs": 0,
+          "timeoutMs": 5000,
+          "scope": {},
+          "maxSteps": 2,
+          "selector": {"text": "Needle"},
+          "screenshot": false,
+          "direction": "forward"
+        },
+        "command": "scroll-until"
+      },
+      "response": {
+        "result": "UNKNOWN",
+        "reason": "Current scroll effect is unknown",
+        "data": {
+          "container": {
+            "ref": "container",
+            "role": "scroll",
+            "root": {
+              "sourceId": "root",
+              "windowId": 1
+            },
+            "name": "Results",
+            "bounds": [
+              0,
+              0,
+              100,
+              100
+            ],
+            "windowId": 1
+          },
+          "completedSteps": 0,
+          "stopReason": "platformUnknown",
+          "predicate": {
+            "sampleMs": 20,
+            "sequence": 1,
+            "condition": "scroll-until",
+            "refs": [],
+            "complete": true,
+            "matches": 0,
+            "unknown": 0
+          },
+          "dispatchStarted": true,
+          "maxSteps": 2,
+          "selector": {"text": "Needle"},
+          "step": {
+            "result": "UNKNOWN",
+            "reason": null,
+            "data": {
+              "dispatchStarted": true,
+              "action": "scroll-forward",
+              "platform": {
+                "accepted": true,
+                "callback": null
+              }
+            },
+            "index": 1,
+            "command": "scroll-forward"
+          },
+          "samples": 1,
+          "selected": {
+            "action": "scroll-forward",
+            "target": {
+              "ref": "container",
+              "role": "scroll",
+              "name": "Results",
+              "bounds": [
+                0,
+                0,
+                100,
+                100
+              ],
+              "windowId": 1
+            }
+          },
+          "direction": "forward",
+          "resolved": {
+            "method": "original",
+            "target": {
+              "ref": "container",
+              "role": "scroll",
+              "name": "Results",
+              "bounds": [
+                0,
+                0,
+                100,
+                100
+              ],
+              "windowId": 1
+            }
+          }
+        },
+        "command": "scroll-until"
+      },
+      "name": "scroll-until-platform-unknown"
+    },
+    {
+      "request": {
+        "args": {
+          "ref": "container",
+          "settleMs": 0,
+          "timeoutMs": 5000,
+          "scope": {},
+          "maxSteps": 2,
+          "selector": {"text": "Needle"},
+          "screenshot": false,
+          "direction": "forward"
+        },
+        "command": "scroll-until"
+      },
+      "response": {
+        "result": "UNKNOWN",
+        "reason": "Current scroll effect is unknown",
+        "data": {
+          "container": {
+            "ref": "container",
+            "role": "scroll",
+            "root": {
+              "sourceId": "root",
+              "windowId": 1
+            },
+            "name": "Results",
+            "bounds": [
+              0,
+              0,
+              100,
+              100
+            ],
+            "windowId": 1
+          },
+          "completedSteps": 0,
+          "stopReason": "platformUnknown",
+          "predicate": {
+            "sampleMs": 20,
+            "sequence": 1,
+            "condition": "scroll-until",
+            "refs": [],
+            "complete": true,
+            "matches": 0,
+            "unknown": 0
+          },
+          "dispatchStarted": true,
+          "maxSteps": 2,
+          "selector": {"text": "Needle"},
+          "step": {
+            "result": "UNKNOWN",
+            "reason": null,
+            "data": {
+              "dispatchStarted": true,
+              "action": "scroll-forward",
+              "platform": {
+                "accepted": true,
+                "callback": null,
+                "callbackError": {
+                  "code": "actionProtocol",
+                  "message": "Accessibility action callback could not be decoded: Action callback has 4 bytes of trailing data"
+                }
+              }
+            },
+            "index": 1,
+            "command": "scroll-forward"
+          },
+          "samples": 1,
+          "selected": {
+            "action": "scroll-forward",
+            "target": {
+              "ref": "container",
+              "role": "scroll",
+              "name": "Results",
+              "bounds": [
+                0,
+                0,
+                100,
+                100
+              ],
+              "windowId": 1
+            }
+          },
+          "direction": "forward",
+          "resolved": {
+            "method": "original",
+            "target": {
+              "ref": "container",
+              "role": "scroll",
+              "name": "Results",
+              "bounds": [
+                0,
+                0,
+                100,
+                100
+              ],
+              "windowId": 1
+            }
+          }
+        },
+        "command": "scroll-until"
+      },
+      "name": "scroll-until-callback-protocol"
+    },
+    {
+      "request": {
+        "args": {
+          "ref": "container",
+          "settleMs": 0,
+          "timeoutMs": 5000,
+          "scope": {},
+          "maxSteps": 2,
+          "selector": {"text": "Needle"},
+          "screenshot": false,
+          "direction": "forward"
+        },
+        "command": "scroll-until"
+      },
+      "response": {
+        "result": "failed",
+        "reason": "After scrolling 1 steps, the post-scroll target inspection could not complete: No time for the post-scroll target check",
+        "data": {
+          "container": {
+            "ref": "container",
+            "role": "scroll",
+            "root": {
+              "sourceId": "root",
+              "windowId": 1
+            },
+            "name": "Results",
+            "bounds": [
+              0,
+              0,
+              100,
+              100
+            ],
+            "windowId": 1
+          },
+          "stopReason": "finalCheckUnavailable",
+          "dispatchStarted": true,
+          "maxSteps": 2,
+          "finalCheckUnavailable": {
+            "code": "snapshotBudget",
+            "message": "No time for the post-scroll target check"
+          },
+          "samples": 1,
+          "completedSteps": 1,
+          "predicate": {
+            "sampleMs": 20,
+            "sequence": 1,
+            "condition": "scroll-until",
+            "refs": [],
+            "complete": true,
+            "matches": 0,
+            "unknown": 0
+          },
+          "selector": {"text": "Needle"},
+          "step": {
+            "result": "done",
+            "reason": null,
+            "data": {
+              "dispatchStarted": true,
+              "action": "scroll-forward",
+              "platform": {
+                "accepted": true,
+                "callback": true
+              }
+            },
+            "index": 1,
+            "command": "scroll-forward"
+          },
+          "selected": {
+            "action": "scroll-forward",
+            "target": {
+              "ref": "container",
+              "role": "scroll",
+              "name": "Results",
+              "bounds": [
+                0,
+                0,
+                100,
+                100
+              ],
+              "windowId": 1
+            }
+          },
+          "direction": "forward",
+          "resolved": {
+            "method": "original",
+            "target": {
+              "ref": "container",
+              "role": "scroll",
+              "name": "Results",
+              "bounds": [
+                0,
+                0,
+                100,
+                100
+              ],
+              "windowId": 1
+            }
+          }
+        },
+        "command": "scroll-until"
+      },
+      "name": "scroll-until-final-check-unavailable"
+    },
+    {
+      "request": {
+        "args": {
+          "ref": "container",
+          "settleMs": 0,
+          "timeoutMs": 5000,
+          "scope": {},
+          "maxSteps": 2,
+          "selector": {"text": "Needle"},
+          "screenshot": false,
+          "direction": "forward"
+        },
+        "command": "scroll-until"
+      },
+      "response": {
+        "result": "not sent",
+        "reason": "After scrolling 0 steps, the container observation remained incomplete at the request cutoff",
+        "data": {
+          "container": {
+            "ref": "container",
+            "role": "scroll",
+            "root": {
+              "sourceId": "root",
+              "windowId": 1
+            },
+            "name": "Results",
+            "bounds": [
+              0,
+              0,
+              100,
+              100
+            ],
+            "windowId": 1
+          },
+          "completedSteps": 0,
+          "stopReason": "observationIncomplete",
+          "predicate": {
+            "sampleMs": 20,
+            "sequence": 1,
+            "condition": "scroll-until",
+            "refs": [],
+            "complete": false,
+            "matches": 0,
+            "unknown": 0
+          },
+          "dispatchStarted": false,
+          "maxSteps": 2,
+          "selector": {"text": "Needle"},
+          "samples": 1,
+          "direction": "forward",
+          "resolved": {
+            "method": "original",
+            "target": {
+              "ref": "container",
+              "role": "scroll",
+              "name": "Results",
+              "bounds": [
+                0,
+                0,
+                100,
+                100
+              ],
+              "windowId": 1
+            }
+          }
+        },
+        "command": "scroll-until"
+      },
+      "name": "scroll-until-initial-incomplete"
+    },
+    {
+      "request": {
+        "args": {
+          "ref": "container",
+          "settleMs": 0,
+          "contains": "Needle",
+          "timeoutMs": 5000,
+          "scope": {},
+          "maxSteps": 2,
+          "screenshot": false,
+          "direction": "forward"
+        },
+        "command": "scroll-until"
+      },
+      "response": {
+        "result": "done",
+        "reason": "Visible matches observed in the original container subtree",
+        "data": {
+          "container": {
+            "ref": "container",
+            "role": "scroll",
+            "root": {
+              "sourceId": "root",
+              "windowId": 1
+            },
+            "name": "Results",
+            "bounds": [
+              0,
+              0,
+              100,
+              100
+            ],
+            "windowId": 1
+          },
+          "completedSteps": 0,
+          "stopReason": "found",
+          "predicate": {
+            "sampleMs": 20,
+            "sequence": 1,
+            "condition": "scroll-until",
+            "field": "text",
+            "matchedText": "Needle",
+            "refs": [
+              "inside",
+              "second"
+            ],
+            "complete": true,
+            "matches": 2,
+            "unknown": 0,
+            "windowId": 1
+          },
+          "contains": "Needle",
+          "dispatchStarted": false,
+          "maxSteps": 2,
+          "samples": 1,
+          "direction": "forward",
+          "resolved": {
+            "method": "original",
+            "target": {
+              "ref": "container",
+              "role": "scroll",
+              "name": "Results",
+              "bounds": [
+                0,
+                0,
+                100,
+                100
+              ],
+              "windowId": 1
+            }
+          }
+        },
+        "command": "scroll-until"
+      },
+      "name": "scroll-until-contains-multiple"
+    },
+    {
+      "request": {
+        "args": {
+          "ref": "container",
+          "settleMs": 0,
+          "contains": "Needle",
+          "timeoutMs": 5000,
+          "scope": {},
+          "maxSteps": 2,
+          "screenshot": false,
+          "direction": "forward"
+        },
+        "command": "scroll-until"
+      },
+      "response": {
+        "result": "done",
+        "reason": "Visible matches observed in the original container subtree",
+        "data": {
+          "container": {
+            "ref": "container",
+            "role": "scroll",
+            "root": {
+              "sourceId": "root",
+              "windowId": 1
+            },
+            "name": "Results",
+            "bounds": [
+              0,
+              0,
+              100,
+              100
+            ],
+            "windowId": 1
+          },
+          "completedSteps": 1,
+          "stopReason": "found",
+          "predicate": {
+            "sampleMs": 20,
+            "sequence": 2,
+            "condition": "scroll-until",
+            "field": "text",
+            "matchedText": "Needle",
+            "refs": ["inside"],
+            "complete": false,
+            "matches": 1,
+            "unknown": 0,
+            "windowId": 1
+          },
+          "contains": "Needle",
+          "dispatchStarted": true,
+          "maxSteps": 2,
+          "step": {
+            "result": "done",
+            "reason": null,
+            "data": {
+              "dispatchStarted": true,
+              "action": "scroll-forward",
+              "platform": {
+                "accepted": true,
+                "callback": true
+              }
+            },
+            "index": 1,
+            "command": "scroll-forward"
+          },
+          "samples": 2,
+          "selected": {
+            "action": "scroll-forward",
+            "target": {
+              "ref": "container",
+              "role": "scroll",
+              "name": "Results",
+              "bounds": [
+                0,
+                0,
+                100,
+                100
+              ],
+              "windowId": 1
+            }
+          },
+          "direction": "forward",
+          "resolved": {
+            "method": "original",
+            "target": {
+              "ref": "container",
+              "role": "scroll",
+              "name": "Results",
+              "bounds": [
+                0,
+                0,
+                100,
+                100
+              ],
+              "windowId": 1
+            }
+          }
+        },
+        "command": "scroll-until"
+      },
+      "name": "scroll-until-contains-partial-found"
     },
     {
       "request": {
@@ -4066,6 +4982,10 @@
       "scroll-down",
       "scroll-forward",
       "scroll-left",
+      "scroll-page-down",
+      "scroll-page-left",
+      "scroll-page-right",
+      "scroll-page-up",
       "scroll-right",
       "scroll-up",
       "uncheck"

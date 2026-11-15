@@ -8,6 +8,8 @@ public final class AccessibilityNodeInfo {
     public static final int ACTION_LONG_CLICK = 32;
     public static final int ACTION_ACCESSIBILITY_FOCUS = 64;
     public static final int ACTION_CLEAR_ACCESSIBILITY_FOCUS = 128;
+    public static final int ACTION_SCROLL_FORWARD = 4096;
+    public static final int ACTION_SCROLL_BACKWARD = 8192;
     public static final int ACTION_EXPAND = 262144;
     public static final int ACTION_COLLAPSE = 524288;
     public static final int ACTION_DISMISS = 1048576;

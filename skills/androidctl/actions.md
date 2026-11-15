@@ -59,6 +59,47 @@ the REF is outside the current sample, or no usable sample remains. Actions acce
 `--timeout`, `--settle`, `--screenshot` and `--no-print`; image formatting and
 marks belong to snapshot/screenshot.
 
+## Scroll And Bounded Search
+
+`scroll REF [DIRECTION]` defaults to `forward`. Scroll and scroll-until accept
+`forward`, `backward`, `up`, `down`, `left`, `right`, `page-up`, `page-down`,
+`page-left` and `page-right`. Prefer the container's printed directions.
+Explicit `page-*` requires that exact advertised action. Physical directions
+can select the corresponding page action or a supported generic route.
+The receipt shows a differing platform route as requested direction → action.
+No alternate route follows dispatch.
+When a ready target has no current route, scroll rejects immediately and gives
+usable directions; observe again or explicitly wait with `locate --action scroll-down`.
+
+```sh
+androidctl scroll e15 page-down
+androidctl scroll-until e15 down --max-steps 10 --contains "Part of target" --timeout 15s
+androidctl scroll-until e15 down --max-steps 3 --text "Exact target"
+```
+
+Scroll-until requires a container REF, direction and positive `--max-steps`.
+Choose `--contains` or exact selector flags. Contains uses visible text,
+description and state-description substrings, with wait's normalization and
+hint exclusion. Search stays within the original container's strict descendants.
+Both forms complete on at least one reliable visible match, including in a
+partial sample. The found receipt shows the step count and match completeness
+and unknown count. Matching refs remain in `data.predicate.refs` and the observation
+body. Matches need not be unique or actionable. Later actions check their own admission.
+An initial match completes with zero scrolls. Neither form clicks the match.
+
+Without a reliable positive match, incomplete samples pause scrolling while
+collection continues within the remaining budget, including before the first
+scroll. A new match completes immediately,
+and a complete negative sample permits another step. Losing/replacing the original
+container stops the command. The final permitted step is checked for a match.
+Unchanged content alone does not establish the end of a lazy list.
+
+Read the actual stop reason: step limit, incomplete observation, deadline,
+missing route, platform refusal or changed container. `completedSteps` counts positive platform
+receipts, not business progress; `step` retains the current/last attempt.
+A failure or UNKNOWN keeps earlier steps. A later match cannot turn an unknown
+scroll into done. The command has one request budget, default 5s.
+
 ## Advertised Actions And Range
 
 `expand`, `collapse`, `dismiss`, `click`, `long-click` and `focus` use their

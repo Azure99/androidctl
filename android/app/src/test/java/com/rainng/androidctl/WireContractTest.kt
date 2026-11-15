@@ -1179,6 +1179,131 @@ class WireContractTest {
             json("name" to name, "request" to json("command" to command, "args" to args), "response" to run.response())
         }
 
+    private fun scrollUntilResults(): List<JSONObject> {
+        val names =
+            listOf(
+                "initial-found",
+                "last-step-found",
+                "next-step-not-sent",
+                "route-unavailable",
+                "platform-unknown",
+                "callback-protocol",
+                "final-check-unavailable",
+                "initial-incomplete",
+                "contains-multiple",
+                "contains-partial-found",
+            )
+        return names.map { name ->
+            val initial = scrollTree(found = name in listOf("initial-found", "contains-multiple"))
+            val original = initial.getJSONArray("nodes").getJSONObject(1)
+            val container = ScrollContainer(initial, original)
+            val args =
+                scrollArgs(
+                    if (name ==
+                        "last-step-found"
+                    ) {
+                        1
+                    } else {
+                        2
+                    },
+                ).put("scope", JSONObject()).put("timeoutMs", 5000).put("settleMs", 0).put("screenshot", false)
+            if (name.startsWith("contains-")) {
+                args.remove("selector")
+                args.put("contains", "Needle")
+            }
+            if (name == "contains-multiple") {
+                val second = node("second", "Needle too", "container").put("refAvailable", false).put("refReason", "incomplete")
+                second.remove("sourceId")
+                val nodes = initial.getJSONArray("nodes").objects() + second
+                UiSemantics.project(nodes)
+                initial.put("nodes", JSONArray(nodes))
+            }
+            val run = contractRun("scroll-until", args)
+            run.resolve("original", original)
+            val progress = ScrollProgress(container, args)
+            if (name == "initial-incomplete") {
+                initial.getJSONArray("nodes").getJSONObject(1).put("childrenIncomplete", true)
+                initial.put("partial", true)
+                initial.getJSONArray("scope").getJSONObject(0).put("state", "partial")
+                initial.getJSONArray("missing").put(json("ref" to "container", "unreadChildren" to 1))
+            }
+            progress.inspect(Result.success(initial))
+            if (name == "initial-incomplete") progress.deadline()
+            if (progress.needsScroll) {
+                progress.nextStep(UiAction.SCROLL_FORWARD)
+                run.remember(progress.result(1))
+                run.select("scroll-forward", original)
+                run.begin(progress.pending())
+                progress.dispatched()
+                val callback = if (name in listOf("platform-unknown", "callback-protocol")) null else true
+                val callbackError =
+                    if (name == "callback-protocol") {
+                        actionCallbackProblem(Rejected("actionProtocol", "Action callback has 4 bytes of trailing data"))
+                    } else {
+                        null
+                    }
+                val receipt = ActionReceipt(ActionAcceptance.Accepted(true), callback, callbackError)
+                progress.receipt(
+                    outcome(
+                        "scroll-forward",
+                        receipt.classify(),
+                        data =
+                            json(
+                                "platform" to receipt.json(),
+                                "action" to "scroll-forward",
+                            ),
+                    ),
+                )
+                run.remember(progress.result(1))
+                scrollUntilAfterReceipt(name, progress)
+            }
+            run.remember(
+                progress.result(
+                    if (name in
+                        listOf("last-step-found", "next-step-not-sent", "route-unavailable", "contains-partial-found")
+                    ) {
+                        2
+                    } else {
+                        1
+                    },
+                ),
+            )
+            json(
+                "name" to "scroll-until-$name",
+                "request" to json("command" to run.command, "args" to copy(args)),
+                "response" to run.response(),
+            )
+        }
+    }
+
+    private fun scrollUntilAfterReceipt(
+        name: String,
+        progress: ScrollProgress,
+    ) {
+        when (name) {
+            "last-step-found" -> progress.inspect(Result.success(scrollTree(true, 2)))
+            "contains-partial-found" -> {
+                val partial = scrollTree(true, 2).put("partial", true)
+                partial.getJSONArray("scope").getJSONObject(0).put("state", "partial")
+                partial.getJSONArray("nodes").getJSONObject(1).put("childrenIncomplete", true)
+                partial.getJSONArray("missing").put(json("ref" to "container", "unreadChildren" to 1))
+                progress.inspect(Result.success(partial))
+            }
+            "next-step-not-sent", "route-unavailable" -> {
+                progress.inspect(Result.success(scrollTree(false, 2)))
+                progress.nextStep(UiAction.SCROLL_FORWARD)
+                val error =
+                    if (name == "route-unavailable") {
+                        Rejected("routeUnavailable", "Original container has no advertised route")
+                    } else {
+                        Rejected("stale", "Original container refresh failed", subject = "ref")
+                    }
+                progress.failure(error)
+            }
+            "final-check-unavailable" -> progress.failure(Rejected("snapshotBudget", "No time for the post-scroll target check"))
+        }
+    }
+
     private fun permissionPromptResults(): List<JSONObject> =
         listOf(DisplayTarget.MAIN, DisplayTarget(DisplayKind.VIRTUAL, 7)).map { display ->
             val fixture = ActivityFixture(display)
@@ -1261,7 +1386,7 @@ class WireContractTest {
             node("e30", "Results")
                 .put("className", "androidx.recyclerview.widget.RecyclerView")
                 .put("scrollable", true)
-                .put("actions", JSONArray(listOf("page-down")))
+                .put("actions", testActions("page-down"))
         UiSemantics.project(listOf(target))
         assertTrue(UiAction.SCROLL_DOWN.ready(target))
         val route = requireNotNull(UiScroll.route(target, UiAction.SCROLL_DOWN))

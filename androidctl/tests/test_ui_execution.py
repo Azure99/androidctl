@@ -64,6 +64,7 @@ def construct(argv, context):
         ],
         *[[name] for name in ("back", "home", "recents", "notifications", "wake")],
         ["open", "--url", "https://example.test/a"],
+        ["scroll", "e1", "down"],
     ],
 )
 def test_real_ui_callbacks_construct_requests_without_execution(

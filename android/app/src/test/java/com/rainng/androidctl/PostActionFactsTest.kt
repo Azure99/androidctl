@@ -529,6 +529,23 @@ class PostActionFactsTest {
         assertEquals(1, predicate.getInt("unknown"))
     }
 
+    @Test fun successfulScrollOmitsOnlyThePreviouslySuppressedSettleAndKeepsObservedFacts() {
+        val data =
+            json(
+                "stopReason" to "found",
+                "predicate" to json("matches" to 1),
+                "settle" to "unsettled",
+                "observedChange" to json("state" to "changed"),
+            )
+        val found = outcome("scroll-until", data = copy(data))
+        UiPublication.settleFoundScroll(found)
+        assertFalse(found.getJSONObject("data").has("settle"))
+        assertEquals("changed", found.getJSONObject("data").getJSONObject("observedChange").getString("state"))
+        val loading = outcome("scroll-until", data = copy(data).put("loading", true))
+        UiPublication.settleFoundScroll(loading)
+        assertEquals("unsettled", loading.getJSONObject("data").getString("settle"))
+    }
+
     @Test fun repairProvenanceSurvivesAChangedRefusalReasonButDoesNotDescribeOtherSamplesOrDispatches() {
         val sampled = tree(node("e1", "Ready")).put("sequence", 2)
 

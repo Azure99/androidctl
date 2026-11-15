@@ -60,6 +60,7 @@ class UiActionTest {
         assertNull(UiAction.UNCHECK.notReadyReason(target))
         assertEquals("target has no advertised route for scroll-down", UiAction.SCROLL_DOWN.notReadyReason(target))
         assertFalse(UiAction.SCROLL_DOWN.ready(target))
+        target.put("actions", testActions("scroll-down"))
         assertNull(UiAction.SCROLL_DOWN.notReadyReason(target))
     }
 

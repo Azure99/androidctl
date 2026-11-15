@@ -63,6 +63,17 @@ def test_match_summary_prints_twenty_refs_and_total_without_changing_json(
     assert result.wire() == original
 
 
+def test_found_scroll_preserves_the_devices_settle_fact():
+    data = {"stopReason": "found", "predicate": {"matches": 1}}
+    assert ui_output.change_summary(data) is None
+    assert ui_output.change_summary({**data, "settle": "unsettled"}) == (
+        "change=unsettled (page may still be transitioning)"
+    )
+    assert ui_output.change_summary(
+        {**data, "observedChange": {"state": "changed"}}
+    ) == ("change=changed")
+
+
 @pytest.mark.parametrize(
     "issue",
     [
@@ -116,6 +127,13 @@ def test_receipt_summaries_keep_known_facts_without_inventing_full_values(
             "stateDescriptionSummary": summary,
         }
         field = "stateDescriptionSummary"
+    elif command == "scroll-until":
+        data = {
+            "containsSummary": summary,
+            "completedSteps": 1,
+            "predicate": {"condition": "scroll-until", "refs": ["e1", "e2"]},
+        }
+        field = "containsSummary"
     else:
         data = {"predicate": {"condition": "text", "matchedTextSummary": summary}}
         field = "matchedTextSummary"
@@ -135,3 +153,13 @@ def test_receipt_summaries_keep_known_facts_without_inventing_full_values(
     assert result.wire() == original
     elif command == "wait":
         assert "matchedText" not in receipt["match"]
+    elif command == "scroll-until":
+        assert "contains" not in receipt
+        assert receipt["match"]["refs"] == ["e1", "e2"]
+        ui_client.print_delivery(
+            ui_client.UiExecution(result, None, True),
+            output=Output(),
+            command=command,
+            as_json=True,
+        )
+        assert json.loads(capsys.readouterr().out) == original

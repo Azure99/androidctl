@@ -103,6 +103,25 @@ internal fun observedWindow(id: Int = 1): JSONObject =
         "content" to json("state" to "full", "packageName" to "fixture"),
     )
 
+internal fun scrollTree(
+    found: Boolean = false,
+    sequence: Int = 1,
+): JSONObject {
+    val nodes =
+        listOf(
+            node("root"),
+            node("container", "Results", "root").put("scrollable", true).put("actions", testActions("scroll-forward")),
+            node("inside", if (found) "Needle" else "Other", "container"),
+            node("outside", "Needle", "root"),
+        )
+    UiSemantics.project(nodes)
+    nodes.forEach { it.put("refAvailable", true) }
+    return sampledTree(sequence, nodes).put("windows", JSONArray(listOf(observedWindow())))
+}
+
+internal fun scrollArgs(maxSteps: Int = 2): JSONObject =
+    json("ref" to "container", "direction" to "forward", "maxSteps" to maxSteps, "selector" to json("text" to "Needle"))
+
 private val testActionIds =
     UiAction.entries.associate { it.platformName to it.platformId } +
         mapOf(

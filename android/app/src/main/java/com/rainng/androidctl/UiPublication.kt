@@ -14,6 +14,7 @@ internal class UiPublication(
         if (run.hasFreshRepair(answer)) answer.getJSONObject("data").put("freshRepair", true)
         val observation = run.observation ?: ui.snapshots.observation
         val capture = attachObservation(run, answer, observation, screenshot, events)
+        settleFoundScroll(answer)
         run.remember(answer)
     }
     private fun attachObservation(
@@ -86,6 +87,17 @@ internal class UiPublication(
     }
 
     companion object {
+        fun settleFoundScroll(answer: JSONObject) {
+            if (answer.text("command") != "scroll-until") return
+            val data = answer.getJSONObject("data")
+            if (data.text("settle") != "unsettled" || data.optBoolean("loading")) return
+            if (data.text("stopReason") == "found" &&
+                (data.optJSONObject("predicate")?.optInt("matches") ?: 0) > 0
+            ) {
+                data.remove("settle")
+            }
+        }
+
         fun attachSnapshotProblem(
             run: UiRun,
             data: JSONObject,

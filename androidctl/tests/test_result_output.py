@@ -216,6 +216,51 @@ def test_result_line_parser_rejects_duplicate_fields(line):
         parse_result_line(line)
 
 
+def test_found_scroll_keeps_steps_and_match_completeness_without_expanding_text(
+    capsys,
+):
+    needle = "Needle"
+    matched_text = needle + "x" * (64 * 1024 - len(needle))
+    result = completed(
+        "scroll-until",
+        {
+            "contains": needle,
+            "completedSteps": 1,
+            "direction": "down",
+            "container": {
+                "ref": "e1",
+                "windowId": 4,
+                "root": {"windowId": 4, "sourceId": "opaque"},
+            },
+            "stopReason": "found",
+            "predicate": {
+                "condition": "scroll-until",
+                "matches": 1,
+                "refs": ["e2"],
+                "complete": False,
+                "unknown": 1,
+                "field": "text",
+                "matchedText": matched_text,
+                "windowId": 4,
+            },
+        },
+    )
+    original = result.wire()
+    ui_output.result_line(result, "scroll-until", Output())
+    text = capsys.readouterr().out
+    receipt = parse_result_line(text)
+    assert receipt["completedSteps"] == 1
+    assert all(field not in receipt for field in ("direction", "container", "stop"))
+    assert receipt["match"] == {
+        "complete": False,
+        "unknown": 1,
+    }
+    assert "matchedText" not in text
+    assert matched_text not in text
+    assert result.data["predicate"]["matchedText"] == matched_text
+    assert result.wire() == original
+
+
 @pytest.mark.parametrize("boundary", ["ui", "local", "job", "export", "notification"])
 @pytest.mark.parametrize(
     "close_error",
@@ -1630,6 +1675,8 @@ def test_action_callback_protocol_problem_is_visible_and_preserves_json(
         "result": "UNKNOWN",
         "data": {"platform": platform, "sent": True},
     }
+    elif consumer == "scroll-until":
+        data.update(completedSteps=0, stopReason="platformUnknown", step=step)
     else:
         data["platform"] = platform
         command=command, result="done" if consumer == "select" else "UNKNOWN", data=data
@@ -1696,6 +1743,43 @@ def test_successful_reveal_reports_when_the_target_remains_offscreen(capsys, vis
     text = capsys.readouterr().out
     assert ("target still offscreen" in text) is (visible is False)
     assert "checkedAtMs" not in text
+    assert result.wire() == original
+
+
+@pytest.mark.parametrize("selected_ref", ["e1", "e2"])
+@pytest.mark.parametrize(
+    ("action", "selected_action", "expected_route"),
+    [
+        *[
+            (f"scroll-{direction}", f"scroll-{direction}", None)
+            for direction in ("forward", "backward", "up", "down", "left", "right")
+        ],
+        ("scroll-down", "page-down", "down→page-down"),
+        ("scroll-down", "scroll-forward", "down→scroll-forward"),
+        ("scroll-page-down", "page-down", "page-down→page-down"),
+    ],
+)
+def test_fixed_scroll_mapping_does_not_expand_selection_unless_the_ref_changes(
+    capsys, selected_ref, action, selected_action, expected_route
+):
+    result = completed(
+        "scroll",
+        {
+            "requested": {"target": {"ref": "e1"}, "action": action},
+            "resolved": {"method": "original", "target": {"ref": "e1"}},
+            "selected": {"target": {"ref": selected_ref}, "action": selected_action},
+            "dispatchStarted": True,
+        },
+    )
+    original = result.wire()
+    ui_output.result_line(result, "scroll", Output())
+    text = capsys.readouterr().out
+    fields = parse_result_line(text)
+    if expected_route is None:
+        assert "route" not in fields
+    else:
+        assert fields["route"] == expected_route
+    assert ("Selected:" in text) is (selected_ref != "e1")
     assert result.wire() == original
 
 

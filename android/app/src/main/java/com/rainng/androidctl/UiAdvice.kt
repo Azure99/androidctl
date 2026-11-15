@@ -42,6 +42,27 @@ internal object UiAdvice {
         return "; nearest ancestor advertising click is $ref; inspect it before choosing androidctl click $ref"
     }
 
+    private fun scrollAncestorAdvice(
+        tree: JSONObject?,
+        target: JSONObject,
+    ): String {
+        val ancestor =
+            tree?.let {
+                nearestAncestor(it, target) { node ->
+                    node.optBoolean("refAvailable") &&
+                        NodeActions.ids(node).any { id ->
+                            val name = UiSemantics.actionName(id)
+                            name.startsWith("scroll-") || name.startsWith("page-")
+                        }
+                }
+            }
+        return if (ancestor != null) {
+            "; nearest scrollable ancestor is ${ancestor.getString("ref")}; scroll it in an advertised direction before retrying"
+        } else {
+            "; run androidctl snapshot to find a visible container, then scroll it before retrying"
+        }
+    }
+
     private fun nearestAncestor(
         tree: JSONObject,
         target: JSONObject,
@@ -62,13 +83,16 @@ internal object UiAdvice {
     ): String {
         if (!action.isScroll) return ""
         if (target == null) return "; current scroll directions: unknown"
-        val actions = target.getJSONArray("actions")
         val available =
-            (0 until actions.length())
-                .map(actions::getString)
+            NodeActions
+                .ids(target)
+                .map(UiSemantics::actionName)
                 .filter { it.startsWith("scroll-") || it.startsWith("page-") }
                 .map { it.removePrefix("scroll-") }
-        return "; current scroll directions: ${available.joinToString(", ").ifEmpty { "none" }}"
+        return buildString {
+            append("; current scroll directions: ${available.joinToString(", ").ifEmpty { "none" }}")
+            for (direction in available) append("; use androidctl scroll ${target.getString("ref")} $direction")
+        }
     }
 
     fun checkAdvice(

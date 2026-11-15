@@ -514,7 +514,7 @@ def test_read_only_matching_keeps_original_values_and_scroll_facts():
         checked="false",
         checkedModel="binary",
         stateDescription="Partly selected",
-        actions=["scroll-left", "scroll-down", "page-left", "page-up"],
+        actions=[16908345, 16908346, 16908360, 16908358],
     )
     elements = ui_view.project({"nodes": [source]})
     assert ui_view.find(elements, "foo strasse") == elements
@@ -524,7 +524,7 @@ def test_read_only_matching_keeps_original_values_and_scroll_facts():
     assert elements[0].attributes["stateDescription"] == "Partly selected"
     assert "detail" not in elements[0].attributes
     assert ui_view.find(elements, "partly selected") == elements
-    assert elements[0].attrib["scroll"] == "down left page-up page-left"
+    assert elements[0].attributes["scroll"] == "down left page-up page-left"
 
 
 def test_noncheckable_state_description_remains_searchable_detail():
@@ -1006,14 +1006,17 @@ def test_compact_actions_keep_standard_descriptions_and_custom_short_names():
         attrs = ui_view.attributes(source, boxes=False)
         assert attrs["actions"] == [
             "long-click",
+            {"name": "scroll-backward", "label": "Previous page"},
             {"name": "copy"},
             {"name": "action-2000001"},
         ]
+        assert attrs["scroll"] == "forward backward"
         rendered = ui_view.render(
             ui_view.project({"nodes": [source]}, all_nodes=all_nodes)
         )
         assert one_line(rendered, "button")["actions"] == attrs["actions"]
         assert "+long-click" in rendered
+        assert '+scroll-backward="Previous page"' in rendered
         assert 'action-name="action-2000001"' in rendered
     assert json.dumps(source) == original
 
@@ -1032,6 +1035,23 @@ def test_default_actions_omit_unnamed_platform_advertisements_before_label_gaps(
         assert name in text
     detailed = ui_view.render(ui_view.project({"nodes": [source]}, all_nodes=True))
     assert detailed == text
+    assert json.dumps(source) == original
+
+
+def test_unknown_scroll_label_keeps_its_advertisement_in_rendered_lines():
+    source = node(
+        "e1",
+        actions=[4096, 8192, 16],
+        unavailable=[{"field": "actions[1].label", "reason": "IllegalStateException"}],
+    )
+    original = json.dumps(source)
+    rendered = ui_view.render(ui_view.project({"nodes": [source]}))
+    attrs = one_line(rendered, "button")
+    assert attrs["actions"] == [
+        {"name": "scroll-backward"},
+    ]
+    assert attrs["scroll"] == "forward backward"
+    assert attrs["unreadable"] is True
     assert json.dumps(source) == original
 
 

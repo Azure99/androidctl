@@ -64,6 +64,15 @@ internal class UiActions(
 
     fun act(run: UiRun): JSONObject = withFillFailure(run) { actOnTarget(run) }
 
+    fun scrollUntil(run: UiRun): JSONObject {
+        val source = ui.snapshots.target(run.args.getString("ref"))
+        val original = copy(source.facts)
+        requireScope(run, original)
+        val container = ScrollContainer(ui.snapshots.cached(), original)
+        val node = AccessibilityNodeInfo.obtain(source.handle)
+        return UiScrollUntil(ui, this, run, node, container).perform()
+    }
+
     private fun withFillFailure(
         run: UiRun,
         action: () -> JSONObject,
@@ -785,16 +794,12 @@ internal class UiActions(
                     return ActionAdmission(confirmed, selection)
                 }
             }
-            if (action.isScroll) {
-                if (fresh.getBoolean("visible") &&
-                    fresh.getBoolean("enabled") &&
-                    UiScroll.route(fresh, action) == null
-                ) {
-                    throw Rejected("notReady", reason)
-                }
             val reported = copy(fresh).put("ref", original.getString("ref"))
             reason = "Original target is not ready for ${action.wire}: $condition" +
                 UiAdvice.visibilityAdvice(reported, ui.snapshots.tree) + UiAdvice.directionAdvice(action, reported)
+            val routeMissing = action.isScroll && UiScroll.route(fresh, action) == null
+            if (routeMissing && fresh.getBoolean("visible") && fresh.getBoolean("enabled")) {
+                throw Rejected("routeUnavailable", reason)
             }
             ui.awaitNextCheck(run, check)
         }

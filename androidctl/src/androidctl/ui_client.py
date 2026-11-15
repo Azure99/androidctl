@@ -71,6 +71,11 @@ def requested_action(command: str, args: dict[str, Any]) -> dict[str, Any]:
         )
     if command == "fill" and args.get("submit"):
         requested["submit"] = True
+    if command == "scroll-until":
+        requested.update(
+            direction=args["direction"],
+            maxSteps=args["maxSteps"],
+        )
     return requested
 
 

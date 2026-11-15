@@ -100,6 +100,9 @@ image, selection or container.
 Values are under data unless top-level in Result. Oversized readable values can
 be replaced with a named Summary containing preview, original UTF-16 length and
 omitted count; internal verification still uses the full value. A summary is
+not a complete string. Scroll-until can summarize a long contains echo as
+`data.containsSummary` while preserving all matching refs and step facts.
+Read available body facts for full content.
 
 ## Budgets
 
@@ -115,24 +118,6 @@ Durations use nonnegative integers with ms/s/m/h; only 0 may omit the unit.
 | Transfer execution / initial wait | 10m / 10s. |
 | Shell/transfer --run | 1ms–10m. |
 | Shell/transfer/job get --wait | 0–60s; job get defaults to 0. Expiry does not cancel. |
-
-`scroll` accepts `forward`, `backward`, `up`, `down`, `left` or `right`; omitted
-direction defaults to `forward`.
-
-Scroll selects the advertised requested action first, then the corresponding
-`page-up`, `page-down`, `page-left` or `page-right` action. If no physical direction
-or PAGE action is advertised, supported scrolling containers may map physical
-directions to advertised backward/forward. Forward/backward keep their provider
-meaning. The chosen action is reported in `selected.action`;
-compare it with `requested.action` to see a substitution. Dispatch does not try
-another route afterward.
-The observation's `scroll` attribute retains the actual `page-*` names.
-After the original identity and window are confirmed fresh, a visible, enabled
-scroll target with none of the routes above for the requested direction immediately returns
-`notReady`; it does not wait for that direction to appear later in the request.
-This applies to REF actions and selectors after discovery. Observe again for
-current directions, or use a selector with `locate --action scroll-<dir>` to wait
-explicitly, then act on the ref returned at that time.
 
 Fill/check/uncheck require the original ref and full identity before dispatch.
 Check/uncheck also retain the verified control's ref and identity. After an ordinary

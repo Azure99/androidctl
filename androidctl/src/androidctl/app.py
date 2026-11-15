@@ -1050,6 +1050,23 @@ def main() -> None:
                 for parameter in context.command.params
             )
         elif isinstance(error, MissingParameter) and error.param is not None:
+            elif (
+                command == "scroll-until"
+                and error.param.name == "max_steps"
+                and context is not None
+            ):
+                message += "; for example, " + shlex.join(
+                    [
+                        "androidctl",
+                        "scroll-until",
+                        context.params["container_ref"],
+                        context.params["direction"],
+                        "--max-steps",
+                        "10",
+                        "--contains",
+                        "Ready",
+                    ]
+                )
         help_command = "androidctl" + (" " + command if command != "arguments" else "")
         result = rejected(
             command,

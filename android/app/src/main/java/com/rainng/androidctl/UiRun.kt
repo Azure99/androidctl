@@ -170,6 +170,14 @@ internal class UiRun(
         val data = value.getJSONObject("data")
         for (field in timings.keys()) data.put(field, timings.getLong(field))
         if (expired) {
+            if (command == "scroll-until" && data.text("stopReason") == "observationPending") {
+                data.put("stopReason", "observationIncomplete")
+                val steps = data.getInt("completedSteps")
+                value.put(
+                    "reason",
+                    "After scrolling $steps steps, the container observation remained incomplete at the request cutoff",
+                )
+            }
             if (publishesObservation() &&
                 !data.has("capture") &&
                 !data.has("snapshotError")

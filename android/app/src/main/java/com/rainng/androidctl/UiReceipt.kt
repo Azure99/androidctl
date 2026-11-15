@@ -60,6 +60,7 @@ internal fun summarizeUiReceipt(result: JSONObject): JSONObject {
                 }
             } +
             when (result.optString("command")) {
+                "scroll-until" -> scrollReceiptTexts(projected)
                 "action", "reveal", "range" -> actionReceiptTexts(projected)
                 else -> emptyList()
             }
@@ -68,6 +69,26 @@ internal fun summarizeUiReceipt(result: JSONObject): JSONObject {
     }
 
     return projected
+}
+
+// These are the bounded scroll's actual new text outlets; Problem/reason types stay intact.
+private fun scrollReceiptTexts(result: JSONObject): List<ReceiptText> {
+    val data = result.getJSONObject("data")
+    val texts = mutableListOf<ReceiptText>()
+    (data.opt("contains") as? String)?.let { texts.add(ReceiptText(data, "contains", it)) }
+    val step = data.optJSONObject("step")
+    val problems =
+        listOfNotNull(
+            result.optJSONObject("error"),
+            step?.optJSONObject("error"),
+            step?.optJSONObject("data")?.optJSONObject("platform")?.optJSONObject("acceptedError"),
+            data.optJSONObject("finalCheckUnavailable"),
+        )
+    for (holder in problems) {
+        (holder.opt("message") as? String)?.let { texts.add(ReceiptText(holder, "message", it, inline = true)) }
+    }
+    (data.opt("snapshotError") as? String)?.let { texts.add(ReceiptText(data, "snapshotError", it, inline = true)) }
+    return texts
 }
 
 private const val PREVIEW_CODE_POINTS = 256

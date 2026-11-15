@@ -37,7 +37,24 @@ def test_framework_missing_choice_message_uses_readable_separators(monkeypatch, 
 @pytest.mark.parametrize(
     ("arguments", "example"),
     [
+        (["scroll", "e987", "diagonal"], "androidctl scroll e987 down"),
+        (
+            [
+                "scroll-until",
+                "e987",
+                "diagonal",
+                "--max-steps",
+                "10",
+                "--contains",
+                "Settings",
+            ],
+            "androidctl scroll-until e987 down",
+        ),
         (["click", "e987", "--name", "Save"], "e987 or --name Save"),
+        (
+            ["scroll-until", "e987", "down"],
+            "androidctl scroll-until e987 down --max-steps 10 --contains Ready",
+        ),
     ],
 )
 def test_argument_examples_keep_the_supplied_ref(
@@ -664,6 +681,7 @@ def test_action_and_reading_help_describe_only_their_own_options():
         assert "extra fields" not in help_text[command]
     assert "find: show" not in help_text["snapshot"]
     assert "--all removes this limit" in help_text["find"]
+    assert "matches need not be unique or actionable" in help_text["scroll-until"]
 
 
 @pytest.mark.parametrize(

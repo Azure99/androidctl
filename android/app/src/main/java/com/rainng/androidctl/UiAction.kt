@@ -24,6 +24,10 @@ internal enum class UiAction(
     SCROLL_DOWN("scroll-down", android.R.id.accessibilityActionScrollDown),
     SCROLL_LEFT("scroll-left", android.R.id.accessibilityActionScrollLeft),
     SCROLL_RIGHT("scroll-right", android.R.id.accessibilityActionScrollRight),
+    PAGE_UP("scroll-page-up", android.R.id.accessibilityActionPageUp),
+    PAGE_DOWN("scroll-page-down", android.R.id.accessibilityActionPageDown),
+    PAGE_LEFT("scroll-page-left", android.R.id.accessibilityActionPageLeft),
+    PAGE_RIGHT("scroll-page-right", android.R.id.accessibilityActionPageRight),
     ;
 
     val changesChecked: Boolean get() = this == CHECK || this == UNCHECK
@@ -38,7 +42,9 @@ internal enum class UiAction(
     val isScroll: Boolean
         get() =
             when (this) {
-                SCROLL_FORWARD, SCROLL_BACKWARD, SCROLL_UP, SCROLL_DOWN, SCROLL_LEFT, SCROLL_RIGHT -> true
+                SCROLL_FORWARD, SCROLL_BACKWARD, SCROLL_UP, SCROLL_DOWN, SCROLL_LEFT, SCROLL_RIGHT,
+                PAGE_UP, PAGE_DOWN, PAGE_LEFT, PAGE_RIGHT,
+                -> true
                 else -> false
             }
 

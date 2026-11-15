@@ -181,6 +181,7 @@ internal class UiBackend(
         command: String,
         args: JSONObject,
     ) {
+        if (command == "scroll-until") validateScrollUntil(args)
         NodeActions.validate(command, args)
         if (command == "range") NodeRange.validate(args)
         val scope = UiScope.normalize(args.optJSONObject("scope") ?: JSONObject())
@@ -232,6 +233,7 @@ internal class UiBackend(
             }
             "locate" -> actions.locate(run)
             "wait" -> waitUiCondition(this, run)
+            "scroll-until" -> actions.scrollUntil(run)
             in RpcMethods.SYSTEM_ACTIONS -> system.perform(run)
             else -> actions.act(run)
         }

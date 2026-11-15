@@ -75,6 +75,18 @@ REDUNDANT_CHROME_ROLES = {
     "rootWebArea",
     "descriptionList",
 }
+SCROLL_ACTIONS = {
+    4096: "forward",
+    8192: "backward",
+    16908344: "up",
+    16908346: "down",
+    16908345: "left",
+    16908347: "right",
+    16908358: "page-up",
+    16908359: "page-down",
+    16908360: "page-left",
+    16908361: "page-right",
+}
 # These advertisements have dedicated CLI commands; other actions keep their ID.
 NAMED_COMMAND_ACTIONS = {
     "click",
@@ -132,6 +144,9 @@ def compact_actions(node: dict[str, Any]) -> list[Any]:
             or (name == "click" and fact(node, "clickable"))
             or (name == "context-click" and fact(node, "chromeRole"))
         ):
+            continue
+        elif identifier in SCROLL_ACTIONS:
+            # The exact advertised direction is already printed in scroll.
             continue
         elif name in NAMED_COMMAND_ACTIONS:
             result.append(name)
@@ -270,22 +285,8 @@ def attributes(
             unreadable = True
         else:
             attrs["checked"] = checked
-    directions = [
-        action.removeprefix("scroll-")
-        for action in (
-            "scroll-forward",
-            "scroll-backward",
-            "scroll-up",
-            "scroll-down",
-            "scroll-left",
-            "scroll-right",
-            "page-up",
-            "page-down",
-            "page-left",
-            "page-right",
-        )
-        if action in (node.get("actions") or [])
-    ]
+    ids = action_ids(node)
+    directions = [name for action, name in SCROLL_ACTIONS.items() if action in ids]
     if directions:
         attrs["scroll"] = " ".join(directions)
     if fact(node, "covered"):
@@ -924,6 +925,13 @@ def observation_nodes(
                 if not all_nodes and len(matches) > DEFAULT_FIND_MATCHES
                 else "Repeat this find with fewer reading filters "
                 "or a larger --max-chars"
+            )
+        if not matches and any(
+            "scroll" in node.attributes for node, _ in walk(elements)
+        ):
+            summary["read"] = (
+                "Use scroll-until CONTAINER_REF DIRECTION --max-steps N "
+                "with a target selector for uncollected content"
             )
         displayed.insert(0, ProjectionNode(None, "find", summary))
     return displayed, len(matches) if matches is not None else None

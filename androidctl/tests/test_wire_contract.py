@@ -257,12 +257,7 @@ ACTION_EXPECTED = {
         2,
         [
             "scroll: not sent; Request budget exhausted; code=timeout; "
-            "dispatchStarted=false",
-            'Requested: {"target":{"ref":"e30"},"action":"scroll-down"}',
-            'Resolved: {"method":"original","target":{"ref":"e30","role":"scroll",'
-            '"name":"Results","bounds":[0,0,100,100],"windowId":1}}',
-            'Selected: {"action":"page-down","target":{"ref":"e30","role":"scroll",'
-            '"name":"Results","bounds":[0,0,100,100],"windowId":1}}',
+            "dispatchStarted=false; route=down→page-down",
         ],
     ),
 }
@@ -280,6 +275,17 @@ COORDINATE_ADMISSION_ACTIONS = {
     "coordinate-inspection-failed": "workerFailure",
     "node-touch-protected": "protected",
 }
+SCROLL_ACTIONS = {
+    "scroll-until-initial-found": ("done", 0, False),
+    "scroll-until-last-step-found": ("done", 1, True),
+    "scroll-until-route-unavailable": ("failed", 1, True),
+    "scroll-until-next-step-not-sent": ("failed", 1, True),
+    "scroll-until-platform-unknown": ("UNKNOWN", 0, True),
+    "scroll-until-callback-protocol": ("UNKNOWN", 0, True),
+    "scroll-until-final-check-unavailable": ("failed", 1, True),
+    "scroll-until-initial-incomplete": ("not sent", 0, False),
+    "scroll-until-contains-multiple": ("done", 0, False),
+    "scroll-until-contains-partial-found": ("done", 1, True),
 }
 
 WAIT_EXPECTED = {
@@ -377,6 +383,7 @@ FILE_FAILURE_EXPECTED = {
             ACTION_EXPECTED.keys()
             | COORDINATE_ADMISSION_ACTIONS.keys()
             | CONTEXT_ACTIONS
+            | SCROLL_ACTIONS.keys()
             | OPEN_ACTIONS
             | SESSION_CLOSE_ACTIONS.keys()
             | {
@@ -944,6 +951,75 @@ def test_host_consumes_window_absence_and_generic_not_applicable_tree(capsys):
     assert printed["basis"] == predicate["basis"]
     assert printed["windowId"] == predicate["windowId"]
     assert "sequence" not in printed
+
+
+@pytest.mark.parametrize("name", sorted(SCROLL_ACTIONS))
+def test_scroll_until_real_wire_keeps_search_and_step_facts(name, capsys):
+    sample = ACTION_RESULTS[name]
+    result = Result.model_validate(sample["response"])
+    expected, count, dispatched = SCROLL_ACTIONS[name]
+    assert result.result == expected
+    assert result.data["completedSteps"] == count
+    assert result.data["dispatchStarted"] is dispatched
+    target = "contains" if "contains" in sample["request"]["args"] else "selector"
+    assert result.data[target] == sample["request"]["args"][target]
+    result.data["requested"] = ui_client.requested_action(
+        result.command, sample["request"]["args"]
+    )
+    original = result.wire()
+    ui_output.result_line(result, result.command, Output())
+    text = capsys.readouterr().out
+    receipt = parse_result_line(text)
+    assert receipt["completedSteps"] == count
+    if expected == "done" and result.data["stopReason"] == "found":
+        assert all(field not in receipt for field in ("direction", "container", "stop"))
+        assert set(receipt["match"]) == {"complete", "unknown"}
+        for field in ("complete", "unknown"):
+            assert receipt["match"][field] == result.data["predicate"][field]
+    else:
+        assert receipt["stop"] == result.data["stopReason"]
+    if name == "scroll-until-route-unavailable":
+        assert result.reason == (
+            "After scrolling 1 steps, the container is at its end; no target matched"
+        )
+        assert result.data["step"]["result"] == "not sent"
+        assert result.data["step"]["command"] == "scroll-forward"
+        assert result.data["step"]["error"]["message"] == result.reason
+        assert result.data["stopReason"] == "routeUnavailable"
+    elif target == "contains":
+        predicate = result.data["predicate"]
+        refs = ["inside", "second"] if count == 0 else ["inside"]
+        assert predicate["refs"] == refs
+        assert predicate["matches"] == len(refs)
+        assert predicate["complete"] is (count == 0)
+        assert predicate["matchedText"] == "Needle"
+        assert "ref" not in predicate
+        assert "candidates" not in predicate
+        if expected != "done":
+            assert receipt["match"]["refs"] == refs
+        if count and name != "scroll-until-route-unavailable":
+            assert result.data["step"]["result"] == "done"
+            assert result.data["step"]["data"]["platform"]["callback"] is True
+    elif expected == "done":
+        assert result.data["predicate"]["refs"] == ["inside"]
+    if name == "scroll-until-next-step-not-sent":
+        assert result.data["step"]["index"] == 2
+        assert result.data["step"]["result"] == "not sent"
+        assert result.data["step"]["data"]["dispatchStarted"] is False
+    if name == "scroll-until-final-check-unavailable":
+        assert result.data["step"]["result"] == "done"
+        assert result.data["finalCheckUnavailable"]["code"] == "snapshotBudget"
+        assert receipt["finalCheckUnavailable"]["code"] == "snapshotBudget"
+    if name == "scroll-until-callback-protocol":
+        issue = result.data["step"]["data"]["platform"]["callbackError"]
+        assert Problem.model_validate(issue).code == "actionProtocol"
+        assert "4 bytes of trailing data" in issue["message"]
+        assert receipt["step"]["data"]["platform"]["callbackError"]["code"] == (
+            "actionProtocol"
+        )
+    if not dispatched:
+        assert "step" not in result.data
+    assert_json(original, result.wire())
 
 
 @pytest.mark.parametrize("name", sorted(OPEN_ACTIONS))

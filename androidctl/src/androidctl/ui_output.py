@@ -55,6 +55,15 @@ COMMAND_FIELDS: dict[str, tuple[tuple[str, ...], tuple[str, ...]]] = {
             "taskMovement",
         ),
     ),
+    "scroll-until": (
+        ("completedSteps",),
+        (
+            "completedSteps",
+            "containsSummary",
+            "stopReason",
+            "finalCheckUnavailable",
+        ),
+    ),
     "wait": (("cutoffStage",), ("cutoffStage",)),
 }
 
@@ -65,6 +74,11 @@ def declared_field_facts(result: Result, command: str) -> list[str]:
         else compact
     )
     return [
+        ("stop" if field == "stopReason" else field)
+        + "="
+        + (
+            str(result.data[field])
+            if field == "stopReason"
             else render(result.data[field])
         )
         for field in fields
@@ -112,12 +126,22 @@ def result_line(
     if result.data.get("predicate"):
         predicate = result.data["predicate"]
         if (
+            command == "scroll-until"
+            and result.result == "done"
+            and result.data.get("stopReason") == "found"
+        ):
+            predicate = {
+                field: predicate[field]
+                for field in ("complete", "unknown")
+                if field in predicate
+            }
         parts.append(
             "match="
             + compact(predicate_summary(predicate, concise=result.result == "done"))
         )
     if command == "wait":
         parts.extend(declared_field_facts(result, command))
+    parts.extend(scroll_search_facts(result, command))
     parts.extend(completeness_facts(result))
     if (
         and not observed
@@ -165,6 +189,10 @@ def dispatch_facts(result: Result, command: str, *, compound: bool) -> list[str]
                 "dispatchStarted="
                 + (str(dispatch).lower() if isinstance(dispatch, bool) else "unknown")
             )
+        if route := mapped_scroll_route(
+            result.data.get("requested", {}), result.data.get("selected", {})
+        ):
+            parts.append("route=" + route)
         resolved = result.data.get("resolved", {})
         if resolved.get("method") == "selector" and (
             target := resolved.get("target", {})
@@ -232,6 +260,15 @@ def launch_facts(result: Result, command: str) -> list[str]:
 
 
 
+def scroll_search_facts(result: Result, command: str) -> list[str]:
+    parts: list[str] = []
+    if command == "scroll-until" and "completedSteps" in result.data:
+        parts.extend(declared_field_facts(result, command))
+        if result.error is not None and result.reason != result.error.message:
+            parts.append("errorMessage=" + compact(result.error.message))
+        if "step" in result.data and result.result != "done":
+            parts.append("step=" + compact(result.data["step"]))
+    return parts
 
 
 def completeness_facts(result: Result) -> list[str]:
@@ -496,6 +533,7 @@ def selection_lines(
             expected_action
             and selected.get("action")
             and expected_action != selected["action"]
+            and not mapped_scroll_route(requested, selected)
         ):
             changed = True
     if not changed:
@@ -514,3 +552,21 @@ def selection_lines(
     return lines
 
 
+def mapped_scroll_route(
+    requested: dict[str, Any], selected: dict[str, Any]
+) -> str | None:
+    routes = {
+        "scroll-up": {"page-up", "scroll-backward"},
+        "scroll-down": {"page-down", "scroll-forward"},
+        "scroll-left": {"page-left", "scroll-backward"},
+        "scroll-right": {"page-right", "scroll-forward"},
+        "scroll-page-up": {"page-up"},
+        "scroll-page-down": {"page-down"},
+        "scroll-page-left": {"page-left"},
+        "scroll-page-right": {"page-right"},
+    }
+    action = requested.get("action", "")
+    route = selected.get("action")
+    if route in routes.get(action, set()):
+        return f"{action.removeprefix('scroll-')}→{route}"
+    return None

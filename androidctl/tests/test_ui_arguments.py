@@ -112,6 +112,12 @@ def test_wait_argument_errors_point_to_help_without_escaped_json(
     ("arguments", "field", "unchanged"),
     [
         (["click", "@e15"], "ref", {}),
+        (["scroll", "@e15", "down"], "ref", {}),
+        (
+            ["scroll-until", "@e15", "forward", "--max-steps", "1", "--name", "@name"],
+            "ref",
+            {"selector": {"name": "@name"}},
+        ),
         (["range", "@e15", "0.5"], "ref", {}),
         (["reveal", "@e15"], "ref", {}),
         (
@@ -748,6 +754,8 @@ def test_key_preserves_requested_key_ref_and_ui_budget(monkeypatch, key, ref):
         ["wait", "--contains", "Ready"],
         ["locate", "--name", "Ready"],
         ["click", "e1"],
+        ["scroll", "e1", "down"],
+        ["scroll-until", "e1", "down", "--max-steps", "2", "--text", "Ready"],
     ],
 )
 @pytest.mark.parametrize(
@@ -826,3 +834,145 @@ def test_positive_selector_wait_uses_the_existing_wait_call(captured_ui_calls, f
     assert args["scope"] == {"allWindows": True}
     assert args["selector"]
     assert "gone" not in args
+
+
+@pytest.mark.parametrize("count", [1, 2**31 - 1])
+def test_scroll_until_sends_one_bounded_request(captured_ui_calls, count):
+    response = CliRunner().invoke(
+        cli.app,
+        [
+            "scroll-until",
+            "e30",
+            "forward",
+            "--max-steps",
+            str(count),
+            "--name",
+            "Needle",
+            "--settle",
+            "0",
+        ],
+    )
+    assert len(captured_ui_calls) == 1, response.output
+    assert captured_ui_calls[0] == (
+        "scroll-until",
+        {
+            "ref": "e30",
+            "direction": "forward",
+            "maxSteps": count,
+            "selector": {"name": "Needle"},
+            "scope": {},
+            "timeoutMs": 5000,
+            "settleMs": 0,
+            "screenshot": False,
+        },
+    )
+
+
+@pytest.mark.parametrize("command", ["scroll", "scroll-until"])
+@pytest.mark.parametrize(
+    "direction",
+    [
+        "forward",
+        "backward",
+        "up",
+        "down",
+        "left",
+        "right",
+        "page-up",
+        "page-down",
+        "page-left",
+        "page-right",
+    ],
+)
+def test_scroll_commands_share_directions_and_preserve_contains(
+    captured_ui_calls, command, direction
+):
+    needle = " Ｓｔｒａße-ready  @Needle "
+    arguments = [command, "@e30", direction]
+    if command == "scroll-until":
+        arguments += ["--max-steps", "2", "--contains", needle]
+    response = CliRunner().invoke(cli.app, arguments)
+    assert len(captured_ui_calls) == 1, response.output
+    actual_command, payload = captured_ui_calls[0]
+    assert actual_command == command
+    assert payload["ref"] == "e30"
+    assert payload["direction"] == direction
+    if command == "scroll-until":
+        assert payload["contains"] == needle
+        assert payload["maxSteps"] == 2
+        assert "selector" not in payload
+
+
+@pytest.mark.parametrize(
+    "direction", ["page-up", "page-down", "page-left", "page-right"]
+)
+def test_page_direction_without_a_container_never_connects(
+    captured_ui_calls, direction, monkeypatch, capsys
+):
+    monkeypatch.setattr(sys, "argv", ["androidctl", "--json", "scroll", direction])
+    with pytest.raises(SystemExit) as stopped:
+        cli.main()
+    assert stopped.value.code == 2
+    result = json.loads(capsys.readouterr().out)
+    assert result["result"] == "not sent"
+    assert "androidctl scroll e15 down" in result["reason"]
+    assert captured_ui_calls == []
+
+
+@pytest.mark.parametrize(
+    "suffix",
+    [
+        [],
+        ["--max-steps", "0", "--text", "Needle"],
+        ["--max-steps", "-1", "--text", "Needle"],
+        ["--max-steps", str(2**31), "--text", "Needle"],
+        ["--max-steps", "2"],
+        ["--max-steps", "2", "--role", "unknown"],
+        ["--max-steps", "2", "--contains", ""],
+        ["--max-steps", "2", "--contains", "Needle", "--role", "text"],
+        ["--max-steps", "2", "--contains", "Needle", "--name", "Needle"],
+        ["--max-steps", "2", "--contains", "Needle", "--text", "Needle"],
+        ["--max-steps", "2", "--contains", "Needle", "--id", "target"],
+    ],
+)
+def test_scroll_until_invalid_requests_never_connect(
+    captured_ui_calls, suffix, monkeypatch, capsys
+):
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        ["androidctl", "--json", "scroll-until", "e30", "forward", *suffix],
+    )
+    with pytest.raises(SystemExit) as stopped:
+        cli.main()
+    assert stopped.value.code == 2
+    result = json.loads(capsys.readouterr().out)
+    assert result["result"] == "not sent"
+    assert result["error"]["code"] == "arguments"
+    assert captured_ui_calls == []
+
+
+@pytest.mark.parametrize(("ref", "direction"), [("", "forward"), ("e30", "next")])
+def test_scroll_until_ref_and_direction_are_rejected_locally(
+    captured_ui_calls, ref, direction, monkeypatch, capsys
+):
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "androidctl",
+            "--json",
+            "scroll-until",
+            ref,
+            direction,
+            "--max-steps",
+            "2",
+            "--text",
+            "Needle",
+        ],
+    )
+    with pytest.raises(SystemExit) as stopped:
+        cli.main()
+    assert stopped.value.code == 2
+    assert json.loads(capsys.readouterr().out)["result"] == "not sent"
+    assert captured_ui_calls == []

@@ -31,6 +31,7 @@ internal object RpcMethods {
                 "uncheck",
                 "focus",
                 "scroll",
+                "scroll-until",
                 "tap",
                 "swipe",
                 "long-click",

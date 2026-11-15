@@ -112,6 +112,62 @@ def test_successful_wait_saves_only_actual_matches_and_their_ancestors(
     assert raw == original
 
 
+def test_scroll_contains_partial_success_keeps_matches_and_the_rest_of_the_page(
+    tmp_path, monkeypatch, capsys
+):
+    raw = tree()
+    comment = "This regression is fixed in Python 3.12."
+    raw["nodes"] = [
+        node("e1", "scroll", "Comments", clickable=False, childrenIncomplete=True),
+        node("e2", "text", "May 3", parent="e1", text="May 3", clickable=False),
+        node("e3", "text", comment, parent="e1", text=comment, clickable=False),
+    ]
+    raw["partial"] = True
+    raw["scope"][0]["state"] = "partial"
+    raw["missing"] = [{"ref": "e1", "unreadChildren": 1}]
+    original = deepcopy(raw)
+    predicate = {
+        "condition": "scroll-until",
+        "refs": ["e2"],
+        "sequence": 7,
+        "complete": False,
+        "matches": 1,
+        "field": "text",
+        "matchedText": "May 3",
+    }
+    result = completed(
+        "scroll-until",
+        {
+            "contains": "May",
+            "predicate": deepcopy(predicate),
+            "completedSteps": 1,
+            "stopReason": "found",
+        },
+    )
+    monkeypatch.setattr(
+        ui_view,
+        "find",
+        lambda *args: pytest.fail("The host must not recalculate the device match"),
+    )
+    execution = deliver_and_print(
+        result,
+        observation(raw),
+        command="scroll-until",
+        invocation={"command": "scroll-until", "args": {"contains": "May"}},
+        context=CliOptions(None, "task", False, workspace_root=tmp_path),
+    )
+    body = execution.body
+    assert body is not None
+    assert capsys.readouterr().out.partition("\n")[2] == body
+    assert read_body(Path(result.data["snapshotPath"])) == body
+    assert "May 3" in body
+    assert comment in body
+    assert result.data["predicate"] == predicate
+    assert result.result == "done"
+    assert result.exit_code() == 0
+    assert raw == original
+
+
 @pytest.mark.parametrize("condition", ["app", "gone", "screen-change"])
 @pytest.mark.parametrize("as_json", [False, True])
 def test_non_node_wait_success_has_only_status_and_no_observation_file(

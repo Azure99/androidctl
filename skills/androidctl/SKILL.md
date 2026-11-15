@@ -82,8 +82,17 @@ matches with ancestors. It never scrolls. For snapshot/REF views, `--all` includ
 reported hidden/offscreen nodes; for find, it removes the 20-match limit.
 Click ready targets directly. Use `reveal REF` when advertised, or scroll the
 container to expose a target. Choose directions from its `scroll` fact.
+For known content below the current screen, prefer a bounded search with
+`scroll-until --contains`:
+
+```sh
+androidctl --device DEVICE -s task scroll-until CONTAINER_REF down --max-steps 10 --contains "Destination" --timeout 15s
 ```
 
+This completes when visible text appears, including reliable partial matches.
+Matching refs are in the observation body and `--json`; it does not click them.
+The matches need not be exhaustive or actionable. Read the stop reason and actual
+completed steps if it fails.
 
 Reuse a sufficient observation. Cached/REF snapshots re-read the same sample.
 Collect a fresh `snapshot` for a transition, changed target or missing fact.
@@ -130,9 +139,6 @@ Verify the business effect. Preserve earlier sent steps when a later step fails.
 Standalone `ime REF` requests the exposed IME action on the already-focused
 original field; it does not focus the field. `key ... REF` also requires that
 field already focused; a key without REF is global.
-
-Use `scroll REF [DIR]` or selector flags; DIR defaults to `forward`. Match the
-advertised directions, using `down` for `page-down`, for example.
 
 `selected` describes the chosen action. `dispatchStarted` says whether the command
 entered dispatch; each fill step keeps its own `selected` and `sent` facts.
