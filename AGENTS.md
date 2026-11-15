@@ -28,13 +28,12 @@ Run from the repository root:
 
 ```sh
 conda run -p ./.conda python -m pip install -c constraints-ci.txt -e ".[dev]"
-conda run -p ./.conda task quality
-conda run -p ./.conda task ci
-conda run -p ./.conda task --list
 ```
 
-Task uses the selected environment's `python`. `quality` covers host, CLI process,
-Android and release tooling; `ci` also checks Linux/Darwin type branches. Signed
+Task uses the selected environment's `python`. Choose one quality gate as needed:
+`conda run -p ./.conda task quality` covers host, CLI process, Android and release
+tooling; `conda run -p ./.conda task ci` includes that gate and adds Linux/Darwin
+type checks. Signed
 candidate preparation is separate. Use `task --list` for individual targets and
 their scope. Runtime dependencies are in `pyproject.toml`; `constraints-ci.txt`
 pins the directly tested development tools. The [CI workflow](.github/workflows/quality.yml)
@@ -52,39 +51,36 @@ Register each new reason code in `contract/reason-codes.json`; if the next actio
 
 Python tests use pytest and `test_*.py` names. Android tests use JVM classes named `*Test.kt`. Verify affected cross-language contracts when changing result shapes, observations, or RPC tokens. Use real process/device calls where practical; keep test coverage proportional to the affected behavior.
 
-Run the narrow module test first, then `task quality` before submitting broad changes.
+Run the narrow module test first, then the chosen quality gate before submitting
+broad changes. For intentional shared-contract changes, review the generated
+differences before replacing the fixture and validate both producers and consumers.
+See [contract regeneration and validation](contract/README.md#regenerating-and-validating-the-contract)
+for the complete commands and expected export result.
 
-To regenerate the shared contract after an intentional change, run this from the
-repository root on Windows, Linux or macOS:
+## Documentation Guidelines
 
-```sh
-conda run -p ./.conda task android:contract:export
-```
+`README.md` serves people evaluating, installing and trying AndroidCtl. Keep
+setup, requirements and the capability overview there, and place detailed command
+rules in the skill topics. Add README detail when it changes installation, first use
+or a meaningful product choice.
 
-The candidate is written to `android/app/build/wire-contract.candidate.json`.
-Export ends with an intentional test failure saying the candidate was exported and
-the reviewed contract was not validated. Check that message and the generated file,
-review the differences, then replace `contract/wire-contract.json`. With the output
-environment variable unset, validate both producers and consumers:
+`skills/androidctl/SKILL.md` contains the common task loop and the guidance needed
+frequently to choose commands, interpret results and avoid unsafe repetition.
+Keep it concise by removing duplication and moving specialized guidance to
+topics. Judge additions by usefulness and reading cost.
 
-```powershell
-& .\android\gradlew.bat -p .\android :app:testDebugUnitTest --tests 'com.rainng.androidctl.WireContractTest' --rerun-tasks
-conda run -p ./.conda python -m pytest androidctl/tests/test_wire_contract.py
-```
-
-On POSIX shells, validate with:
-
-```sh
-./android/gradlew -p ./android :app:testDebugUnitTest --tests 'com.rainng.androidctl.WireContractTest' --rerun-tasks
-conda run -p ./.conda python -m pytest androidctl/tests/test_wire_contract.py
-```
+Topic files explain caller actions, result interpretation and recovery. Keep
+behavior limits that affect the caller's decisions in the public guidance.
+Implementation details and internal rationale belong in the separate docs
+repository. Update the relevant guidance when behavior changes instead of
+accumulating overlapping explanations.
 
 ## Commit & Pull Request Guidelines
 
 Use concise Conventional Commit style, for example `fix(files): preserve publication facts`. Use `type(scope): imperative summary` with a scope and keep commits focused.
 
-Pull requests should include behavior changes, affected modules, test commands, and device/Shizuku assumptions. Include JSON result samples or screenshots for CLI and Android UI changes.
+Pull requests should include behavior changes, affected modules, test commands, and device/Shizuku assumptions. Include JSON result samples or screenshots when they help explain an actual behavior change.
 
 ## Security & Configuration Tips
 
-Daemon configuration and credentials are private to the OS user under `%LOCALAPPDATA%/AndroidCtl` on Windows or `~/.local/state/androidctl` on macOS/Linux. Sessions and device execution state live in memory. Do not commit generated runtime state, screenshots, staged release artifacts, keystores, or device credentials. Android release signing requires environment variables such as `ANDROIDCTL_RELEASE_STORE_FILE`; keep them out of source control. Public documentation covers positioning and usage; detailed internal design stays in the separate docs repository.
+Daemon configuration and credentials are private to the OS user under `%LOCALAPPDATA%/AndroidCtl` on Windows or `~/.local/state/androidctl` on macOS/Linux. Sessions and device execution state live in memory. Do not commit generated runtime state, screenshots, staged release artifacts, keystores, or device credentials. Android release signing requires environment variables such as `ANDROIDCTL_RELEASE_STORE_FILE`; keep them out of source control.

@@ -68,10 +68,32 @@ each section against the reviewed fixture in the normal test run; Python compare
 the fixture with its own limits and pool. Native output and frame limits retain
 two direct source checks because C does not participate in the JVM exporter.
 
-Use the [contract regeneration commands](../AGENTS.md#testing-guidelines) after an
-intentional contract change. The command places the candidate under
-`android/app/build`; the exporter writes only to the explicitly supplied path.
-Export ends with an explicit
-test failure because it has not validated the reviewed fixture. Review the generated
-projection and responses before replacing the fixture, then unset
-`ANDROIDCTL_CONTRACT_OUTPUT` and run both test suites.
+## Regenerating and Validating the Contract
+
+After an intentional contract change, run this from the repository root on
+Windows, Linux or macOS:
+
+```sh
+conda run -p ./.conda task android:contract:export
+```
+
+The candidate is written to `android/app/build/wire-contract.candidate.json`;
+the exporter writes only to the explicitly supplied path. Export ends with an
+intentional test failure saying the candidate was exported and the reviewed
+contract was not validated. Check that message and the generated file, review
+the projection and response differences, then replace `contract/wire-contract.json`.
+
+With `ANDROIDCTL_CONTRACT_OUTPUT` unset, validate both producers and consumers.
+On Windows:
+
+```powershell
+& .\android\gradlew.bat -p .\android :app:testDebugUnitTest --tests 'com.rainng.androidctl.WireContractTest' --rerun-tasks
+conda run -p ./.conda python -m pytest androidctl/tests/test_wire_contract.py
+```
+
+On POSIX shells:
+
+```sh
+./android/gradlew -p ./android :app:testDebugUnitTest --tests 'com.rainng.androidctl.WireContractTest' --rerun-tasks
+conda run -p ./.conda python -m pytest androidctl/tests/test_wire_contract.py
+```
