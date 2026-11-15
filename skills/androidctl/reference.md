@@ -88,7 +88,6 @@ image, selection or container.
 
 | Field group | Read it for |
 | --- | --- |
-| `data.segments[]`, `cancel` | Coordinate input has no `data.platform`. Each event reports `returned` or `error` in `segments[]`; after UNKNOWN, the CANCEL attempt reports `accepted` or `error` in `cancel`. |
 | command/result/reason/error/exit | Fixed command path, primary outcome and explicit exit. |
 | requested/resolved/selected/dispatchStarted/platform | Resolution, actual selected route and dispatch/receipt facts. |
 | snapshotPath/imagePath and delivery errors | Successful files and missing artifacts; [images](images.md#files-and-delivery-failures). |
@@ -108,43 +107,14 @@ Durations use nonnegative integers with ms/s/m/h; only 0 may omit the unit.
 
 | Budget | Default / accepted range |
 | --- | --- |
-| Standalone screenshot | `15s`; explicit timeout takes precedence. |
 | Ordinary UI --timeout | 5s / 1ms–60s. |
+| Standalone screenshot --timeout | 15s / 1ms–60s. |
 | Action --settle | Cap 1500ms / 0–60s; check/uncheck verification uses the request budget. |
 | Shell execution / initial wait | 10s / 10s. |
 | Background shell execution / initial wait | 10m / 0. |
 | Transfer execution / initial wait | 10m / 10s. |
 | Shell/transfer --run | 1ms–10m. |
 | Shell/transfer/job get --wait | 0–60s; job get defaults to 0. Expiry does not cancel. |
-
-Read actual saved content before relying on it; expand the same file when the
-host's display is truncated. If a decision depends on a new PNG, wait for the image
-tool's result to reach the model before choosing the action. Independent operations
-may be batched. Automatic files can contain private screen values.
-
-Coordinates require API 34+ and the session's latest screenshot with verified
-coordinate mapping (`data.image.mappingKnown=true`). `--image ID` requires that
-ID to match the current image; it does not select an older image. A mismatch or
-image older than 120 seconds is rejected as `staleImage`. Read `data.image.id`
-from JSON output when using the guard. Text output reports the path and dimensions.
-
-Input checks the current default display, window, lock and magnification state,
-and normally requires an unlocked screen. An explicit `swipe` may pass a non-secure
-swipe lock when keyguard is showing, keyguard is not secure and the device is not
-credential-locked; `tap` cannot bypass that lock. Input, observed changes or uncertain
-mapping require a new screenshot. A saved PNG is not a fresh input guard. Use
-original pixels or convert the preview's actual scale. After disabling
-magnification, finish active work before closing/reopening the session and taking
-a fresh screenshot when needed.
-
-Semantic click requests an App action, not a finger touch. XML `covered` is an
-overlap hint. Separately, dispatch outside the active task window is rejected
-with error code `covered` unless the action repeats that window's explicit
-`--window` scope. An empty WebView may need an image. Swipes keep scheduled points
-while the session/budget permits; slow platform injection can alter timing.
-Attempted touch failure tries one CANCEL and remains UNKNOWN, because cancellation
-does not erase earlier effects. Equal endpoints and `--duration` provide long press.
-Swipe duration accepts `50ms`–`5s` and defaults to `400ms`.
 
 Connection, queueing, dispatch, callback, verification, observation and attachments
 share remaining request time. An action image gets no extra 15s; settle does not

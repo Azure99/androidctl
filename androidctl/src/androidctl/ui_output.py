@@ -164,6 +164,8 @@ def result_line(
     parts.extend(launch_facts(result, command))
     if command == "type" and result.result != "done" and "textLength" in result.data:
         parts.append("textLength=" + str(result.data["textLength"]))
+    if result.data.get("selected", {}).get("action") == "touch":
+        parts.append("channel=touch")
     for step, item, default_action in steps:
         if result.result == "done" and step == "focus" and item["result"] == "done":
             continue
@@ -198,6 +200,7 @@ def result_line(
     for field in ("snapshotPath", "imagePath"):
         if field in result.data:
             parts.append(field + "=" + compact(display_path(result.data[field])))
+    parts.extend(image_facts(result))
     parts.extend(delivery_problem_facts(result, command))
     parts.extend(unknown_facts(result, command))
     output.echo("; ".join(parts) + output.context(result))
@@ -373,6 +376,29 @@ def completeness_facts(result: Result) -> list[str]:
     return parts
 
 
+def image_facts(result: Result) -> list[str]:
+    parts = []
+    if "imagePath" in result.data:
+        image = result.data["image"]
+        parts.append(f"imageSize={image['width']} x {image['height']} px")
+        parts.append("imageMime=" + image["mimeType"])
+        parts.append(
+            f"imageSourceSize={image['sourceWidth']} x {image['sourceHeight']} px"
+        )
+        parts.append("imageMappingKnown=" + str(image["mappingKnown"]).lower())
+        if image.get("kind") == "crop":
+            for field in (
+                "kind",
+                "coordinateImageId",
+                "at",
+                "finishedMs",
+                "requestedRegion",
+                "region",
+            ):
+                parts.append(field + "=" + compact(image[field]))
+        if "marks" in image:
+            parts.append("imageMarks=" + compact(image["marks"]))
+    return parts
 
 
 def delivery_problem_facts(result: Result, command: str) -> list[str]:
@@ -381,6 +407,7 @@ def delivery_problem_facts(result: Result, command: str) -> list[str]:
         "snapshotError",
         "snapshotProblem",
         "windowsError",
+        "imageError",
         "historyCleanupError",
         "cleanupError",
     ):
@@ -659,7 +686,10 @@ def input_facts(data: dict[str, Any], *, concise_success: bool = False) -> list[
         field + "=" + compact(data[field])
         for field in (
             "inputTarget",
+            "point",
+            "gesture",
             "keys",
+            "cancel",
             "reveal",
         )
         if field in data and not concise_success

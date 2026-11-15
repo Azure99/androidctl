@@ -240,6 +240,89 @@ async def test_metadata_delivery_keeps_long_text_raw_defaults_and_independent_im
         assert "windowsSource" not in body_metadata(body)
 
 
+@pytest.mark.parametrize("directory_fails", [False, True])
+async def test_screenshot_print_reads_image_first_and_never_requests_nodes(
+    tmp_path, monkeypatch, directory_fails
+):
+    monkeypatch.chdir(tmp_path)
+    kinds = []
+    facts = tree()
+    facts.pop("sequence")
+    facts.update(connection=9, startedMs=120, finishedMs=140)
+    facts["windows"][0]["content"] = {"state": "notRead"}
+    image = {
+        "id": "i1",
+        "width": 1,
+        "height": 1,
+        "connection": 9,
+        "at": 100,
+        "finishedMs": 110,
+        "target": {"displayId": 0},
+        "mappingKnown": False,
+        "format": "png",
+        "mimeType": "image/png",
+        "sourceWidth": 1,
+        "sourceHeight": 1,
+    }
+
+    async def dispatch(method, args):
+        if method == "screenshot":
+            assert 5000 < args["timeoutMs"] <= 15000
+            states = artifact_states(image=True)
+            states["tree"] = {"state": "not requested"}
+            return completed(
+                method, {"capture": "capture", "samples": 0, "artifacts": states}
+            ).wire()
+        assert method == "ui.read"
+        kinds.append(args["kind"])
+        assert args["kind"] in {"image", "windows"}
+        if args["kind"] == "image":
+            return completed(
+                method, {**raw_read_data(b"PNG fixture", "capture"), "image": image}
+            ).wire()
+        if directory_fails:
+            return completed(
+                method,
+                {
+                    "capture": "capture",
+                    "state": "unavailable",
+                    "code": "directory",
+                    "problem": {"code": "directory", "message": "Directory failed"},
+                },
+            ).wire()
+        return completed(
+            method,
+            raw_read_data(
+                json.dumps(artifact_body("windows", facts)).encode(), "capture"
+            ),
+        ).wire()
+
+    async with connections(tmp_path, dispatch) as (_, _, connect):
+        monkeypatch.setattr(local_call, "connect_local", connect)
+        result = await asyncio.to_thread(
+            CliRunner().invoke, cli.app, ["screenshot", "--print"]
+        )
+    assert result.exit_code == (1 if directory_fails else 0), result.output
+    assert kinds == ["image", "windows"]
+    assert next(tmp_path.glob(".androidctl/shots/*.png")).read_bytes() == b"PNG fixture"
+    body = read_body(next(tmp_path.glob(".androidctl/snapshots/*")))
+    assert body_metadata(body)["image"] == image
+    assert one_line(body, "artifact", kind="tree")["state"] == "not requested"
+    assert not any(kind == "button" for kind, _ in body_lines(body))
+    if directory_fails:
+        assert "windowsSource" not in body_metadata(body)
+        assert not any(kind == "window" for kind, _ in body_lines(body))
+        assert (
+            one_line(body, "artifact", kind="windows")["deliveryError"]
+            == "Directory failed"
+        )
+    else:
+        assert "windowsSource" not in body_metadata(body)
+        assert "connection" not in body_metadata(body)["snapshotFacts"]
+        assert one_line(body, "window")["content"] == "notRead"
+    assert result.stdout.endswith(body)
+
+
 @pytest.mark.parametrize("command", ["snapshot", "click"])
 async def test_bad_tree_hash_preserves_received_main_result(
     tmp_path, monkeypatch, command
@@ -768,7 +851,7 @@ def test_cli_delivery_preflight_rejects_without_rpc(tmp_path, monkeypatch, capsy
     for command in (
         ["snapshot", "--out", str(destination)],
         ["snapshot", "--out", str(tmp_path / "missing/body.xml")],
-        ["home", "--image-out", str(destination)],
+        ["screenshot", "--image-out", str(destination)],
         ["snapshot", "--print"],
     ):
         monkeypatch.setattr(sys, "argv", ["androidctl", "--json", *command])

@@ -543,6 +543,8 @@ def screen(
             facts["packageName"] = content["packageName"]
         if value["id"] in scopes:
             facts["selected"] = True
+        if boxes and value.get("bounds") is not None:
+            facts["box"] = value["bounds"]
         if not full_windows:
             facts = without_defaults(
                 facts,
@@ -584,6 +586,8 @@ def screen(
         if any(text):
             records.append(ProjectionNode(None, "toast", {"text": text}))
     for kind, artifact in observation["artifacts"].items():
+        if kind == "image" and artifact["state"] == "not requested":
+            continue
         if artifact["state"] != "available" or artifact.get("deliveryError"):
             records.append(ProjectionNode(None, "artifact", {"kind": kind, **artifact}))
     records.extend(content_sections(tree, elements))
@@ -645,7 +649,7 @@ def metadata(
         "snapshotFacts": snapshot_facts,
     }
     if image is not None:
-        result["image"] = image_metadata(image)
+        result["image"] = image
     return result
 
 
@@ -963,5 +967,11 @@ def header(metadata: dict[str, Any]) -> str:
             gaps[key] = facts[key]
     if gaps:
         lines.append("observation " + json_value(gaps) + "\n")
+    if "image" in metadata:
+        image = metadata["image"]
+        lines.append(
+            "image "
+            + json_value({key: value for key, value in image.items() if key != "shape"})
+            + "\n"
         )
     return "".join(lines)

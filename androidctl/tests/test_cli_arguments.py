@@ -50,6 +50,7 @@ def test_framework_missing_choice_message_uses_readable_separators(monkeypatch, 
             ],
             "androidctl scroll-until e987 down",
         ),
+        (["screenshot", "e987", "--image-format", "png"], "androidctl screenshot e987"),
         (["click", "e987", "--name", "Save"], "e987 or --name Save"),
         (["fill", "e987"], "androidctl fill e987 hello"),
         (

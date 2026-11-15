@@ -1,32 +1,65 @@
 package com.rainng.androidctl
 
-import android.app.UiAutomation
 import android.graphics.Bitmap
-import android.os.Build
 import android.os.SystemClock
-import android.view.InputDevice
-import android.view.MotionEvent
 import android.view.accessibility.AccessibilityWindowInfo
+import androidx.core.graphics.scale
 import org.json.JSONArray
 import org.json.JSONObject
-import java.lang.reflect.Method
+
+internal data class CompleteImage(
+    val bytes: ByteArray,
+    val meta: JSONObject,
+    val layout: ImageLayout,
+)
 
 // Preserve input facts across platform, Binder, and image encoding failures.
 internal class VisualInput(
     private val backend: UiBackend,
     initial: Long = 1L,
 ) {
-    @Volatile private var image: JSONObject? = null
+    private data class ImageState(
+        val lease: Lease,
+        val meta: JSONObject,
+        val layout: ImageLayout,
+        @Volatile var inputQualified: Boolean,
+    )
+
+    private data class CaptureGeometry(
+        val shape: JSONObject?,
+        val layout: JSONObject,
+        val error: String?,
+    )
+
+    @Volatile private var image: ImageState? = null
     private var next = initial
 
-    fun invalidate() {
+    fun invalidateInput() {
+        image?.inputQualified = false
+    }
+
+    fun clear() {
         image = null
     }
 
+    fun published(
+        run: UiRun,
+        captured: CompleteImage,
+    ) {
+        image = ImageState(run.lease, captured.meta, captured.layout, captured.meta.optBoolean("mappingKnown"))
+    }
+
+    fun observed(
+        previous: JSONObject?,
+        current: JSONObject,
+    ) {
+        if (image != null && previous != null && UiSnapshot.signature(previous) != UiSnapshot.signature(current)) invalidateInput()
+    }
+
     fun status(owned: Boolean): JSONObject {
-        val current = if (owned) image else null
+        val current = if (owned) image?.takeIf { it.inputQualified }?.meta else null
         return json(
-            "apiSupported" to (Build.VERSION.SDK_INT >= MIN_COORDINATE_API),
+            "apiSupported" to true,
             "image" to
                 when {
                     current == null -> "not checked"
@@ -36,59 +69,211 @@ internal class VisualInput(
         )
     }
 
-    fun screenshot(run: UiRun): Pair<ByteArray, JSONObject> {
-        invalidate()
+    @Suppress("LongMethod") // Keep source transfer and derived Bitmap cleanup in one ownership scope.
+    fun screenshot(
+        run: UiRun,
+        observation: JSONObject?,
+    ): CompleteImage {
+        invalidateInput()
         backend.current(run)
-        var mappingError: String? = null
-        val before =
-            try {
-                geometry(run)
-            } catch (error: Exception) {
-                mappingError = message(error)
-                null
-            }
+        val before = captureGeometry(run)
         backend.current(run)
         val started = SystemClock.elapsedRealtime()
-        val bitmap = backend.automation(run).takeScreenshot() ?: throw Rejected("screenshotUnavailable", "Platform returned no screenshot")
+        val bitmap = captureBitmap(run)
+        var deliveredBitmap: Bitmap? = null
         try {
-            backend.current(run)
-            val out = BoundedBytes(Limits.IMAGE_BYTES)
-            if (!bitmap.compress(
-                    Bitmap.CompressFormat.PNG,
-                    PNG_QUALITY,
-                    out,
-                )
-            ) {
-                throw Rejected("screenshotUnavailable", "PNG encoding failed")
-            }
-            backend.current(run)
-            val after =
-                try {
-                    geometry(run)
-                } catch (error: Exception) {
-                    mappingError = message(error)
-                    null
-                }
-            val known =
-                before != null &&
-                    after != null &&
-                    before.toString() == after.toString() &&
-                    after.getInt("width") == bitmap.width &&
-                    after.getInt("height") == bitmap.height
+            val format = ImageFormat.from(run.args)
+            val (width, height) = format.dimensions(bitmap.width, bitmap.height)
+            val delivered = bitmap.scale(width, height, true)
+            deliveredBitmap = delivered
+            val marks = if (run.args.optBoolean("marks")) ImageMarks.from(observation, bitmap.width, bitmap.height, width, height) else null
+            val bytes = encode(delivered, format, marks)
+            val after = captureGeometry(run)
+            val known = matchesSource(before.shape, after.shape, bitmap)
             val meta =
                 json(
                     "id" to "i${next++}",
-                    "width" to bitmap.width,
-                    "height" to bitmap.height,
+                    "format" to format.wire,
+                    "mimeType" to format.mimeType,
+                    "width" to delivered.width,
+                    "height" to delivered.height,
+                    "sourceWidth" to bitmap.width,
+                    "sourceHeight" to bitmap.height,
                     "at" to started,
+                    "finishedMs" to SystemClock.elapsedRealtime(),
+                    "connection" to backend.connectionGeneration,
+                    "target" to json("displayId" to run.lease.target.displayId),
                     "mappingKnown" to known,
-                    "mappingError" to mappingError,
-                    "shape" to after,
+                    "mappingError" to (after.error ?: before.error),
+                    "shape" to after.shape,
                 )
-            if (known) image = meta
-            return out.toByteArray() to meta
+            marks?.let { meta.put("marks", it.metadata()) }
+            val layout = ImageRegion.capturedLayout(before.layout, after.layout, meta.getJSONObject("target"), bitmap.width, bitmap.height)
+            return CompleteImage(bytes, meta, layout)
+        } finally {
+            deliveredBitmap?.takeIf { it !== bitmap }?.recycle()
+            bitmap.recycle()
+        }
+    }
+
+    private fun softwareSource(bitmap: Bitmap): Bitmap {
+        if (bitmap.config != Bitmap.Config.HARDWARE) return bitmap
+        try {
+            return bitmap.hardwareBuffer.use {
+                bitmap.copy(Bitmap.Config.ARGB_8888, false)
+                    ?: throw Rejected("screenshotUnavailable", "Software screenshot copy failed")
+            }
         } finally {
             bitmap.recycle()
+        }
+    }
+
+    fun region(run: UiRun): Pair<ByteArray, JSONObject> {
+        backend.current(run)
+        backend.platform(run)
+        val source = image?.takeIf { it.lease === run.lease } ?: throw Rejected("stale", "Take a new screenshot first", subject = "image")
+        val original = source.meta
+        if (run.args.has("image") && run.args.getString("image") != original.getString("id")) {
+            throw Rejected("stale", "Image is no longer current; take a new screenshot", subject = "image")
+        }
+        if (original.getInt("connection") != backend.connectionGeneration) {
+            invalidateInput()
+            throw Rejected("stale", "Image connection changed; take a new screenshot", subject = "image")
+        }
+        val before = regionLayout(run)
+        try {
+            ImageRegion.requireLayout(source.layout, before)
+        } catch (error: Exception) {
+            invalidateInput()
+            throw error
+        }
+        val region =
+            if (run.args.has("ref")) {
+                val ref = run.args.getString("ref")
+                ImageRegion.fromRef(ref, freshRegionTarget(run, ref), before)
+            } else {
+                ImageRegion.fromCoordinates(run.args, original)
+            }
+        backend.current(run)
+        val started = SystemClock.elapsedRealtime()
+        val bitmap = captureBitmap(run)
+        var crop: Bitmap? = null
+        try {
+            val after = regionLayout(run)
+            val captured = ImageRegion.capturedLayout(before, after, original.getJSONObject("target"), bitmap.width, bitmap.height)
+            try {
+                ImageRegion.requireLayout(captured, before)
+            } catch (error: Exception) {
+                invalidateInput()
+                throw error
+            }
+            backend.current(run)
+            crop = Bitmap.createBitmap(bitmap, region.left, region.top, region.width, region.height)
+            val bytes = encode(crop, ImageFormat.PNG, null)
+            val meta = region.metadata(original, "r${next++}", started, SystemClock.elapsedRealtime())
+            return bytes to meta
+        } finally {
+            crop?.takeIf { it !== bitmap }?.recycle()
+            bitmap.recycle()
+        }
+    }
+
+    private fun captureBitmap(run: UiRun): Bitmap =
+        run.lease.target.stream
+            ?.screenshot()
+            ?: softwareSource(
+                backend.automation(run).takeScreenshot()
+                    ?: throw Rejected("screenshotUnavailable", "Platform returned no screenshot"),
+            )
+
+    private fun regionLayout(run: UiRun): JSONObject =
+        try {
+            ImageRegion.layoutFacts(backend.targetFacts(run))
+        } catch (error: Exception) {
+            invalidateInput()
+            throw error
+        }
+
+    @Suppress("DEPRECATION")
+    private fun freshRegionTarget(
+        run: UiRun,
+        ref: String,
+    ): JSONObject {
+        backend.current(run)
+        val target = backend.snapshots.target(ref)
+        val tree = backend.snapshots.cached()
+        if (tree.getInt("connection") != backend.connectionGeneration ||
+            tree.getJSONObject("target").getInt("displayId") != run.lease.target.displayId
+        ) {
+            throw Rejected("sourceUnknown", "REF source does not match the current image target; run snapshot")
+        }
+        val root =
+            nodeRootAddress(tree.getJSONArray("nodes").objects(), target.facts)
+                ?: throw Rejected("identityUnknown", "Original window root address is unavailable; run snapshot")
+        val windows = backend.platform(run).windows()
+        try {
+            val window =
+                windows.singleOrNull { it.id == target.facts.getInt("windowId") }
+                    ?: throw Rejected("changed", "Original target window is no longer available; run snapshot", subject = "selection")
+            val fresh = FreshNodes(run.budget, backend.ownPackage, run.budget.deadline).read(target.handle, window, root)
+            UiVerification.requireOriginalIdentity(target.facts, fresh)
+            return fresh
+        } finally {
+            windows.forEach { it.recycle() }
+        }
+    }
+
+    private fun captureGeometry(run: UiRun): CaptureGeometry {
+        var layout = JSONObject()
+        return try {
+            backend.current(run)
+            val facts = backend.targetFacts(run)
+            layout = ImageRegion.layoutFacts(facts)
+            CaptureGeometry(geometry(run, facts), layout, null)
+        } catch (error: Exception) {
+            if (layout.length() == 0) layout.put("problem", problem(error))
+            CaptureGeometry(null, layout, message(error))
+        }
+    }
+
+    private fun matchesSource(
+        before: JSONObject?,
+        after: JSONObject?,
+        bitmap: Bitmap,
+    ): Boolean =
+        before != null &&
+            after != null &&
+            before.toString() == after.toString() &&
+            after.getInt("width") == bitmap.width &&
+            after.getInt("height") == bitmap.height
+
+    private fun encode(
+        bitmap: Bitmap,
+        format: ImageFormat,
+        marks: ImageMarks?,
+    ): ByteArray {
+        val writable = marks != null && marks.boxes.isNotEmpty() && !bitmap.isMutable
+        val frame =
+            if (writable) {
+                bitmap.copy(Bitmap.Config.ARGB_8888, true)
+                    ?: throw Rejected("screenshotUnavailable", "Writable image copy failed")
+            } else {
+                bitmap
+            }
+        try {
+            if (marks != null && marks.boxes.isNotEmpty()) marks.draw(frame)
+            val out = BoundedBytes(Limits.IMAGE_BYTES)
+            if (!frame.compress(
+                    if (format == ImageFormat.PNG) Bitmap.CompressFormat.PNG else Bitmap.CompressFormat.JPEG,
+                    if (format == ImageFormat.PNG) PNG_QUALITY else JPEG_QUALITY,
+                    out,
+                )
+            ) {
+                throw Rejected("screenshotUnavailable", "${format.wire} encoding failed")
+            }
+            return out.toByteArray()
+        } finally {
+            if (frame !== bitmap) frame.recycle()
         }
     }
 
@@ -97,25 +282,28 @@ internal class VisualInput(
         run.select(run.command)
         val before = backend.snapshots.tree
         backend.current(run)
-        if (Build.VERSION.SDK_INT < MIN_COORDINATE_API) {
-            throw Rejected("coordinateApi", "Coordinate input requires Android API 34+; use semantic actions on this device")
+        val current = image ?: throw Rejected("stale", "Take a new screenshot first", subject = "image")
+        if (current.lease !== run.lease || !current.inputQualified) {
+            throw Rejected("stale", "Take a new screenshot first", subject = "image")
         }
-        val original = image ?: throw Rejected("staleImage", "Take a new screenshot first")
+        val original = current.meta
         if ((run.args.has("image") && original.getString("id") != run.args.getString("image")) ||
             SystemClock.elapsedRealtime() - original.getLong("at") > IMAGE_TTL_MS
         ) {
-            throw Rejected("staleImage", "Image is no longer current; take a new screenshot")
+            throw Rejected("stale", "Image is no longer current; take a new screenshot", subject = "image")
         }
         val shape =
             try {
                 geometry(run)
             } catch (error: Exception) {
-                invalidate()
+                invalidateInput()
                 throw error
             }
-        if (shape.toString() != original.getJSONObject("shape").toString()) {
-            invalidate()
-            throw Rejected("staleImage", "Display, window, lock or magnification changed")
+        if (original.getInt("connection") != backend.connectionGeneration ||
+            shape.toString() != original.getJSONObject("shape").toString()
+        ) {
+            invalidateInput()
+            throw Rejected("stale", "Image connection, display, window, lock or magnification changed", subject = "image")
         }
         val simpleLockSwipe =
             run.command == "swipe" &&
@@ -123,23 +311,10 @@ internal class VisualInput(
                 !shape.getBoolean("keyguardSecure") &&
                 !shape.getBoolean("deviceLocked")
         inputReady(if (simpleLockSwipe) copy(shape).put("keyguardShowing", false) else shape)
-        val duration = if (run.command == "swipe") run.args.getInt("durationMs") else TAP_MS
-        if (duration !in MIN_SWIPE_MS..MAX_SWIPE_MS || duration > run.budget.remaining()) {
-            throw Rejected("duration", "Gesture duration must fit the remaining budget and $MIN_SWIPE_MS..$MAX_SWIPE_MS ms")
-        }
-        val from = run.args.getJSONArray(if (run.command == "tap") "point" else "from")
-        val to = if (run.command == "swipe") run.args.getJSONArray("to") else from
-        for (point in listOf(from, to)) {
-            if (point.length() != 2 ||
-                point.getInt(0) !in 0 until original.getInt("width") ||
-                point.getInt(1) !in 0 until original.getInt("height")
-            ) {
-                throw Rejected("point", "Point is outside the screenshot")
-            }
-        }
-        var result = inject(run, from, to, duration)
+        val plan = PointerPlan.request(run.command, run.args).mapped(original)
+        var result = inject(run, plan, shape)
         run.remember(result)
-        if (run.dispatchStarted) {
+        if (run.mayHaveDispatched(result)) {
             val observed = backend.postAction.settle(run, before)
             result = observed.appliedTo(result)
             run.remember(result)
@@ -147,148 +322,45 @@ internal class VisualInput(
         return result
     }
 
-    // One gesture owns its last point and failure cleanup.
-    @Suppress("LoopWithTooManyJumpStatements", "CyclomaticComplexMethod", "NestedBlockDepth")
+    fun touch(
+        run: UiRun,
+        node: JSONObject,
+    ): JSONObject {
+        val shape = geometry(run)
+        inputReady(shape)
+        val point = nodeTouchPoint(node, shape)
         backend.appInput.requireExternalPackage(node.text("packageName"))
+        return inject(run, PointerPlan.tap(point), shape)
+    }
+
     private fun inject(
         run: UiRun,
-        from: JSONArray,
-        to: JSONArray,
-        duration: Int,
+        plan: PointerPlan,
+        shape: JSONObject,
     ): JSONObject {
-        val ui = backend.automation(run)
-        // Keep synchronous receipt without UiAutomation's DOWN/UP animation wait.
-        val injection = HiddenApi.injectInput
-        val down = SystemClock.uptimeMillis()
-        val offsets = if (run.command == "swipe") (0 until duration step FRAME_MS).toList() + duration else listOf(0, duration)
-        val segments = JSONArray()
-        var result = Outcome.DONE
-        var x = from.getInt(0).toFloat()
-        var y = from.getInt(1).toFloat()
-        try {
-            for ((index, offset) in offsets.withIndex()) {
-                val kind =
-                    when (index) {
-                        0 -> MotionEvent.ACTION_DOWN
-                        offsets.lastIndex -> MotionEvent.ACTION_UP
-                        else -> MotionEvent.ACTION_MOVE
-                    }
-                val wait = down + offset - SystemClock.uptimeMillis()
-                if (wait > 0) Thread.sleep(wait)
-                val fraction = offset.toFloat() / duration
-                x = from.getInt(0) + (to.getInt(0) - from.getInt(0)) * fraction
-                y = from.getInt(1) + (to.getInt(1) - from.getInt(1)) * fraction
-                val event = touchEvent(down, kind, x, y)
-                if (!segment(ui, injection, run, event, segments)) {
-                    result = Outcome.undelivered(run.dispatchStarted)
-                    break
-                }
         val target =
             coordinateTarget(backend.ownPackage, shape.getInt("displayId"), shape.getInt("userId")) {
                 liveActivityTasks(backend.shellContext) { backend.current(run) }
             }
-        } catch (error: Exception) {
-            segments.put(json("error" to problem(error)))
-            result = Outcome.undelivered(run.dispatchStarted)
-        }
-        val answer =
-            outcome(
-                run.command,
-                result,
-                "Platform input dispatch returned; App outcome is not verified",
-                json(
-                    "segments" to segments,
-                ),
-            )
-        if (result == Outcome.UNKNOWN) {
-            run.remember(answer)
-            answer.getJSONObject("data").put("cancel", cancel(ui, down, x, y))
-        }
-        return answer
+        val sender = backend.appInput.sender(target.uid)
+        return PointerGesture(
+            run,
+            target,
+            plan,
+            { frame -> preparePointer(frame, target, sender) },
+            { pending ->
+                backend.targetInputReady(run, allowSimpleLockSwipe = run.command == "swipe")
+                backend.beginDispatch(run, pending)
+            },
+        ).perform()
     }
 
-    private fun cancel(
-        ui: UiAutomation,
-        down: Long,
-        x: Float,
-        y: Float,
-    ): JSONObject {
-        val event = touchEvent(down, MotionEvent.ACTION_CANCEL, x, y)
-        return try {
-            HiddenApi.displayId.invoke(event, 0)
-            // CANCEL uses async injection: no input-completion wait and no DOWN/UP animation synchronization.
-            json("accepted" to ui.injectInputEvent(event, false))
-        } catch (error: Exception) {
-            json("error" to problem(error))
-        } finally {
-            event.recycle()
-        }
-    }
-
-    private fun touchEvent(
-        down: Long,
-        action: Int,
-        pointX: Float,
-        pointY: Float,
-    ): MotionEvent {
-        // Touch handlers can route by tool type independently of the input source.
-        val properties =
-            MotionEvent.PointerProperties().apply {
-                id = 0
-                toolType = MotionEvent.TOOL_TYPE_FINGER
-            }
-        val coordinates =
-            MotionEvent.PointerCoords().apply {
-                x = pointX
-                y = pointY
-                pressure = 1f
-                size = 1f
-            }
-        return MotionEvent.obtain(
-            down,
-            SystemClock.uptimeMillis(),
-            action,
-            1,
-            arrayOf(properties),
-            arrayOf(coordinates),
-            0,
-            0,
-            1f,
-            1f,
-            0,
-            0,
-            InputDevice.SOURCE_TOUCHSCREEN,
-            0,
-        )
-    }
-
-    private fun segment(
-        ui: UiAutomation,
-        injection: Method,
+    private fun geometry(
         run: UiRun,
-        event: MotionEvent,
-        segments: JSONArray,
-    ): Boolean =
-        try {
-            HiddenApi.displayId.invoke(event, 0)
-            if (!run.dispatchStarted) backend.dispatch(run) else backend.current(run)
-            val returned = injection.invoke(ui, event, true, false) as Boolean
-            segments.put(json("action" to event.action, "returned" to returned))
-            returned
-        } catch (error: Exception) {
-            segments.put(json("action" to event.action, "error" to problem(error)))
-            false
-        } finally {
-            event.recycle()
-        }
-
-    @Suppress("DEPRECATION")
-    private fun geometry(run: UiRun): JSONObject {
-        if (Build.VERSION.SDK_INT < MIN_COORDINATE_API) {
-            throw Rejected("coordinateApi", "Coordinate input is not enabled on this Android API")
-        }
+        facts: JSONObject? = null,
+    ): JSONObject {
         backend.current(run)
-        val shape = displayShape()
+        val shape = displayShape(facts ?: backend.targetFacts(run))
         val platform = backend.platform(run)
         val mag = platform.magnification()
         if (mag.getBoolean("activated") || mag.getDouble("scale") != 1.0) {
@@ -297,8 +369,7 @@ internal class VisualInput(
         return shape.put("windows", windowShapes(run, platform)).put("magnification", mag)
     }
 
-    private fun displayShape(): JSONObject {
-        val facts = backend.deviceFacts()
+    private fun displayShape(facts: JSONObject): JSONObject {
         val shape = JSONObject()
         for (field in listOf(
             "displayId",
@@ -314,8 +385,8 @@ internal class VisualInput(
             if (facts.isNull(field)) throw Rejected("mappingUnknown", "Required $field is unavailable")
             shape.put(field, facts.get(field))
         }
-        if (shape.getInt("displayId") != 0 || shape.getInt("userId") != 0) {
-            throw Rejected("mappingUnknown", "Coordinate input requires the default display and user")
+        if (shape.getInt("userId") != 0) {
+            throw Rejected("userScope", "Coordinate input requires user 0")
         }
         return shape
     }
@@ -327,7 +398,7 @@ internal class VisualInput(
     ): JSONArray {
         val windows = platform.windows()
         try {
-            if (windows.isEmpty() || windows.size > Limits.WINDOWS) throw Rejected("mappingUnknown", "Window mapping is incomplete")
+            if (windows.isEmpty()) throw Rejected("mappingUnknown", "Window mapping is incomplete")
             val mapped =
                 windows.sortedBy { it.id }.map { window ->
                     backend.current(run)
@@ -352,12 +423,8 @@ internal class VisualInput(
     }
 
     companion object {
-        const val MIN_COORDINATE_API = 34
         private const val IMAGE_TTL_MS = 120000L
-        private const val TAP_MS = 50
-        private const val MIN_SWIPE_MS = 50
-        private const val MAX_SWIPE_MS = 5000
-        private const val FRAME_MS = 16
         private const val PNG_QUALITY = 100
+        private const val JPEG_QUALITY = 80
     }
 }

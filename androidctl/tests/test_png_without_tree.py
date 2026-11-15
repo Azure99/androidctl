@@ -4,9 +4,9 @@ from pathlib import Path
 
 import pytest
 
-from androidctl import ui_client
 from androidctl.cli_options import CliOptions
 from androidctl.protocol import Result
+from ui_test_support import deliver_and_print
 
 
 @pytest.mark.parametrize(
@@ -21,21 +21,27 @@ def test_received_image_is_delivered_when_tree_is_unavailable(
         reason="Refused" if outcome == "failed" else None,
         data={
             "snapshotError": "Tree attachment failed",
-            "image": {"width": 1, "height": 1},
+            "image": {
+                "width": 1,
+                "height": 1,
+                "format": "png",
+                "mimeType": "image/png",
+                "sourceWidth": 1,
+                "sourceHeight": 1,
+                "mappingKnown": False,
+            },
         },
     )
-    ui_client.deliver(
+    deliver_and_print(
         result,
         None,
-        b"received PNG bytes",
-        ui_client.View(),
-        time.monotonic() + 10,
+        png=b"received PNG bytes",
+        deadline=time.monotonic() + 10,
         command=command,
         invocation={"command": command},
         context=CliOptions(
             device="phone", session="test", as_json=True, workspace_root=tmp_path
         ),
-        paths=ui_client.DeliveryPaths(),
     )
     wire = json.loads(capsys.readouterr().out)
     assert wire["result"] == outcome

@@ -447,24 +447,32 @@ class WireContractTest {
                 .put("name", "projected-tree")
                 .put("expect", json("encoding" to "zlib", "tree" to "projected")),
         )
-        // Synthetic image bytes exercise raw transport; PNG rendering is a device acceptance check.
-        val image = ByteArray(Limits.CHUNK_BYTES + 1).also { Random(17).nextBytes(it) }
+        // Synthetic image bytes exercise raw transport; JPEG/PNG encoding is a device acceptance check.
+        val image = byteArrayOf(0, 1, 2, 3)
         delivery.image(
             lease,
             capture,
             image,
             json(
                 "id" to "synthetic-image",
-                "width" to 1,
-                "height" to 1,
+                "format" to "jpeg",
+                "mimeType" to "image/jpeg",
+                "sourceWidth" to 1921,
+                "sourceHeight" to 1079,
+                "width" to 1280,
+                "height" to 719,
                 "at" to 0,
+                "finishedMs" to 1,
+                "connection" to 1,
+                "target" to json("displayId" to 0),
                 "mappingKnown" to false,
                 "mappingError" to "Synthetic transport sample",
                 "shape" to null,
             ),
+            budget,
         )
         result.put(
-            read(delivery, owner, capture, "image", multiple = true)
+            read(delivery, owner, capture, "image", multiple = false)
                 .put("name", "raw-image")
                 .put("expect", json("encoding" to "raw", "bytes" to image.size)),
         )
@@ -516,6 +524,61 @@ class WireContractTest {
                     .put("expect", json("encoding" to "zlib", "body" to name)),
             )
         }
+        val marked = sampledTree(23, listOf(node("menu", "Menu").put("clickable", true)))
+        UiSemantics.project(marked.getJSONArray("nodes").objects())
+        UiRefs(100).replace(marked)
+        capture = delivery.createCapture(lease, marked, true, budget)
+        val markedBytes = byteArrayOf(1, 2)
+        delivery.image(
+            lease,
+            capture,
+            markedBytes,
+            json(
+                "id" to "synthetic-marked-image",
+                "format" to "jpeg",
+                "mimeType" to "image/jpeg",
+                "width" to 1280,
+                "height" to 719,
+                "sourceWidth" to 1921,
+                "sourceHeight" to 1079,
+                "mappingKnown" to false,
+                "marks" to ImageMarks.from(marked, 1921, 1079, 1280, 719).metadata(),
+            ),
+            budget,
+        )
+        result.put(
+            read(delivery, owner, capture, "image", multiple = false)
+                .put("name", "marked-image")
+                .put("expect", json("encoding" to "raw", "bytes" to markedBytes.size)),
+        )
+        val complete =
+            json(
+                "id" to "i1",
+                "format" to "jpeg",
+                "mimeType" to "image/jpeg",
+                "width" to 1280,
+                "height" to 719,
+                "sourceWidth" to 1921,
+                "sourceHeight" to 1079,
+                "mappingKnown" to true,
+                "at" to 10,
+                "finishedMs" to 11,
+                "connection" to 1,
+                "target" to json("displayId" to 0),
+                "shape" to json("displayId" to 0),
+            )
+        val region = ImageRegion.fromCoordinates(json("region" to JSONArray(listOf(1, 2, 11, 12))), complete)
+        val crop = region.metadata(complete, "r2", 200000, 200001)
+        capture = delivery.imageCapture(lease, markedBytes to crop, budget)
+        assertEquals("not requested", delivery.describe(lease, capture).getJSONObject("tree").getString("state"))
+        assertEquals("not requested", delivery.describe(lease, capture).getJSONObject("windows").getString("state"))
+        assertEquals("i1", complete.getString("id"))
+        assertEquals(10, complete.getInt("at"))
+        assertTrue(complete.getBoolean("mappingKnown"))
+        result.put(
+            read(delivery, owner, capture, "image", multiple = false)
+                .put("name", "fresh-region-image")
+                .put("expect", json("encoding" to "raw", "bytes" to markedBytes.size)),
         )
         return result
     }
@@ -1204,6 +1267,25 @@ class WireContractTest {
         )
     }
 
+    private fun timelineResults(): List<JSONObject> =
+        listOf("timeline-dual", "timeline-failure", "timeline-pending").map { name ->
+            val pointers = JSONArray("[[[0,10,20],[48,30,40]],[[16,50,60],[64,70,80]]]")
+            val fixture = PointerFixture(PointerPlan.parse(pointers))
+            fixture.run.select("timeline")
+            var response: JSONObject? = null
+            fixture.execute { frame ->
+                if (name == "timeline-pending" && response == null && frame.step.action == PointerPlan.MOVE) {
+                    response = fixture.run.response(expired = true)
+                }
+                InputReceipt(attempted = true, returned = name != "timeline-failure" || frame.step.action != PointerPlan.POINTER_UP)
+            }
+            json(
+                "name" to name,
+                "request" to json("command" to "timeline", "args" to json("pointers" to pointers)),
+                "response" to (response ?: fixture.run.response()),
+            )
+        }
+
     private fun rangeResults(): List<JSONObject> =
         listOf("range-matches", "range-differs", "range-unobservable").map { name ->
             val requested = if (name == "range-matches") 0.1 else 12.5
@@ -1303,18 +1385,28 @@ class WireContractTest {
         listOf("node-touch", "coordinate-touch", "node-key-target-mismatch", "key-up-failure").map { name ->
             val command =
                 when (name) {
+                    "node-touch" -> "click"
+                    "coordinate-touch" -> "tap"
                     else -> "key"
                 }
             val args =
                 when (command) {
+                    "click" -> json("ref" to "e7", "touch" to true)
                     "key" -> json("ref" to "e7", "key" to "enter")
+                    else -> json("point" to JSONArray(listOf(10, 20)))
                 }
+            val pointer = if (command != "key") PointerFixture(PointerPlan.tap(TouchPoint(10f, 20f)), command) else null
             val run = pointer?.run ?: contractRun(command, args)
             run.select(
                 if (command == "click") "touch" else command,
                 target.takeIf { args.has("ref") },
                 args.text("key").takeIf { args.has("key") },
             )
+            if (pointer != null) {
+                pointer.target = coordinateTarget("controller.app", 0, 0) { emptyList() }
+                pointer.execute { InputReceipt(attempted = true, returned = true) }
+                return@map json("name" to name, "request" to json("command" to command, "args" to args), "response" to run.response())
+            }
             val fixture = KeyFixture(KeyPlan.single(66))
             val result =
                 fixture.execute(data = json("inputTarget" to InputTarget("pkg", 10089, "node", 0, 0).json())) { frame ->

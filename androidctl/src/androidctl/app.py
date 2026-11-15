@@ -181,6 +181,14 @@ def emit_status(facts: dict[str, Any], output: Output) -> None:
         output.echo("jobs=" + ",".join(helpers["active"]))
     if helpers.get("error"):
         output.echo("Shell unavailable: " + helpers["error"])
+    emit_fields(
+        {
+            key: value
+            for key, value in facts.get("capabilities", {}).items()
+            if key != "coordinates"
+        },
+        output,
+    )
 
 
 def emit_diagnostics(result: Result, output: Output) -> None:

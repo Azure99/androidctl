@@ -49,9 +49,19 @@ def captured_ui_calls(monkeypatch):
             ["snapshot", "--windows", "1", "--windows", "2"],
         ),
         (
+            ["timeline", "invalid"],
+            "androidctl timeline '[[[0,10,10],[100,20,20]]]'",
+            ["timeline", "[[[0,10,10],[100,20,20]]]"],
+        ),
+        (
             ["range", "e15", "NaN"],
             "androidctl range e15 0.5",
             ["range", "e15", "0.5"],
+        ),
+        (
+            ["screenshot", "--region", "-1", "0", "100", "100"],
+            "--region 0 0 100 100",
+            ["screenshot", "--region", "0", "0", "100", "100"],
         ),
         (
             ["action", "e15"],
@@ -129,6 +139,7 @@ def test_wait_argument_errors_point_to_help_without_escaped_json(
             "ref",
             {"actionLabel": "@action"},
         ),
+        (["screenshot", "@e15", "--image", "@image"], "ref", {"image": "@image"}),
         (["snapshot", "@e15"], "renderRef", {}),
     ],
 )
@@ -145,6 +156,7 @@ def test_only_reference_parameters_drop_the_at_prefix(
 @pytest.mark.parametrize(
     ("arguments", "field"),
     [
+        (["tap", "1", "2", "--image", "@image"], "image"),
     ],
 )
 def test_non_reference_at_values_reach_the_wire_unchanged(
@@ -205,6 +217,84 @@ def test_cached_ref_rendering_normalizes_the_ref_without_normalizing_find_text()
     assert one_line(found.body, "find")["matches"] == 1
 
 
+IMAGE_COMMANDS = [
+    ["snapshot"],
+    *[
+        [name, "e1"]
+        for name in (
+            "click",
+            "check",
+            "uncheck",
+            "focus",
+            "long-click",
+            "expand",
+            "collapse",
+            "dismiss",
+            "ime",
+        )
+    ],
+    ["key", "enter"],
+    *[[name] for name in ("back", "home", "recents", "notifications")],
+    ["open", "example.app"],
+    ["fill", "e1", "value"],
+    ["scroll", "e1", "forward"],
+    ["scroll-until", "e1", "forward", "--max-steps", "2", "--text", "Needle"],
+    ["tap", "1", "2"],
+    ["swipe", "1", "2", "3", "4"],
+    ["screenshot"],
+]
+
+
+@pytest.mark.parametrize(
+    ("arguments", "expected"),
+    [
+        (["click", "e1", "--touch"], {"touch": True, "ref": "e1"}),
+        (["tap", "1", "2"], {"point": [1, 2]}),
+        (["swipe", "1", "2", "3", "4"], {"from": [1, 2], "to": [3, 4]}),
+    ],
+)
+def test_explicit_input_callbacks_reach_the_wire(
+    captured_ui_calls, arguments, expected
+):
+    response = CliRunner().invoke(cli.app, ["--json", *arguments, "--screenshot"])
+    assert response.exit_code == 2, response.output
+    assert len(captured_ui_calls) == 1
+    payload = captured_ui_calls[0][1]
+    assert payload.items() >= expected.items()
+    assert "expect" not in payload
+    assert "expect" not in json.loads(response.output)["data"]["requested"]
+    assert payload["screenshot"] is True
+    assert "marks" not in payload
+    assert "imageFormat" not in payload
+
+
+@pytest.mark.parametrize(
+    "arguments",
+    [
+        ["click", "--touch", "--text", "Tokyo"],
+        ["click", "--touch"],
+        ["focus", "e1", "--touch"],
+    ],
+)
+def test_invalid_input_options_never_connect(captured_ui_calls, arguments, monkeypatch):
+    monkeypatch.setattr(sys, "argv", ["androidctl", "--json", *arguments])
+    with pytest.raises(SystemExit) as stopped:
+        cli.main()
+    assert stopped.value.code == 2
+    assert captured_ui_calls == []
+
+
+def test_node_touch_does_not_request_an_image(captured_ui_calls):
+    CliRunner().invoke(cli.app, ["click", "e1", "--touch"])
+    payload = captured_ui_calls[0][1]
+    assert payload["touch"] is True
+    assert not payload.get("screenshot")
+    assert "image" not in payload
+    assert "imageFormat" not in payload
+    assert ui_client.requested_action("click", payload) == {
+        "target": {"ref": "e1"},
+        "action": "touch",
+    }
 
 
 @pytest.mark.parametrize(
@@ -268,6 +358,33 @@ def test_node_reading_options_do_not_change_device_requests(captured_ui_calls, c
     }.intersection(captured_ui_calls[0][1])
 
 
+@pytest.mark.parametrize("command", IMAGE_COMMANDS)
+def test_image_callbacks_keep_default_screenshots(captured_ui_calls, command):
+    arguments = [*command]
+    if command[0] != "screenshot":
+        arguments.append("--screenshot")
+    CliRunner().invoke(cli.app, arguments)
+    assert len(captured_ui_calls) == 1
+    payload = captured_ui_calls[0][1]
+    if command[0] in {"snapshot", "screenshot"}:
+        assert payload["imageFormat"] == "jpeg"
+    else:
+        assert "imageFormat" not in payload
+        assert "marks" not in payload
+    assert captured_ui_calls[0][1]["timeoutMs"] == (
+        15000 if command[0] == "screenshot" else DEFAULT_TIMEOUT_MS
+    )
+
+
+@pytest.mark.parametrize("command", [["snapshot", "--screenshot"], ["screenshot"]])
+@pytest.mark.parametrize("image_format", ["jpeg", "png"])
+def test_image_reading_commands_select_the_requested_format(
+    captured_ui_calls, command, image_format
+):
+    CliRunner().invoke(cli.app, [*command, "--image-format", image_format])
+    assert captured_ui_calls[0][1]["imageFormat"] == image_format
+
+
 @pytest.mark.parametrize("command", [["click", "e1"], ["wait", "--name", "Ready"]])
 @pytest.mark.parametrize(
     "option",
@@ -289,6 +406,45 @@ def test_actions_and_wait_reject_removed_reading_options(
     response = CliRunner().invoke(cli.app, [*command, *option])
     assert response.exit_code == 2, response.output
     assert option[0] in response.output
+    assert captured_ui_calls == []
+
+
+@pytest.mark.parametrize(
+    "view",
+    [
+        ui_client.View(image_format="png"),
+        ui_client.View(marks=True),
+        ui_client.View(image_out=Path("image.png")),
+    ],
+)
+def test_action_image_configuration_is_rejected_without_creating_files(tmp_path, view):
+    with pytest.raises(Fault, match="require snapshot or screenshot"):
+        ui_client.prepare_ui(
+            ui_client.UiInvocation("home", {"screenshot": True}, view),
+            CliOptions(None, "task", False, workspace_root=tmp_path),
+        )
+    assert list(tmp_path.iterdir()) == []
+
+
+@pytest.mark.parametrize(
+    "arguments",
+    [
+        ["home", "--image-format", "png"],
+        ["screenshot", "--image-format", "gif"],
+        ["snapshot", "--cached", "--image-format", "png"],
+        ["wait", "--name", "Ready", "--image-format", "png"],
+        ["locate", "--text", "Ready", "--image-format", "png"],
+        ["find", "Ready", "--image-format", "png"],
+    ],
+)
+def test_image_format_cannot_create_an_image_request(
+    captured_ui_calls, arguments, monkeypatch, capsys
+):
+    monkeypatch.setattr(sys, "argv", ["androidctl", "--json", *arguments])
+    with pytest.raises(SystemExit) as stopped:
+        cli.main()
+    assert stopped.value.code == 2
+    assert json.loads(capsys.readouterr().out)["result"] == "not sent"
     assert captured_ui_calls == []
 
 
@@ -793,6 +949,7 @@ def test_collection_scope_uses_all_existing_node_commands(
         ["snapshot", "--cached", "--all-windows"],
         ["find", "Ready", "--windows", "1"],
         ["key", "enter", "--all-windows"],
+        ["tap", "1", "2", "--all-windows"],
     ],
 )
 def test_collection_scope_errors_stop_before_rpc(captured_ui_calls, args):
@@ -982,4 +1139,35 @@ def test_scroll_until_ref_and_direction_are_rejected_locally(
         cli.main()
     assert stopped.value.code == 2
     assert json.loads(capsys.readouterr().out)["result"] == "not sent"
+    assert captured_ui_calls == []
+
+
+def test_marks_uses_snapshot_with_an_image(captured_ui_calls):
+    CliRunner().invoke(cli.app, ["snapshot", "--screenshot", "--marks"])
+    assert len(captured_ui_calls) == 1
+    assert captured_ui_calls[0][1]["marks"] is True
+
+
+@pytest.mark.parametrize(
+    "args",
+    [
+        ["home", "--marks"],
+        ["snapshot", "--cached", "--marks"],
+        ["snapshot", "e1", "--marks"],
+        ["wait", "--name", "Ready", "--marks"],
+        ["find", "Ready", "--marks"],
+        ["screenshot", "--marks"],
+    ],
+)
+def test_marks_without_a_node_image_request_never_connects(
+    captured_ui_calls, args, monkeypatch, capsys
+):
+    monkeypatch.setattr(sys, "argv", ["androidctl", "--json", *args])
+    with pytest.raises(SystemExit) as stopped:
+        cli.main()
+    assert stopped.value.code == 2
+    result = json.loads(capsys.readouterr().out)
+    assert result["result"] == "not sent"
+    if args[0] == "screenshot":
+        assert "snapshot --screenshot --marks" in result["reason"]
     assert captured_ui_calls == []

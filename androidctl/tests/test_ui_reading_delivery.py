@@ -448,6 +448,7 @@ def test_large_ref_summary_uses_depth_to_locate_a_child_for_a_narrower_read(
         ["snapshot", "--raw", "--boxes"],
         ["snapshot", "e44", "--raw"],
         ["find", "needle", "--raw", "--context", "0"],
+        ["screenshot", "--marks"],
     ],
 )
 def test_ineffective_raw_shapes_and_standalone_marks_reject_before_rpc(

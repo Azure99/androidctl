@@ -165,6 +165,31 @@ internal class UiDelivery(
             treePublished = treePublished,
         )
 
+    fun screenshotCapture(
+        lease: Lease,
+        observation: JSONObject,
+        image: Pair<ByteArray, JSONObject>?,
+        imageIssue: JSONObject?,
+        budget: UiBudget,
+        imagePublished: (() -> Unit)? = null,
+    ): String {
+        val artifact = image?.let { Artifact.Available(Blob(it.first), it.second) } ?: Artifact.Unavailable(requireNotNull(imageIssue))
+        return publish(lease, observation, artifact, budget, null, imagePublished)
+    }
+
+    fun imageCapture(
+        lease: Lease,
+        image: Pair<ByteArray, JSONObject>,
+        budget: UiBudget,
+    ): String =
+        publish(
+            lease,
+            json("treeRequested" to false, "windowsRequested" to false),
+            Artifact.Available(Blob(image.first), image.second),
+            budget,
+            null,
+        )
+
     @Suppress("CyclomaticComplexMethod") // Admit each artifact and its image installation under the same lease.
     private fun publish(
         lease: Lease,
@@ -172,9 +197,11 @@ internal class UiDelivery(
         requestedImage: Artifact,
         budget: UiBudget,
         events: EventPublication?,
+        imagePublished: (() -> Unit)? = null,
         treePublished: (() -> Unit)? = null,
     ): String {
         sessions.requireCurrent(lease)
+        val imageFirst = requestedImage is Artifact.Available
         val sizes = mutableListOf<Int>()
 
         fun admit(artifact: Artifact): Artifact {
@@ -197,6 +224,7 @@ internal class UiDelivery(
                 Artifact.Unavailable(problem(error))
             }
 
+        val image: Artifact = if (imageFirst) admit(requestedImage) else requestedImage
         val absentWindow = UiScope.absentWindow(observation)
         val tree =
             when {
@@ -232,6 +260,7 @@ internal class UiDelivery(
                             events,
                         )
                     current = capture
+                    if (capture.image is Artifact.Available) imagePublished?.invoke()
                     if (capture.tree is Artifact.Available && capture.sequence != null) {
                         publishedTree = PublishedTree(lease, capture.id, capture.sequence)
                         treePublished?.invoke()
@@ -307,24 +336,47 @@ internal class UiDelivery(
         id: String,
         bytes: ByteArray,
         meta: JSONObject,
-    ) = updateImage(lease, id, ImageState.Available(Blob(bytes), meta))
+        budget: UiBudget,
+        imagePublished: (() -> Unit)? = null,
+    ) {
+        val artifact = Artifact.Available(Blob(bytes), meta)
+        val completed: Pair<Capture, Exception?>? =
+            sessions.withCurrentLease(lease) {
+                synchronized(this) {
+                    val capture = current?.takeIf { it.id == id && it.lease === lease } ?: return@synchronized null
+                    var failure: Exception? = null
+                    try {
+                        val sizes = capture.sizes(includeImage = false) + bytes.size
+                        budget.checkDelivery(sizes)
+                        capture.image = artifact
+                        budget.reserveDelivery(sizes)
+                        imagePublished?.invoke()
+                    } catch (error: Exception) {
+                        capture.image = Artifact.Unavailable(problem(error))
+                        failure = error
+                    }
+                    capture to failure
+                }
+            }
+        if (completed != null) {
+            completeEvents(completed.first, budget)
+            completed.second?.let { throw it }
+        }
+    }
 
     fun imageFailed(
         lease: Lease,
         id: String,
-        reason: String,
-    ) = updateImage(lease, id, ImageState.Unavailable(reason))
-
-    private fun updateImage(
-        lease: Lease,
-        id: String,
-        state: ImageState,
-    ) = sessions.withCurrentLease(lease) {
-        synchronized(this) {
-            current?.takeIf { it.id == id && it.lease === lease }?.let {
-                it.image = state
+        issue: JSONObject,
+        budget: UiBudget,
+    ) {
+        val capture =
+            sessions.withCurrentLease(lease) {
+                synchronized(this) {
+                    current?.takeIf { it.id == id && it.lease === lease }?.also { it.image = Artifact.Unavailable(issue) }
+                }
             }
-        }
+        if (capture != null) completeEvents(capture, budget)
     }
 
     fun read(
@@ -347,7 +399,6 @@ internal class UiDelivery(
                 if (artifact is Artifact.Available) {
                     val blob = artifact.blob
                     val offset = request.getInt("offset")
-                                "image" to if (kind == "image") (image as ImageState.Available).meta else null,
                     data
                         .put("offset", offset)
                         .put("size", blob.bytes.size)
@@ -356,6 +407,7 @@ internal class UiDelivery(
                         .put("decodedSize", blob.decodedSize)
                         .put("decodedSha256", blob.decodedHash)
                         .put("bytes", encodeChunk(blob.bytes, offset, Limits.UI_CHUNK_BYTES))
+                    if (kind == "image") data.put("image", artifact.meta)
                 } else if (artifact is Artifact.Unavailable) {
                     data.put("problem", artifact.issue)
                 }

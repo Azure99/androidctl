@@ -221,3 +221,17 @@ recents toggles and notification dispatch does not prove the panel expanded.
 Device-level `wake --timeout 5s` needs no lease and does not unlock or keep awake.
 It confirms interactive and main display ON without changing the session target.
 
+## Node Touch
+
+`click REF --touch` explicitly touches the center of the original node's fresh
+bounds intersected with its owning window in the current directory, without
+a screenshot or CLICK advertisement. Identity, scope, visibility/enabled state,
+positive intersection and current geometry must be usable. A higher window whose
+bounds cover that center rejects with `covered`. Bounds do not guarantee a hit.
+It does not pick ancestors or automatically follow an AX failure.
+AndroidCtl's own package/UID rejects. Touch sends without a receiving UID after
+the [live task protection check](images.md#input-recipient-and-prefix).
+
+If an AX click reports `failed` and the app exits, check its effects before
+rebuilding the target. If the change is confirmed absent and safe to repeat,
+explicit `--touch` can avoid that app's AX click path.

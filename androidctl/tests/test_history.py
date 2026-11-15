@@ -858,3 +858,28 @@ def test_occupied_history_lock_uses_original_budget(tmp_path, monkeypatch):
     finally:
         lock.close()
     assert not list(tmp_path.glob(".androidctl/shots/*.png"))
+
+
+def test_jpeg_png_and_legacy_png_share_the_history_quota(tmp_path, monkeypatch):
+    monkeypatch.setattr(history, "MAX_FILES", 2)
+    saved = []
+    for mime, suffix in (
+        ("image/png", ".png"),
+        ("image/jpeg", ".jpg"),
+        ("image/jpeg", ".jpg"),
+    ):
+        current = history.save(
+            tmp_path,
+            None,
+            b"synthetic transport bytes",
+            app="fixture",
+            deadline=time.monotonic() + 5,
+            image_mime=mime,
+        )
+        assert current.image_path.suffix == suffix
+        assert current.image_path.is_file()
+        saved.append(current.image_path)
+    assert not saved[0].exists()
+    assert all(path.exists() for path in saved[1:])
+    groups = history.scan(tmp_path / ".androidctl")
+    assert {path for group in groups.values() for path in group} == set(saved[1:])

@@ -83,6 +83,24 @@ class UiBudgetTest {
         assertEquals(4500L, budget.deadline)
     }
 
+    @Test fun regionTimeoutReportsTheImageAndPreservesARecordedSourceFailure() {
+        val lease = Lease(1, SessionOwner("pair", "task", "host"), 0L, Sessions.DEFAULT_IDLE_MS)
+        val run = UiRun("screenshot", lease, json("ref" to "e1"), UiBudget(5000) { 0L })
+        val expired = run.response(expired = true)
+        assertTrue(expired.getString("reason").contains("image"))
+        assertTrue(expired.getJSONObject("data").has("imageError"))
+        assertFalse(expired.getJSONObject("data").has("snapshotError"))
+        assertFalse(expired.getJSONObject("data").has("dispatchStarted"))
+        val failed = UiRun("screenshot", lease, json("ref" to "e1"), UiBudget(5000) { 0L })
+        failed.remember(failed.failure(Rejected("stale", "Take a new screenshot first", subject = "image")))
+        val response = failed.response(expired = true)
+        assertEquals(Outcome.NOT_SENT, response.getString("result"))
+        assertEquals("stale", response.getJSONObject("error").getString("code"))
+        assertEquals("image", response.getJSONObject("error").getString("subject"))
+        assertEquals("Take a new screenshot first", response.getString("reason"))
+        assertFalse(response.getJSONObject("data").has("snapshotError"))
+    }
+
     @Test fun explicitReadCutoffStopsNewWorkWhileTheFirstReadKeepsTheRequestCutoff() {
         var now = 0L
         val budget = UiBudget(5000) { now }

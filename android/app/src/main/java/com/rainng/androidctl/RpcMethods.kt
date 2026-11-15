@@ -35,6 +35,9 @@ internal object RpcMethods {
                 "scroll-until",
                 "tap",
                 "swipe",
+                "timeline",
+                "drag",
+                "pinch",
                 "type",
                 "select",
                 "long-click",
@@ -52,6 +55,7 @@ internal object RpcMethods {
         args: JSONObject,
     ): Boolean =
             command in UI_COMMANDS &&
+                !ImageRegion.requested(command, args) &&
                 command != "wake" &&
                 command != "apps" &&
                 command !in ClipboardMethods.commands

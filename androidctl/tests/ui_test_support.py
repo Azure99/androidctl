@@ -315,6 +315,7 @@ def observation(facts, *, image=None):
     return {
         "windows": artifact_body("windows", facts),
         "tree": artifact_body("tree", facts),
+        "image": image,
         "artifacts": artifact_states(image=image is not None),
     }
 
@@ -323,4 +324,5 @@ def artifact_states(*, image=False):
     return {
         "windows": {"state": "available"},
         "tree": {"state": "available"},
+        "image": {"state": "available" if image else "not requested"},
     }

@@ -56,20 +56,6 @@ androidctl --device DEVICE -s task wait --contains "Destination ready"
 androidctl --device DEVICE -s task snapshot --cached FIELD_REF
 ```
 
-```json
-{
-  "command": "screenshot",
-  "result": "done",
-  "data": {
-    "imagePath": "IMAGE_PATH",
-    "image": {"id": "IMAGE_ID", "width": 1080, "height": 2400, "mappingKnown": true},
-    "snapshotCompleteness": {
-      "partial": true,
-      "missingCount": 1,
-      "unavailableNodeCount": 0
-    }
-  }
-}
 Use `open --url URL` to open a URL, adding `--package BROWSER` to choose the browser.
 
 A line such as `button e15 "Pay & finish" clickable` gives role, ref, name and
@@ -116,6 +102,10 @@ Search the saved file for the needed text after host-tool truncation instead of
 reading the whole file.
 See [observations](observations.md) for reading options and waits.
 
+For visual decisions request `snapshot --screenshot` or `screenshot`, then open
+the actual `imagePath` with the host image tool before choosing an action.
+Use `snapshot --screenshot --marks` for REF labels; standalone screenshot has no
+node tree. [Images](images.md) covers regions, coordinates and delivery failures.
 
 ## Verify The Result
 
@@ -154,23 +144,6 @@ Read [jobs/files](jobs-files.md) for background work and [reference](reference.m
 Read [connection](connection.md) for setup/recovery.
 
 ## Finish
-
-## Use Images
-
-When semantics lack a needed fact, run `screenshot` and view its actual `imagePath`
-PNG with the host image tool before choosing an image-dependent action.
-`--image-out PATH` implies screenshot; action screenshots share the action budget.
-A known action with a failed image needs the missing screenshot, not another dispatch.
-
-Coordinates require API 34+ and a current screenshot with verified mapping.
-`--image ID` guards the session's current image; it does not select an older one.
-Read the ID from JSON `data.image.id`.
-Follow the [image ID, expiry and coordinate rules](reference.md#images-and-delivery),
-using original pixels or the preview's actual scale. A coordinate long press uses
-equal swipe endpoints and explicit duration; semantic long press uses `long-click`.
-An attempted touch failure remains UNKNOWN even if cancellation succeeds. On
-API 30–33, ask the user when semantics cannot complete the task; do not bypass
-this with shell touch input.
 
 Verify the business result, restore temporary settings and remove task-owned
 remote objects. Receive final observations and confirm jobs/helpers ended,

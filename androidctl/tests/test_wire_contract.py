@@ -13,6 +13,7 @@ from androidctl import (
     input_keys,
     job_commands,
     node_facts,
+    pointer_plan,
     protocol,
     ui_client,
     ui_output,
@@ -237,7 +238,7 @@ ACTION_EXPECTED = {
             "dispatchStarted=true; "
             'snapshotError="Request budget exhausted before snapshot delivery"; '
             "Do not repeat automatically; "
-            "first check the effect with read-only observations."
+            "first check the effect with read-only observations"
         ],
     ),
     "suggested-row-matches": (
@@ -277,9 +278,14 @@ CONTEXT_WAITS = {
     "screen-change-directory-without-scope",
 }
 INPUT_ACTIONS = {
+    "node-touch": "done",
+    "coordinate-touch": "done",
     "node-key-target-mismatch": "not sent",
     "key-up-failure": "UNKNOWN",
     "global-back": "done",
+    "timeline-dual": "done",
+    "timeline-failure": "UNKNOWN",
+    "timeline-pending": "UNKNOWN",
 }
 COORDINATE_ADMISSION_ACTIONS = {
     "coordinate-protected": "protected",
@@ -382,6 +388,9 @@ FILE_FAILURE_EXPECTED = {
             {
                 "window-directory",
                 "projected-tree",
+                "raw-image",
+                "marked-image",
+                "fresh-region-image",
                 "large-tree",
                 "minimal-tree",
                 "recent-event-directory",
@@ -617,6 +626,34 @@ def test_host_consumes_device_produced_chunks_without_reencoding(capture, monkey
     if capture["kind"] == "image":
         assert len(body) == expected["bytes"]
         assert_json(chunks[0]["data"]["image"], metadata)
+        crop = capture["name"] == "fresh-region-image"
+        assert metadata["format"] == ("png" if crop else "jpeg")
+        assert metadata["mimeType"] == ("image/png" if crop else "image/jpeg")
+        assert (metadata["width"], metadata["height"]) == (
+            (16, 16) if crop else (1280, 719)
+        )
+        assert (metadata["sourceWidth"], metadata["sourceHeight"]) == (1921, 1079)
+        assert metadata["mappingKnown"] is False
+        if crop:
+            assert metadata["coordinateImageId"] == "i1"
+            assert metadata["id"] == "r2"
+            assert metadata["at"] == 200000
+            assert metadata["finishedMs"] == 200001
+            assert metadata["requestedRegion"] == {"region": [1, 2, 11, 12]}
+            assert metadata["region"] == [1, 3, 17, 19]
+            assert "shape" not in metadata
+        if capture["name"] == "marked-image":
+            marks = metadata["marks"]
+            assert marks["count"] == 1
+            assert marks["omitted"] == 0
+            assert marks["source"]["connection"] == 1
+            assert marks["source"]["sequence"] == 23
+            assert "nodes" not in marks
+        else:
+            assert "marks" not in metadata
+        assert all(
+            chunk["data"]["mimeType"] == metadata["mimeType"] for chunk in chunks
+        )
         return
     tree = json.loads(body)
     if expected.get("tree", expected.get("body")) in {
@@ -817,6 +854,17 @@ def test_host_preserves_input_conditions_in_text_json_and_requested_action(
     elif name in {"node-key-target-mismatch", "key-up-failure"}:
         assert result.data["inputTarget"]["uid"] == 10089
         assert result.data["inputTarget"]["source"] == "node"
+    else:
+        assert result.data["inputTarget"] == {
+            "package": None,
+            "uid": -1,
+            "source": "coordinates",
+            "displayId": 0,
+            "userId": 0,
+        }
+    if name == "node-touch":
+        assert result.data["requested"]["action"] == "touch"
+        assert "image" not in result.data
     if name == "node-key-target-mismatch":
         assert result.data["keys"]["failure"]["targetMismatch"] is True
         assert "gesture" not in result.data
@@ -827,11 +875,17 @@ def test_host_preserves_input_conditions_in_text_json_and_requested_action(
     ui_output.result_line(result, result.command, Output())
     lines = capsys.readouterr().out
     receipt = parse_result_line(lines)
+    concise_gesture = state == "done"
     assert ("inputTarget" in receipt) == (name != "global-back" and not concise_gesture)
     assert ("keys" in receipt) == (
         name in {"global-back", "node-key-target-mismatch", "key-up-failure"}
         and not concise_gesture
     )
+    assert ("gesture" in receipt) == (
+        name not in {"global-back", "node-key-target-mismatch", "key-up-failure"}
+        and not concise_gesture
+    )
+    assert (receipt.get("channel") == "touch") == (name == "node-touch")
     assert ('"cleanup":[{' in lines) == (name == "key-up-failure")
     assert_json(original, result.wire())
 

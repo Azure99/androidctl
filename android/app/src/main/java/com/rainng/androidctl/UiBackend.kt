@@ -67,6 +67,10 @@ internal class UiBackend(
     ): JSONObject =
         system.keys(run, KeyPlan.single(android.view.KeyEvent.KEYCODE_ENTER), target, data, wrap, started).put("command", "submit")
 
+    fun touch(
+        run: UiRun,
+        target: JSONObject,
+    ): JSONObject = visuals.touch(run, target)
 
     fun deviceFacts(): JSONObject = deviceFacts(context)
 
@@ -188,6 +192,9 @@ internal class UiBackend(
     ) {
         if (command == "scroll-until") validateScrollUntil(args)
         ClipboardMethods.validate(command, args)
+        ImageFormat.validateRequest(command, args)
+        ImageMarks.validateRequest(command, args)
+        ImageRegion.validateRequest(command, args)
         InputRequest.validate(command, args)
         NodeActions.validate(command, args)
         if (command == "range") NodeRange.validate(args)
@@ -203,6 +210,10 @@ internal class UiBackend(
     }
 
     private fun perform(run: UiRun) {
+        if (ImageRegion.requested(run.command, run.args)) {
+            publication.region(run)
+            return
+        }
         if (run.command in ClipboardMethods.commands) {
             ClipboardOperations(
                 run,
@@ -216,13 +227,21 @@ internal class UiBackend(
             run.remember(system.apps())
             return
         }
-                "screenshot" -> {
-                    capture(run)
-                    outcome("screenshot")
-                }
-                "tap", "swipe" -> visuals.perform(run)
         val result = observedOperation(run)
         finish(run, result)
+    }
+
+    private fun observedOperation(run: UiRun): JSONObject {
+        val result =
+            try {
+                routeObservedOperation(run)
+            } catch (error: Exception) {
+                if (run.mayHaveDispatched(run.failure(error))) visuals.invalidateInput()
+                throw error
+            }
+        // Settle input qualification before publication can install a new screenshot.
+        if (run.mayHaveDispatched(result)) visuals.invalidateInput()
+        return result
     }
 
     private fun routeObservedOperation(run: UiRun): JSONObject =
@@ -241,10 +260,12 @@ internal class UiBackend(
                 }
                 outcome("snapshot")
             }
+            "screenshot" -> outcome("screenshot")
             "locate" -> actions.locate(run)
             "wait" -> waitUiCondition(this, run)
             "scroll-until" -> actions.scrollUntil(run)
             "select" -> actions.select(run)
+            in PointerPlan.COMMANDS -> visuals.perform(run)
             "key", "type" -> textOrKey(run)
             in RpcMethods.SYSTEM_ACTIONS -> system.perform(run)
             else -> actions.act(run)
@@ -264,25 +285,6 @@ internal class UiBackend(
     ) {
         snapshots.actionFinished(run, result)
         if (run.command != "screenshot") run.remember(result)
-        val screenshot = run.command == "screenshot" || run.args.optBoolean("screenshot")
-        if (screenshot) visuals.invalidate()
-        if (screenshot && run.budget.remaining() == 0L) answer.getJSONObject("data").put("imageError", "Request budget exhausted")
-        if (run.command == "screenshot") {
-            val imagePending = answer.getString("result") == Outcome.DONE
-            if (imagePending) {
-                run.remember(copy(answer).put("result", Outcome.FAILED).put("reason", "Screenshot did not complete within the budget"))
-            }
-            if (capture != null) {
-                val failure = attachImage(run, capture)
-                if (imagePending && failure != null) answer.put("result", Outcome.FAILED).put("reason", failure)
-            } else if (imagePending) {
-                answer.put("result", Outcome.FAILED).put("reason", "Screenshot unavailable within the budget")
-            }
-            run.remember(answer)
-        } else {
-            run.remember(answer)
-            if (screenshot && capture != null) attachImage(run, capture)
-        }
         if (!run.publishesObservation()) return
         val events = if (run.command == "screenshot" || run.args.optBoolean("cached")) null else recentEvents(run)
         publication.finish(run, result, events)
@@ -296,18 +298,6 @@ internal class UiBackend(
             } else {
                 signals.recentEvents(run.eventStart, run.command in RpcMethods.UI_READ_ONLY || run.listenedBeforeStart)
             }
-    private fun attachImage(
-        run: UiRun,
-        capture: String,
-    ): String? =
-        try {
-            val image = visuals.screenshot(run)
-            delivery.image(run.lease, capture, image.first, image.second)
-            null
-        } catch (error: Exception) {
-            val reason = message(error)
-            if (sessions.isCurrent(run.lease)) delivery.imageFailed(run.lease, capture, reason)
-            reason
         } catch (error: Rejected) {
             json("state" to "unavailable", "reason" to error.code).toString()
         }
@@ -340,6 +330,7 @@ internal class UiBackend(
         pending: JSONObject? = null,
     ) {
         beginDispatch(run, pending)
+        visuals.invalidateInput()
     }
 
     fun beginDispatch(
@@ -364,7 +355,6 @@ internal class UiBackend(
             }
         }
         run.begin(pending)
-        visuals.invalidate()
     }
 
     fun dispatchInput(
@@ -395,6 +385,7 @@ internal class UiBackend(
         failure?.let { throw it }
         val exhausted = Rejected("snapshotBudget", "Snapshot budget exhausted")
         run.snapshotError = message(exhausted)
+        visuals.invalidateInput()
         throw exhausted
     }
 
@@ -405,7 +396,6 @@ internal class UiBackend(
         postActionWindow: PostActionWindow? = null,
     ): UiSample {
         try {
-            if (replacement.changed) visuals.invalidate()
             val collectionDeadline = run.budget.beginSample(until)
             val previous = snapshots.observation
             val (collected, check) = prepareCollection(run, collectionDeadline, before, postActionWindow)
@@ -416,6 +406,7 @@ internal class UiBackend(
                 collected.observation.put("collectionCutoff", collected.deadline.source)
             }
             val assembled = snapshots.assemble(collected)
+            visuals.observed(previous, assembled.tree)
             sessions.withCurrentLease(run.lease) {
                 snapshots.install(assembled, platform?.signals)
                 delivery.clear()
@@ -424,7 +415,7 @@ internal class UiBackend(
             return UiSample(assembled.tree, check)
         } catch (error: Exception) {
             run.snapshotError = message(error)
-            visuals.invalidate()
+            visuals.invalidateInput()
             throw error
         }
     }

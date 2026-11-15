@@ -18,6 +18,7 @@ from . import (
     activity_intents,
     history,
     input_keys,
+    pointer_plan,
     ui_output,
     ui_view,
 )
@@ -76,6 +77,8 @@ def requested_action(command: str, args: dict[str, Any]) -> dict[str, Any]:
                 if field in args
             }
         )
+    if args.get("touch"):
+        requested["action"] = "touch"
     if command == "fill" and args.get("submit"):
         requested["submit"] = True
     if command == "scroll-until":
@@ -97,6 +100,8 @@ class View:
     max_chars: int | None = None
     ref: str | None = None
     query: str | None = None
+    marks: bool = False
+    image_format: str | None = None
     image_out: Path | None = None
     out: Path | None = None
     print_body: bool | None = None
@@ -143,9 +148,6 @@ class CaptureMetadata(NamedTuple):
     encoding: str
     decoded_size: int
     decoded_sha256: str
-    if "imagePath" in result.data:
-        image = result.data["image"]
-        parts.append(f"imageSize={image['width']} x {image['height']} px")
 
 
 class UiClient:
@@ -194,6 +196,7 @@ class UiClient:
     async def attachments(
         self, result: Result, command: str, args: dict[str, Any]
     ) -> tuple[dict[str, Any] | None, bytes | None]:
+        wants_image = command == "screenshot" or args.get("screenshot", False)
         wants_body = observation_body_needed(command, result)
         if not wants_body and not wants_image:
             return None, None
@@ -208,13 +211,22 @@ class UiClient:
                 "image": None,
                 "artifacts": states,
             }
+            order = (
+                (
+                    ("image",)
+                    if screenshot_region(command, args)
+                    else ("image", "windows")
+                )
+                if command == "screenshot"
                 else (
                     *(("tree", "windows") if wants_body else ()),
+                    *(("image",) if wants_image else ()),
                 )
             )
             errors = {
                 "tree": "snapshotError",
                 "windows": "windowsError",
+                "image": "imageError",
             }
             for kind in order:
                 if states.get(kind, {}).get("state") in {
@@ -229,6 +241,11 @@ class UiClient:
                             "Request budget exhausted before artifact delivery",
                         )
                     body, meta = await self.blob(capture, kind)
+                    if kind == "image":
+                        history.image_suffix(meta.get("mimeType"))
+                        image_bytes = body
+                        observation["image"] = meta
+                        result.data["image"] = meta
                     else:
                         value = json.loads(body)
                         if not isinstance(value, dict):
@@ -241,6 +258,11 @@ class UiClient:
                     result.data[errors[kind]] = str(error)
                     states.setdefault(kind, {}).update(deliveryError=str(error))
             result.data["deliveryMs"] = int((time.monotonic() - started) * 1000)
+        elif wants_image:
+            result.data.setdefault(
+                "imageError",
+                result.data.get("snapshotError") or "No capture was published",
+            )
         return observation, image_bytes
 
     async def blob(self, capture: str, kind: str) -> tuple[bytes, dict[str, Any]]:
@@ -363,12 +385,14 @@ def delivery_paths(view: View) -> DeliveryPaths:
             image,
             "Image destination already exists",
             Fault(
-                "imagePath", "Image destination parent must be an existing directory"
+                "fileParent", "Image destination parent must be an existing directory"
             ),
         )
     return DeliveryPaths(snapshot=snapshot, image=image)
 
 
+def screenshot_region(command: str, args: dict[str, Any]) -> bool:
+    return command == "screenshot" and ("ref" in args or "region" in args)
 
 
 def normalized_ref(value: str) -> str:
@@ -388,9 +412,62 @@ def prepare_ui(request: UiInvocation, context: CliOptions) -> PreparedUi:
     if isinstance(args.get("ref"), str):
         args = {**args, "ref": normalized_ref(args["ref"])}
     example_ref = args.get("ref") or "e15"
+    region_request = screenshot_region(command, args)
+    if command == "screenshot" and view.marks:
+        raise Fault(
+            "arguments",
+            "Standalone screenshot has no node tree to label; "
+            "use androidctl snapshot --screenshot --marks",
+        )
+    if command == "screenshot" and "image" in args and not region_request:
+        raise Fault(
+            "arguments",
+            "--image requires a screenshot REF or --region; "
+            "for example, androidctl screenshot e15 --image i1",
+        )
+    if region_request:
+        if "ref" in args and "region" in args:
+            raise Fault(
+                "arguments",
+                "Screenshot accepts either REF or --region; "
+                f"use androidctl screenshot {example_ref} or "
+                "androidctl screenshot --region 0 0 100 100",
+            )
+        for field in ("ref", "image"):
+            if field in args and (not isinstance(args[field], str) or not args[field]):
+                raise Fault(
+                    "arguments",
+                    f"Screenshot {field} must be a nonempty string; "
+                    f"for example, androidctl screenshot {example_ref} --image i1",
+                )
+        if "region" in args:
+            region = args["region"]
+            if (
+                not isinstance(region, list)
+                or len(region) != 4
+                or any(
+                    type(value) is not int or not 0 <= value < 2**31 for value in region
+                )
+                or region[2] <= region[0]
+                or region[3] <= region[1]
+            ):
+                raise Fault(
+                    "arguments",
+                    "Region requires nonnegative integer left/top "
+                    "and larger right/bottom; for example, --region 0 0 100 100",
+                )
+        if view.image_format is not None or view.marks:
+            raise Fault(
+                "arguments",
+                "Screenshot region accepts only REF or region, image ID, timeout, "
+                "image output and print; for example, "
+                f"androidctl screenshot {example_ref}",
+            )
     if command == "open":
         activity_intents.validate(args)
     input_keys.validate(command, args)
+    if command in {"timeline", "drag", "pinch"}:
+        pointer_plan.validate_pointers(args.get("pointers"), args["timeoutMs"])
     if command == "range":
         value = args.get("value")
         valid = False
@@ -451,17 +528,55 @@ def prepare_ui(request: UiInvocation, context: CliOptions) -> PreparedUi:
                         f"{field} must be a nonempty exact string; "
                         f"for example, {example}",
                     )
+    if "touch" in args and (
+        command != "click"
+        or not isinstance(args["touch"], bool)
+        or (args["touch"] and ("ref" not in args or "selector" in args))
+    ):
+        raise Fault(
+            "arguments",
+            "--touch requires click REF without a selector; "
+            "use androidctl click e15 --touch",
+        )
     if view.print_body is True and context.as_json:
         raise Fault(
             "arguments",
             "--print and --json cannot be used together; "
             "use androidctl snapshot --print or androidctl snapshot --json",
         )
+    if command not in {"snapshot", "screenshot"} and (
+        view.image_format is not None or view.marks or view.image_out is not None
+    ):
+        raise Fault(
+            "arguments",
+            "--image-format, --marks and --image-out require snapshot or screenshot",
+        )
     paths = delivery_paths(view)
     wire_args = dict(args)
-    if paths.image is not None:
+    if paths.image is not None and command != "screenshot":
         wire_args["screenshot"] = True
     wants_image = command == "screenshot" or wire_args.get("screenshot", False)
+    if view.image_format is not None and view.image_format not in {"jpeg", "png"}:
+        raise Fault(
+            "arguments",
+            "Image format must be jpeg or png; for example, --image-format png",
+        )
+    if view.image_format is not None and not wants_image:
+        raise Fault(
+            "arguments",
+            "--image-format requires --screenshot or --image-out; "
+            "for example, androidctl snapshot --screenshot --image-format png",
+        )
+    if view.marks and not wants_image:
+        raise Fault(
+            "arguments",
+            "--marks requires --screenshot or --image-out; "
+            "use androidctl snapshot --screenshot --marks",
+        )
+    if view.marks:
+        wire_args["marks"] = True
+    if wants_image and command in {"snapshot", "screenshot"} and not region_request:
+        wire_args["imageFormat"] = view.image_format or "jpeg"
     if view.ref is not None:
         wire_args["renderRef"] = normalized_ref(view.ref)
     invocation: dict[str, Any] = {
@@ -509,17 +624,6 @@ def execute(request: UiInvocation, context: CliOptions) -> UiExecution:
                 and (tree := observation.get("tree")) is not None
             ):
                 try:
-                if wants_image and not result.data.get("imageError"):
-                    try:
-                        png, meta = await client.blob(capture, "image")
-                        result.data["image"] = meta
-                    except (Fault, OSError, ValueError, KeyError, TypeError) as error:
-                        result.data["imageError"] = str(error)
-            elif wants_image:
-                result.data.setdefault(
-                    "imageError",
-                    result.data.get("snapshotError") or "No capture was published",
-                )
                     if not ui_view.find(
                         ui_view.project(tree, search=True), request.view.query or ""
                     ):
@@ -638,6 +742,7 @@ def deliver(
                     )
                     if key in result.data
                 },
+                image=result.data.get("image"),
                 wait_predicate=predicate if node_wait else None,
             )
             for field, value in rendered.facts.items():
@@ -663,6 +768,7 @@ def deliver(
             paths,
             deadline,
             workspace_root=context.workspace_root,
+            image_first=command == "screenshot",
             snapshot_suffix=".json" if view.raw else ".txt",
         )
     except (Exception, KeyboardInterrupt) as error:
@@ -773,6 +879,10 @@ def render_observation(
             full_windows = (
                 view.all_nodes
                 or view.boxes
+                or bool(invocation.get("args", {}).get("screenshot"))
+                or invocation.get("command")
+                in {"screenshot", "tap", "swipe", "drag", "pinch", "timeline"}
+                or bool(invocation.get("args", {}).get("touch"))
             )
             screen = ui_view.screen(
                 observation, elements, full_windows=full_windows, boxes=view.boxes
@@ -847,20 +957,16 @@ def save_delivery(
     deadline: float,
     *,
     workspace_root: Path,
+    image_first: bool,
     snapshot_suffix: str,
 ) -> None:
-    if png is not None and paths.image is not None:
     """Keep independent saved paths and errors for each requested artifact."""
+    for kind in ("image", "snapshot") if image_first else ("snapshot", "image"):
         path = paths.image if kind == "image" else paths.snapshot
         payload = image_bytes if kind == "image" else body
         if path is None or payload is None:
             continue
         try:
-            path = paths.image
-            create(path.parent, path.name, png)
-            result.data["imagePath"] = str(path)
-        except (Fault, OSError, ValueError, KeyError, TypeError) as error:
-            result.data["imageError"] = str(error)
             content = payload.encode("utf-8") if isinstance(payload, str) else payload
             if time.monotonic() >= deadline:
                 raise Fault(
@@ -871,6 +977,7 @@ def save_delivery(
         except (Fault, OSError, ValueError) as error:
             result.data[kind + "Error"] = str(error)
     history_body = body if paths.snapshot is None else None
+    history_image = image_bytes if paths.image is None else None
     explicit_paths = tuple(
         path for path in (paths.snapshot, paths.image) if path is not None
     )
@@ -892,11 +999,13 @@ def save_delivery(
                 app=app,
                 deadline=deadline,
                 suffix=snapshot_suffix,
+                image_first=image_first,
+                image_mime=result.data["image"]["mimeType"]
+                if history_image is not None
+                else None,
                 explicit_paths=explicit_paths,
                 on_saved=on_saved,
             )
-            if saved.image_path is not None:
-                result.data["imagePath"] = str(saved.image_path)
             if saved.image_error:
                 result.data["imageError"] = saved.image_error
             if saved.snapshot_error:
@@ -910,7 +1019,6 @@ def save_delivery(
                     ("snapshot", history_body),
                     ("image", history_image),
                 )
-    if "imagePath" not in result.data and png is not None:
                 if payload is not None and kind + "Path" not in result.data
             ]
             if unsaved:
@@ -920,10 +1028,13 @@ def save_delivery(
                 result.data["historyCleanupError"] = str(error)
     if "snapshotPath" not in result.data and body is not None:
         result.data.setdefault(
-            "imageError", "PNG could not be saved; no image path was published"
             "snapshotError",
             "Observation file was not saved",
         )
+    if "imagePath" not in result.data and image_bytes is not None:
+        result.data.setdefault(
+            "imageError",
+            "Image could not be saved; no image path was published",
         )
 
 
@@ -938,14 +1049,19 @@ def finish_delivery_result(
     body: str | None,
     print_body: bool,
 ) -> None:
+    image_command = command == "screenshot"
     tree_not_applicable = (
         result.data.get("artifacts", {}).get("tree", {}).get("state") == "notApplicable"
     )
     tree_satisfied = tree_delivered or tree_not_applicable
     observation_delivered = body is not None and (
+        screenshot_region(command, invocation.get("args", {}))
         or command == "find"
         and tree_delivered
         or windows_delivered
+        and (image_command or tree_satisfied)
+    )
+    image_delivered = "imagePath" in result.data and not result.data.get("imageError")
     observation_file_missing = "snapshotPath" not in result.data
     body_file_required = view.out is not None or view.raw or not print_body
     missing_body_file = body is not None and observation_file_missing
@@ -958,8 +1074,6 @@ def finish_delivery_result(
             + "; automatic file unavailable; full observation follows in stdout"
         )
     if result.result == "done":
-        elif command == "screenshot" and (
-            "imagePath" not in result.data or result.data.get("imageError")
         if command in {"snapshot", "find"} and (
             not tree_delivered
             or not observation_delivered
@@ -972,8 +1086,16 @@ def finish_delivery_result(
                 or result.data.get("windowsError")
                 or "Observation file was not delivered"
             )
+        elif image_command and not image_delivered:
+            result.result = "failed"
+            result.reason = result.data.get("imageError") or "Image was not delivered"
     node_wait = is_node_wait_success(command, result)
     observation_requested = view.out is not None or view.print_body is True or node_wait
+    image_requested = (
+        image_command
+        or view.image_out is not None
+        or invocation.get("args", {}).get("screenshot", False)
+    )
     if (
         observation_requested
         and not observation_delivered
@@ -983,11 +1105,15 @@ def finish_delivery_result(
             "snapshotError",
             "Requested observation was not delivered",
         )
+    if image_requested and not image_delivered:
+        result.data.setdefault("imageError", "Requested image was not delivered")
     if (
         observation_requested
         and not observation_delivered
         or body_file_required
         and missing_body_file
+        or image_requested
+        and not image_delivered
     ) and result.exit_code() == 0:
         result.set_exit(1)
 
@@ -1000,12 +1126,6 @@ def print_delivery(
     as_json: bool,
     print_body: bool | None = None,
 ) -> None:
-        if isinstance(wire["data"].get("image"), dict):
-            wire["data"]["image"] = {
-                key: value
-                for key, value in wire["data"]["image"].items()
-                if key != "shape"
-            }
     result = execution.result
     body_printed = False
     try:
@@ -1037,3 +1157,10 @@ def print_delivery(
         raise CommandFailure(result, as_json) from error
 
 
+def result_wire(result: Result) -> dict[str, Any]:
+    wire = result.wire()
+    if isinstance(wire["data"].get("image"), dict):
+        wire["data"]["image"] = {
+            key: value for key, value in wire["data"]["image"].items() if key != "shape"
+        }
+    return wire

@@ -23,6 +23,15 @@ internal object InputRequest {
         args: JSONObject,
     ) {
         KeyPlan.validate(command, args)
+        if (command in PointerPlan.COMMANDS) PointerPlan.request(command, args)
+        if (args.has("touch")) {
+            if (command != "click" || args.opt("touch") !is Boolean) {
+                throw Rejected("arguments", "Touch is a boolean option for click REF only")
+            }
+            if (args.getBoolean("touch") && (!args.has("ref") || args.has("selector"))) {
+                throw Rejected("arguments", "Touch requires an explicit REF without a selector")
+            }
+        }
     }
 }
 
@@ -122,6 +131,65 @@ internal fun isTargetMismatch(
     uid != Process.INVALID_UID &&
         error is IllegalArgumentException &&
         error.message == "Targeted input event injection from pid $pid was not directed at a window owned by uid $uid."
+
+@Suppress("MagicNumber") // Android bounds are the ordered left/top/right/bottom array.
+internal fun nodeTouchPoint(
+    node: JSONObject,
+    shape: JSONObject,
+): TouchPoint {
+    if (!node.getBoolean("visible") ||
+        !node.getBoolean("enabled")
+    ) {
+        throw Rejected("notReady", "Touch requires a visible, enabled original target" + UiAdvice.visibilityAdvice(node))
+    }
+    val bounds = node.getJSONArray("bounds")
+    val left = bounds.getInt(0)
+    val top = bounds.getInt(1)
+    val right = bounds.getInt(2)
+    val bottom = bounds.getInt(3)
+    if (left >= right || top >= bottom) throw Rejected("notReady", "Touch requires positive-width, positive-height target bounds")
+    val windows = shape.getJSONArray("windows").objects()
+    val target =
+        windows.singleOrNull { it.getInt("id") == node.getInt("windowId") }
+            ?: throw Rejected("changed", "Original target window is absent from the current window directory", subject = "selection")
+    val (x, y) = windowTouchCenter(bounds, target.getJSONArray("bounds"))
+    if (x !in 0 until shape.getInt("width") ||
+        y !in 0 until shape.getInt("height")
+    ) {
+        throw Rejected("point", "Fresh target center is outside the display")
+    }
+    val covering =
+        windows.firstOrNull { window ->
+            val box = window.getJSONArray("bounds")
+            window.getInt("layer") > target.getInt("layer") &&
+                x >= box.getLong(0) &&
+                x < box.getLong(2) &&
+                y >= box.getLong(1) &&
+                y < box.getLong(3)
+        }
+    if (covering != null) {
+        throw Rejected(
+            "covered",
+            "Fresh target center is covered by window ${covering.getInt("id")}; inspect the current UI before touching",
+        )
+    }
+    return TouchPoint(x.toFloat(), y.toFloat())
+}
+
+@Suppress("MagicNumber") // Android bounds are the ordered left/top/right/bottom array.
+private fun windowTouchCenter(
+    bounds: JSONArray,
+    window: JSONArray,
+): Pair<Long, Long> {
+    val left = maxOf(bounds.getInt(0), window.getInt(0)).toLong()
+    val top = maxOf(bounds.getInt(1), window.getInt(1)).toLong()
+    val right = minOf(bounds.getInt(2), window.getInt(2)).toLong()
+    val bottom = minOf(bounds.getInt(3), window.getInt(3)).toLong()
+    if (left >= right || top >= bottom) {
+        throw Rejected("notReady", "Touch requires positive-width, positive-height target bounds inside the original window")
+    }
+    return (left + (right - left) / 2) to (top + (bottom - top) / 2)
+}
 
 internal data class InputReceipt(
     val attempted: Boolean = false,

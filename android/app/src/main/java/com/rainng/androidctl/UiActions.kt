@@ -93,6 +93,7 @@ internal class UiActions(
         }
 
     private fun actOnTarget(run: UiRun): JSONObject {
+        if (run.command == "click" && run.args.optBoolean("touch")) return touch(run)
         if (run.command in setOf("action", "reveal")) return advertisedAction(run)
         val action = action(run)
         return if (run.args.has("ref")) {
@@ -162,6 +163,23 @@ internal class UiActions(
         return last.put("source", "fresh original target").put("reads", reads).put("cutoffMs", until)
     }
 
+    private fun touch(run: UiRun): JSONObject =
+        UiRefRepair.perform(ui.snapshots, run, { ui.capture(run) }) { source, method ->
+            val report = { target: JSONObject ->
+                run.resolve(method, target)
+                run.select("touch", target)
+            }
+            withOriginalTarget(run, source, report) { original, node ->
+                val current = readOriginal(run, node, original)
+                val reported = copy(current).put("ref", original.getString("ref"))
+                report(reported)
+                val before = ui.snapshots.cached()
+                val result = ui.touch(run, reported)
+                run.remember(result)
+                if (!run.mayHaveDispatched(result)) return@withOriginalTarget result
+                finishAction(run, before, result, reported, reported)
+            }
+        }
 
     private fun performAction(
         run: UiRun,

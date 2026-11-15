@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import shlex
 from pathlib import Path
 from typing import Annotated, Any, NoReturn
@@ -160,12 +161,35 @@ Screenshot = Annotated[
     bool,
     typer.Option("--screenshot", help="Attach an image within the remaining budget."),
 ]
+ImageFormat = Annotated[
+    str | None,
+    typer.Option(
+        "--image-format",
+        metavar="FORMAT",
+        help=(
+            "jpeg (default): preview up to 1280 px; png: original size. "
+            "Requires an image request."
+        ),
+    ),
+]
+Marks = Annotated[
+    bool,
+    typer.Option(
+        "--marks",
+        help="Label public REF targets with snapshot --screenshot --marks. "
+        "Standalone screenshot has no node tree to label.",
+    ),
+]
+
 ImageOut = Annotated[
     Path | None,
     typer.Option(
         "--image-out",
         readable=False,
-        help="Write PNG to a new file in an existing directory; implies --screenshot.",
+        help=(
+            "Write the image to a new file in an existing directory; "
+            "implies --screenshot."
+        ),
     ),
 ]
 Print = Annotated[
@@ -379,6 +403,8 @@ def register(app: typer.Typer) -> None:
         ] = False,
         timeout: Timeout = DEFAULT_TIMEOUT_MS,
         screenshot: Screenshot = False,
+        image_format: ImageFormat = None,
+        marks: Marks = False,
         image_out: ImageOut = None,
         out: Out = None,
         print_body: Print = None,
@@ -402,9 +428,13 @@ def register(app: typer.Typer) -> None:
                 + shlex.join(["androidctl", "snapshot", *scope_args])
                 + "; then androidctl snapshot --cached",
             )
-        if cached and (screenshot or image_out is not None):
+        if cached and (
+            screenshot or image_out is not None or image_format is not None or marks
+        ):
             raise Fault(
-                "arguments", "Cached observations cannot request a new screenshot"
+                "arguments",
+                "Cached observations cannot request a new screenshot; "
+                "use androidctl snapshot --screenshot",
             )
         return UiInvocation(
             "snapshot",
@@ -424,6 +454,8 @@ def register(app: typer.Typer) -> None:
                 max_chars=max_chars,
                 out=out,
                 image_out=image_out,
+                image_format=image_format,
+                marks=marks,
                 print_body=False if raw and print_body is None else print_body,
             ),
         )
@@ -800,6 +832,13 @@ def register(app: typer.Typer) -> None:
         window: Window = None,
         windows: Windows = None,
         all_windows: AllWindows = False,
+        touch: Annotated[
+            bool,
+            typer.Option(
+                "--touch",
+                help="Touch the fresh REF center; no image or CLICK action required.",
+            ),
+        ] = False,
         timeout: Timeout = DEFAULT_TIMEOUT_MS,
         settle_ms: Settle = DEFAULT_SETTLE_MS,
         screenshot: Screenshot = False,
@@ -810,6 +849,8 @@ def register(app: typer.Typer) -> None:
             selector(role, name, text, identifier),
             scope(package, window, windows, all_windows),
         )
+        if touch:
+            args["touch"] = True
         return run_action(
             "click",
             args,
@@ -1156,7 +1197,6 @@ def register(app: typer.Typer) -> None:
         )
 
     @app.command(
-        "screenshot", cls=CliCommand, help="Capture PNG and its task snapshot."
         "scroll-until",
         cls=UiCommand,
         help="Observe reliable visible text or exact selector matches strictly "
@@ -1238,9 +1278,31 @@ def register(app: typer.Typer) -> None:
             no_print,
         )
 
+    @app.command(
+        "screenshot",
+        cls=UiCommand,
+        help=(
+            "Capture a JPEG preview (or original PNG) and the window directory, "
+            "or freshly capture one native PNG region without collecting nodes."
+        ),
     )
     def screenshot(
-        ctx: typer.Context,
+        ref: Ref = None,
+        region: Annotated[
+            tuple[int, int, int, int] | None,
+            typer.Option(
+                "--region",
+                metavar="LEFT TOP RIGHT BOTTOM",
+                help="Half-open boundaries in complete delivered-image pixels.",
+            ),
+        ] = None,
+        image: Annotated[
+            str | None,
+            typer.Option(
+                "--image",
+                help="Require this complete coordinate image ID for a region.",
+            ),
+        ] = None,
         timeout: Annotated[
             int,
             typer.Option(
@@ -1252,33 +1314,177 @@ def register(app: typer.Typer) -> None:
                 help="Total request budget: 1ms–60s.",
             ),
         ] = 15000,
+        image_format: ImageFormat = None,
+        marks: Marks = False,
         image_out: Annotated[
             Path | None,
             typer.Option(
                 "--image-out",
                 readable=False,
-                help="Write PNG to a new file in an existing directory.",
+                help="Write the image to a new file in an existing directory.",
             ),
         ] = None,
-        print_body: Print = False,
-    ) -> None:
-        execute(
-            ctx,
+        print_body: Print = None,
+    ) -> UiInvocation:
+        args: dict[str, Any] = {"timeoutMs": timeout}
+        if ref is not None:
+            args["ref"] = ref
+        if region is not None:
+            args["region"] = list(region)
+        if image is not None:
+            args["image"] = image
+        return UiInvocation(
             "screenshot",
-            {"timeoutMs": timeout},
-            View(image_out=image_out, print_body=print_body),
+            args,
+            View(
+                image_out=image_out,
+                image_format=image_format,
+                marks=marks,
+                print_body=print_body,
+            ),
+        )
 
+    @app.command(
+        "timeline",
+        cls=UiCommand,
+        help="Send one or two pointer tracks in delivered image pixels.",
+    )
+    def timeline(
+        pointers: Annotated[
+            str,
+            typer.Argument(
+                metavar="POINTERS_JSON",
+                help="Array of tracks containing [timeMs,x,y] keyframes.",
+            ),
+        ],
+        image: Annotated[
+            str | None, typer.Option("--image", help="Require the current image ID.")
+        ] = None,
+        timeout: Timeout = DEFAULT_TIMEOUT_MS,
+        settle_ms: Settle = DEFAULT_SETTLE_MS,
+        screenshot: Screenshot = False,
+        no_print: NoPrint = False,
+    ) -> UiInvocation:
+        try:
+            tracks = json.loads(pointers)
+        except ValueError as error:
+            raise Fault(
+                "arguments",
+                "Pointers must be valid JSON; for example, "
+                "androidctl timeline '[[[0,10,10],[100,20,20]]]'",
+            ) from error
+        args: dict[str, Any] = {"pointers": tracks}
+        if image is not None:
+            args["image"] = image
+        return run_action(
+            "timeline",
+            args,
+            timeout,
+            settle_ms,
+            screenshot,
+            no_print,
+        )
 
+    @app.command(
+        "drag",
+        cls=UiCommand,
+        help="Hold at a point, then move in the same pointer stream.",
+    )
+    def drag(
+        x1: int,
+        y1: int,
+        x2: int,
+        y2: int,
+        hold: Annotated[
+            int,
+            typer.Option(
+                "--hold",
+                parser=parse_duration,
+                callback=timeout_duration,
+                show_default="700ms",
+            ),
+        ] = 700,
+        duration: Annotated[
+            int,
+            typer.Option(
+                "--duration",
+                parser=parse_duration,
+                callback=timeout_duration,
+                show_default="400ms",
+            ),
+        ] = 400,
+        image: Annotated[
+            str | None, typer.Option("--image", help="Require the current image ID.")
+        ] = None,
+        timeout: Timeout = DEFAULT_TIMEOUT_MS,
+        settle_ms: Settle = DEFAULT_SETTLE_MS,
+        screenshot: Screenshot = False,
+        no_print: NoPrint = False,
+    ) -> UiInvocation:
+        tracks = [[[0, x1, y1], [hold, x1, y1], [hold + duration, x2, y2]]]
+        args: dict[str, Any] = {"pointers": tracks}
+        if image is not None:
+            args["image"] = image
+        return run_action(
+            "drag",
+            args,
+            timeout,
+            settle_ms,
+            screenshot,
+            no_print,
+        )
 
+    @app.command(
+        "pinch", cls=UiCommand, help="Move two pointers between delivered-image points."
+    )
+    def pinch(
+        x1: int,
+        y1: int,
+        x2: int,
+        y2: int,
+        to_x1: int,
+        to_y1: int,
+        to_x2: int,
+        to_y2: int,
+        duration: Annotated[
+            int,
+            typer.Option(
+                "--duration",
+                parser=parse_duration,
+                callback=timeout_duration,
+                show_default="400ms",
+            ),
+        ] = 400,
+        image: Annotated[
+            str | None, typer.Option("--image", help="Require the current image ID.")
+        ] = None,
+        timeout: Timeout = DEFAULT_TIMEOUT_MS,
+        settle_ms: Settle = DEFAULT_SETTLE_MS,
+        screenshot: Screenshot = False,
+        no_print: NoPrint = False,
+    ) -> UiInvocation:
+        tracks = [
+            [[0, x1, y1], [duration, to_x1, to_y1]],
+            [[0, x2, y2], [duration, to_x2, to_y2]],
+        ]
+        args: dict[str, Any] = {"pointers": tracks}
+        if image is not None:
+            args["image"] = image
+        return run_action(
+            "pinch",
+            args,
+            timeout,
+            settle_ms,
+            screenshot,
+            no_print,
         )
 
     @app.command(
         "tap",
-        cls=CliCommand,
-        help="Tap using the session's latest qualified screenshot.",
+        cls=UiCommand,
+        help="Tap in delivered pixels of the session's latest qualified screenshot.",
     )
     def tap(
-        ctx: typer.Context,
         x: int,
         y: int,
         image: Annotated[
@@ -1290,23 +1496,26 @@ def register(app: typer.Typer) -> None:
         timeout: Timeout = DEFAULT_TIMEOUT_MS,
         settle_ms: Settle = DEFAULT_SETTLE_MS,
         screenshot: Screenshot = False,
-        image_out: ImageOut = None,
-        print_body: Print = False,
-    ) -> None:
+        no_print: NoPrint = False,
+    ) -> UiInvocation:
         args: dict[str, Any] = {"point": [x, y]}
         if image is not None:
             args["image"] = image
-        run_action(
-            ctx, "tap", args, timeout, settle_ms, screenshot, image_out, print_body
+        return run_action(
+            "tap",
+            args,
+            timeout,
+            settle_ms,
+            screenshot,
+            no_print,
         )
 
     @app.command(
         "swipe",
-        cls=CliCommand,
-        help="Swipe using the session's latest qualified screenshot.",
+        cls=UiCommand,
+        help="Swipe in delivered pixels of the session's latest qualified screenshot.",
     )
     def swipe(
-        ctx: typer.Context,
         x1: int,
         y1: int,
         x2: int,
@@ -1331,9 +1540,8 @@ def register(app: typer.Typer) -> None:
         timeout: Timeout = DEFAULT_TIMEOUT_MS,
         settle_ms: Settle = DEFAULT_SETTLE_MS,
         screenshot: Screenshot = False,
-        image_out: ImageOut = None,
-        print_body: Print = False,
-    ) -> None:
+        no_print: NoPrint = False,
+    ) -> UiInvocation:
         args: dict[str, Any] = {
             "from": [x1, y1],
             "to": [x2, y2],
@@ -1341,6 +1549,11 @@ def register(app: typer.Typer) -> None:
         }
         if image is not None:
             args["image"] = image
-        run_action(
-            ctx, "swipe", args, timeout, settle_ms, screenshot, image_out, print_body
+        return run_action(
+            "swipe",
+            args,
+            timeout,
+            settle_ms,
+            screenshot,
+            no_print,
         )

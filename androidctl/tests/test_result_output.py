@@ -1995,6 +1995,30 @@ def test_snapshot_delivery_error_is_printed_once_when_it_is_already_the_reason(c
     assert result.wire() == original
 
 
+@pytest.mark.parametrize("state", ["done", "failed", "not sent", "UNKNOWN"])
+def test_gesture_success_omits_progress_but_unfinished_results_and_json_keep_it(
+    capsys, state
+):
+    result = Result(
+        command="pinch",
+        result=state,
+        data={
+            "dispatchStarted": state != "not sent",
+            "gesture": {"plannedEvents": 12, "returned": 2, "inFlight": {"index": 2}},
+            "point": [10, 20],
+            "inputTarget": {"displayId": 0, "targetUid": -1},
+        },
+    )
+    before = result.wire()
+    ui_output.result_line(result, "pinch", Output())
+    output = capsys.readouterr().out
+    assert output.count("\n") == 1
+    receipt = parse_result_line(output)
+    assert ("gesture" in receipt) is (state != "done")
+    assert ("inputTarget" in receipt) is (state != "done")
+    assert result.wire() == before
+
+
 @pytest.mark.parametrize(
     "command", ["back", "key", "type", "click", "reveal", "scroll-until", "fill"]
 )

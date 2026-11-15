@@ -160,6 +160,11 @@ Use `snapshot --out before.txt` to save the printed observation body at a new pa
 Read that same file if the host tool truncates output; `snapshot --cached` can
 read the current sample with different reading options. `--raw` keeps the full
 received JSON facts. See [observation rules](skills/androidctl/observations.md).
+Screenshots default to JPEG previews; `screenshot --image-format png` requests
+original detail. `screenshot REF` or `screenshot --region LEFT TOP RIGHT BOTTOM` freshly captures
+native PNG detail using the latest complete image as its coordinate reference. Read the complete image before coordinate input; regions are read-only and
+their local pixels are not input coordinates. See [images and delivery](skills/androidctl/images.md).
+
 The [reference](skills/androidctl/reference.md) links node actions, text input,
 notification operations and jobs/files. Run
 `androidctl help TOPIC` for the installed topic and `androidctl COMMAND --help`

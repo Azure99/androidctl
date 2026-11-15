@@ -285,6 +285,8 @@ def test_receipt_only_reports_positive_loading_facts(capsys, loading):
         ("snapshot", {}, View(all_nodes=True)),
         ("snapshot", {}, View(boxes=True)),
         ("snapshot", {"screenshot": True}, View()),
+        ("tap", {"x": 1, "y": 1}, View()),
+        ("click", {"ref": "e15", "touch": True}, View()),
     ],
 )
 def test_text_keeps_capture_and_shows_bounds_only_when_requested(command, args, view):
@@ -1098,6 +1100,31 @@ def test_automatic_observation_save_failure_depends_only_on_delivery_mode(
         assert "Pay & finish" not in output
         if mode == "json":
             assert Result.model_validate(json.loads(output)).exit_code() == 1
+
+
+@pytest.mark.parametrize("command", ["snapshot", "screenshot", "click"])
+def test_unrepairable_workspace_cannot_replace_requested_image_with_text(
+    tmp_path, monkeypatch, capsys, command
+):
+    def denied(*args, **kwargs):
+        raise Fault(
+            "privatePermissionsRepair", "Cannot tighten private directory: denied"
+        )
+
+    monkeypatch.setattr(history, "save", denied)
+    result = completed(command, {"image": {"mimeType": "image/png"}})
+    deliver_and_print(
+        result,
+        observation(tree()),
+        png=b"image bytes",
+        command=command,
+        invocation={"command": command, "args": {"screenshot": True}},
+        context=CliOptions(None, "task", False, workspace_root=tmp_path),
+    )
+    assert "Pay & finish" in capsys.readouterr().out
+    assert result.exit_code() == 1
+    assert "imagePath" not in result.data
+    assert "Cannot tighten private directory" in result.data["imageError"]
 
 
 def test_printed_body_does_not_replace_failed_explicit_out(tmp_path, capsys):

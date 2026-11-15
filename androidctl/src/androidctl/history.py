@@ -33,8 +33,8 @@ def scan(root: Path) -> dict[tuple[int, str], dict[Path, int]]:
     groups: dict[tuple[int, str], dict[Path, int]] = {}
     # Include old provenance files so history cleanup can reclaim their space.
     for folder, suffixes in (
-        ("shots", {".png"}),
         ("snapshots", {".txt", ".xml", ".json", ".source"}),
+        ("shots", {".jpg", ".png"}),
     ):
         for path in (root / folder).iterdir():
             match = FILE_STEM.fullmatch(path.stem)
@@ -156,6 +156,8 @@ class History:
         *,
         app: str,
         suffix: str,
+        image_first: bool,
+        image_mime: str | None,
         explicit_paths: tuple[Path, ...],
         deadline: float,
         on_saved: Callable[[str, Path], None] | None,
@@ -176,6 +178,7 @@ class History:
         stamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%S%fZ")
         name = f"{sequence:06d}-{stamp}-{safe(app)}"
         saved: dict[str, Path] = {}
+        order = ("image", "snapshot") if image_first else ("snapshot", "image")
         for kind in order:
             payload = payloads[kind]
             if payload is None or kind in errors:
@@ -189,6 +192,7 @@ class History:
             path = (
                 self.root
                 / ("snapshots" if kind == "snapshot" else "shots")
+                / (name + (suffix if kind == "snapshot" else image_suffix(image_mime)))
             )
             if time.monotonic() >= deadline:
                 errors[kind] = f"Request budget exhausted before saving {kind} file"
@@ -212,15 +216,24 @@ class History:
         )
 
 
+def image_suffix(mime: str | None) -> str:
+    if mime == "image/jpeg":
+        return ".jpg"
+    if mime == "image/png":
+        return ".png"
+    raise Fault("imageFormat", "Image MIME type must be image/jpeg or image/png")
 
 
 def save(
     workspace_root: Path,
     body: str | None,
+    image_bytes: bytes | None,
     *,
     app: str,
     deadline: float,
     suffix: str = ".txt",
+    image_first: bool = False,
+    image_mime: str | None = None,
     explicit_paths: tuple[Path, ...] = (),
     on_saved: Callable[[str, Path], None] | None = None,
 ) -> SavedHistory:
@@ -245,6 +258,8 @@ def save(
             errors,
             app=app,
             suffix=suffix,
+            image_first=image_first,
+            image_mime=image_mime,
             explicit_paths=explicit_paths,
             deadline=deadline,
             on_saved=on_saved,

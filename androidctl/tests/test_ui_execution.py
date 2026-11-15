@@ -68,6 +68,9 @@ def construct(argv, context):
         ["open", "--url", "https://example.test/a"],
         ["fill", "e1", "--", "--json\nvalue"],
         ["scroll", "e1", "down"],
+        ["screenshot"],
+        ["tap", "12", "34"],
+        ["swipe", "0", "1", "2", "3", "--duration", "500ms"],
     ],
 )
 def test_real_ui_callbacks_construct_requests_without_execution(
@@ -85,6 +88,10 @@ def test_real_ui_callbacks_construct_requests_without_execution(
         assert request.args["timeoutMs"] == 2000
     elif argv[0] == "fill":
         assert request.args["value"] == "--json\nvalue"
+    elif argv[0] == "swipe":
+        assert request.args["durationMs"] == 500
+    elif argv[0] == "screenshot":
+        assert request.args["timeoutMs"] == 15000
     assert not list(tmp_path.iterdir())
 
 
