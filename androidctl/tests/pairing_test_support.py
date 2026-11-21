@@ -73,6 +73,7 @@ class Gateway:
         self.reject_confirmation = False
         self.wrong_welcome = False
         self.welcome_release = None
+        self.rejection_version = VERSION
         self.connections = []
         self.dispatch = dispatch
 
@@ -111,15 +112,14 @@ class Gateway:
             else:
                 rejection = "unauthorized"
             if rejection is not None:
-                await connection.send(
-                    json.dumps(
-                        {
-                            "event": "rejected",
-                            "code": rejection,
-                            "blockId": uuid.uuid4().hex,
-                        }
-                    )
-                )
+                response = {
+                    "event": "rejected",
+                    "code": rejection,
+                    "blockId": uuid.uuid4().hex,
+                }
+                if self.rejection_version is not None:
+                    response["version"] = self.rejection_version
+                await connection.send(json.dumps(response))
                 await connection.recv()
                 return
             await self.reply(

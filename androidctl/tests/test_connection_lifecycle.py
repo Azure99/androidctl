@@ -455,10 +455,13 @@ async def test_device_welcome_identity_is_checked_before_business(
 
 @pytest.mark.parametrize("reason", ["unauthorized", "protocolMismatch"])
 @pytest.mark.parametrize("source", ["device", "local"])
+@pytest.mark.parametrize("has_version", [False, True])
 async def test_rejection_is_received_in_band_with_source_specific_guidance(
-    tmp_path, monkeypatch, reason, source
+    tmp_path, monkeypatch, reason, source, has_version
 ):
     gateway = Gateway(tmp_path / "gateway")
+    if not has_version:
+        gateway.rejection_version = None
     gateway.credentials["valid"] = "pair"
     received = []
     receive = Peer.receive
@@ -489,11 +492,17 @@ async def test_rejection_is_received_in_band_with_source_specific_guidance(
                 },
                 source=source,
             )
-        assert caught.value.problem.code == reason
+        expected_code = reason
+        if source == "device" and not has_version:
+            expected_code = "protocolMismatch"
+        assert caught.value.problem.code == expected_code
         assert caught.value.problem.stage == f"{source}.authentication"
-        if reason == "protocolMismatch" and source == "device":
-            assert "CLI release other-release" in str(caught.value)
+        if expected_code == "protocolMismatch" and source == "device":
+            assert f"CLI release {transport.VERSION}" in str(caught.value)
             assert "androidctl apk --out NEW_PATH" in str(caught.value)
+            assert (
+                "predates release-version replies" in str(caught.value)
+            ) is not has_version
         else:
             assert "androidctl apk" not in str(caught.value)
         assert received[0]["event"] == "rejected"

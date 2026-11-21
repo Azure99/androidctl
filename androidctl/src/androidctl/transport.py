@@ -288,6 +288,12 @@ class Peer:
             )
             if welcome.get("event") == "rejected":
                 code = welcome.get("code", "unauthorized")
+                if source == "device" and "version" not in welcome:
+                    mismatch = (
+                        "The AndroidCtl App predates release-version replies. "
+                        + mismatch
+                    )
+                    code = "protocolMismatch"
                 message = (
                     mismatch
                     if code == "protocolMismatch"

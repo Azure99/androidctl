@@ -94,7 +94,13 @@ internal class NetworkGateway(
                     return
                 }
                 if (client.rejection != null) {
-                    client.send(json("event" to "rejected", "code" to client.rejection))
+                    client.send(
+                        json(
+                            "event" to "rejected",
+                            "code" to client.rejection,
+                            "version" to BuildConfig.VERSION_NAME,
+                        ),
+                    )
                     return
                 }
                 client.send(

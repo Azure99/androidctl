@@ -18,7 +18,7 @@ PYTHON_FORWARDED = {
 # Forwarded problems and serialization-budget placeholders do not mint codes.
 KOTLIN_FORWARDED = {
     "ClipboardProjection.kt": {"worst"},
-    "NetworkGateway.kt": {"client.rejection))"},
+    "NetworkGateway.kt": {"client.rejection"},
     "NotificationProjection.kt": {
         "worstText",
         'notificationDiagnostic(getString("code"))',
@@ -126,6 +126,8 @@ def kotlin_reason_codes():
             value = (match[1] or match[2] or match[3]).strip()
             if match[3] is not None:
                 value = value.removesuffix(")").rstrip()
+            while value.endswith(")") and value.count(")") > value.count("("):
+                value = value[:-1].rstrip()
             # A line ending alone does not terminate a Kotlin expression.
             complete = (
                 match[1] is not None
