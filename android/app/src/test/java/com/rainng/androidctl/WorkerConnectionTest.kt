@@ -132,8 +132,26 @@ class WorkerConnectionTest {
         var now = 0L
         val binding = Binding()
         var changed: () -> Unit = {}
-        val connection = WorkerConnection(binding, { emptyList() }, {}, { changed() }, { now })
+
+        private data class Scheduled(
+            val deadline: Long,
+            val action: () -> Unit,
+        )
+
+        private val scheduled = mutableListOf<Scheduled>()
+        val connection =
+            WorkerConnection(binding, { emptyList() }, {}, { changed() }, { now }) { delayMs, action ->
+                scheduled.add(Scheduled(now + delayMs, action))
+            }
         val component = ComponentName("androidctl", "WorkerService")
+
+        fun runTimersAt(time: Long) {
+            now = time
+            val due = scheduled.filter { it.deadline <= now }
+            scheduled.removeAll(due.toSet())
+            due.forEach { it.action() }
+            binding.drain()
+        }
 
         fun connect(worker: Worker): ServiceConnection {
             binding.calls.last().onServiceConnected(component, worker.binder)
@@ -161,6 +179,75 @@ class WorkerConnectionTest {
         fixture.binding.drain()
         assertEquals(1, notifications)
         assertEquals(1, fixture.binding.calls.size)
+    }
+
+    @Test fun initialBindingRetriesOnceThirtyFiveSecondsAfterTheActualRequestWithoutStatusPolling() {
+        val fixture = Fixture()
+        fixture.connection.start()
+        fixture.now = 100000L
+        fixture.binding.drain()
+        assertEquals(1, fixture.binding.calls.size)
+        fixture.runTimersAt(134999L)
+        assertEquals(1, fixture.binding.calls.size)
+        fixture.runTimersAt(135000L)
+        assertEquals(2, fixture.binding.calls.size)
+        fixture.runTimersAt(205000L)
+        assertEquals(2, fixture.binding.calls.size)
+        assertTrue(requireNotNull(fixture.connection.readFailure()).contains("after one automatic retry"))
+    }
+
+    @Test fun staleBindingCallbacksCannotAttachAfterTheTimeoutRetry() {
+        val fixture = Fixture()
+        fixture.connection.start()
+        fixture.binding.drain()
+        val firstAttempt = fixture.binding.calls.single()
+        fixture.runTimersAt(35000L)
+        firstAttempt.onServiceConnected(fixture.component, Worker("late").binder)
+        assertFalse(fixture.connection.isAttachedWorkerAlive())
+        fixture.connect(Worker("retry"))
+        fixture.runTimersAt(70000L)
+        assertEquals("retry", requireNotNull(fixture.connection.readAttachedWorker()).workerId)
+        assertEquals(2, fixture.binding.calls.size)
+    }
+
+    @Test fun successfulAndDetachedBindingsDoNotRunTheirTimeoutRetry() {
+        val attached = Fixture()
+        attached.start(Worker("ready"))
+        attached.runTimersAt(35000L)
+        assertEquals(1, attached.binding.calls.size)
+
+        val detached = Fixture()
+        detached.connection.start()
+        detached.binding.drain()
+        detached.connection.detach()
+        detached.runTimersAt(35000L)
+        assertEquals(1, detached.binding.calls.size)
+    }
+
+    @Test fun manualRefreshReplacesOnlyItsOwnBindingTimer() {
+        val fixture = Fixture()
+        fixture.connection.start()
+        fixture.binding.drain()
+        fixture.now = 6000L
+        fixture.connection.bind()
+        fixture.binding.drain()
+        assertEquals(2, fixture.binding.calls.size)
+        fixture.runTimersAt(35000L)
+        assertEquals(2, fixture.binding.calls.size)
+        fixture.runTimersAt(41000L)
+        assertEquals(3, fixture.binding.calls.size)
+        fixture.runTimersAt(76000L)
+        assertEquals(3, fixture.binding.calls.size)
+    }
+
+    @Test fun failedBindingRequestDoesNotAutomaticallyRepeat() {
+        val fixture = Fixture()
+        fixture.binding.bindFailure = IllegalStateException("Bind request failed")
+        fixture.connection.start()
+        fixture.binding.drain()
+        fixture.runTimersAt(35000L)
+        assertEquals(1, fixture.binding.calls.size)
+        assertEquals("Bind request failed", fixture.connection.readFailure())
     }
 
     @Test fun everyEligibleUnexpectedDeathQueuesOneBindAndNeverReplaysARequest() {

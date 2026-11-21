@@ -2,7 +2,9 @@ package com.rainng.androidctl
 
 import android.content.ComponentName
 import android.content.ServiceConnection
+import android.os.Handler
 import android.os.IBinder
+import android.os.Looper
 import android.os.RemoteException
 import android.os.SystemClock
 import org.json.JSONArray
@@ -18,6 +20,9 @@ internal class WorkerConnection(
     private val attached: () -> Unit,
     private val changed: () -> Unit,
     private val now: () -> Long = SystemClock::elapsedRealtime,
+    private val scheduleBindingRetry: (Long, () -> Unit) -> Unit = { delayMs, action ->
+        Handler(Looper.getMainLooper()).postDelayed({ action() }, delayMs)
+    },
 ) {
     @Volatile private var connection: Attached? = null
 
@@ -40,7 +45,11 @@ internal class WorkerConnection(
         val pending = attempt
         return if (connection == null && pending?.attaching == true) {
             if (now() - pending.started > BIND_TIMEOUT_MS) {
-                "Worker binding timed out; ask the user to use Refresh status on the device"
+                if (pending.timeoutRetry) {
+                    "Worker binding timed out after one automatic retry; ask the user to use Refresh status on the device"
+                } else {
+                    "Worker binding timed out; one automatic retry is scheduled 35 seconds after the binding request"
+                }
             } else {
                 CONNECTING_NOTICE
             }
@@ -52,8 +61,17 @@ internal class WorkerConnection(
     private inner class Attempt(
         val started: Long,
         var automatic: Boolean,
+        val timeoutRetry: Boolean,
     ) : ServiceConnection {
         @Volatile var attaching = true
+
+        fun scheduleTimeoutRetry(enqueueRebinding: (Attempt) -> Unit) {
+            if (timeoutRetry) return
+            val remaining = (started + BIND_RETRY_MS - now()).coerceAtLeast(0L)
+            scheduleBindingRetry(remaining) {
+                enqueueRebinding(this)
+            }
+        }
 
         // Platform/Binder attachment failures are reported without replacing a newer attempt.
         override fun onServiceConnected(
@@ -134,43 +152,56 @@ internal class WorkerConnection(
         binding.start { bind() }
     }
 
-    fun bind(automatic: Boolean = false) =
-        binding.mainExecutor.execute {
-            val (previous, reusedAttempt) =
-                synchronized(this) {
-                    if (detached || isAttachedWorkerAlive()) return@execute
-                    val previous = attempt
-                    if (previous?.attaching == true && now() - previous.started < BIND_TIMEOUT_MS) {
-                        if (!automatic) previous.automatic = false
-                        return@synchronized previous to true
-                    }
+    fun bind(automatic: Boolean = false) = binding.mainExecutor.execute { bindOnMain(automatic) }
+
+    private fun bindOnMain(
+        automatic: Boolean,
+        timedOutAttempt: Attempt? = null,
+    ) {
+        var reusedAttempt = false
+        val previous =
+            synchronized(this) {
+                if (detached || isAttachedWorkerAlive()) return
+                val previous = attempt
+                if (timedOutAttempt != null) {
+                    if (previous !== timedOutAttempt) return
+                    if (!timedOutAttempt.attaching) return
+                }
+                if (previous?.attaching == true && now() - previous.started < BIND_TIMEOUT_MS) {
+                    if (!automatic) previous.automatic = false
+                    reusedAttempt = true
+                } else {
                     if (connection?.expectedStop == false) recoveryNoticePending = true
                     attempt = null
                     connection = null
-                    previous to false
                 }
-            if (reusedAttempt) {
-                changed()
-                return@execute
+                previous
             }
-            try {
-                binding.requireAvailable(forBinding = true)
-                if (previous != null) binding.unbind(previous)
-                val next = Attempt(now(), automatic)
-                synchronized(this) {
-                    if (detached) return@execute
-                    attempt = next
-                    lastFailure = null
-                }
-                binding.bind(next)
-            } catch (error: Exception) {
-                synchronized(this) {
-                    attempt?.attaching = false
-                    lastFailure = message(error)
-                }
-            }
+        if (reusedAttempt) {
             changed()
+            return
         }
+        try {
+            binding.requireAvailable(forBinding = true)
+            if (previous != null) binding.unbind(previous)
+            val next = Attempt(now(), automatic, timeoutRetry = timedOutAttempt != null)
+            synchronized(this) {
+                if (detached) return
+                attempt = next
+                lastFailure = null
+            }
+            binding.bind(next)
+            next.scheduleTimeoutRetry { timedOutBinding ->
+                binding.mainExecutor.execute { bindOnMain(automatic = true, timedOutAttempt = timedOutBinding) }
+            }
+        } catch (error: Exception) {
+            synchronized(this) {
+                attempt?.attaching = false
+                lastFailure = message(error)
+            }
+        }
+        changed()
+    }
 
     fun call(request: JSONObject): JSONObject {
         val encoded = request.toString()
@@ -331,6 +362,7 @@ internal class WorkerConnection(
 
     private companion object {
         const val FORCE_MS = 5000L
+        const val BIND_RETRY_MS = 35000L
         const val MIN_CONNECTED_MS = 5000L
         const val MIN_AUTOMATIC_CONNECTED_MS = 60000L
         const val CONNECTING_NOTICE = "Worker is connecting; retry in a few seconds"
