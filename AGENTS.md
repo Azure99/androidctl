@@ -71,9 +71,8 @@ topics. Judge additions by usefulness and reading cost.
 
 Topic files explain caller actions, result interpretation and recovery. Keep
 behavior limits that affect the caller's decisions in the public guidance.
-Implementation details and internal rationale belong in the separate docs
-repository. Update the relevant guidance when behavior changes instead of
-accumulating overlapping explanations.
+Update the relevant guidance when behavior changes instead of accumulating
+overlapping explanations.
 
 ## Commit & Pull Request Guidelines
 

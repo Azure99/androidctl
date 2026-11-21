@@ -25,6 +25,4 @@ __pycache__/
 .androidctl/
 .local/
 
-/docs/
-
 AGENTS.override.md
