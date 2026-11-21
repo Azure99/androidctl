@@ -4,14 +4,65 @@ import android.content.ContextWrapper
 import android.os.Bundle
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
+import android.view.accessibility.AccessibilityWindowInfo
 import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class UiActionOrchestrationTest {
+    @Test fun mismatchedDisplayStopsAnExplicitWindowActionBeforeDispatch() {
+        val fixture = ActionFixture(command = "click", original = node("old", "Link").put("actions", testActions("click")))
+        fixture.run.args.put("scope", json("window" to 1))
+        val otherDisplayId = 6
+        val misplacedWindow = AccessibilityWindowInfo(otherDisplayId)
+        fixture.access.onRead = { read ->
+            requireDisplayWindowsOrRecycle(listOf(misplacedWindow), fixture.run.lease.target.displayId)
+            fixture.access.current(read.original)
+        }
+
+        val result = fixture.perform()
+
+        assertEquals("windowsUnavailable", result.getJSONObject("error").getString("code"))
+        assertEquals(Outcome.NOT_SENT, result.getString("result"))
+        assertEquals(1, fixture.access.reads.size)
+        assertTrue(fixture.access.dispatches.isEmpty())
+        assertFalse(fixture.run.dispatchStarted)
+        assertEquals(1, misplacedWindow.recycleCalls)
+    }
+
+    @Test fun captureDoesNotResampleAMismatchedDisplayForDefaultOrExplicitScope() {
+        for (scope in listOf(JSONObject(), json("window" to 1))) {
+            val fixture = ActionFixture()
+            fixture.run.args.put("scope", scope)
+            val otherDisplayId = 6
+            val misplacedWindow = AccessibilityWindowInfo(otherDisplayId)
+            var enumerations = 0
+            fixture.access.sampleNodes = {
+                enumerations++
+                requireDisplayWindowsOrRecycle(listOf(misplacedWindow), fixture.run.lease.target.displayId)
+                listOf(fixture.original)
+            }
+
+            try {
+                val rejection =
+                    assertThrows(Rejected::class.java) {
+                        fixture.backend.capture(fixture.run)
+                    }
+
+                assertEquals("windowsUnavailable", rejection.code)
+                assertEquals(1, enumerations)
+                assertEquals(0, fixture.run.samples)
+                assertEquals(1, misplacedWindow.recycleCalls)
+            } finally {
+                fixture.backend.snapshots.close(null)
+            }
+        }
+    }
+
     @Test fun fillReadsInputFocusAfterTheFocusObservationWindowHasExpired() {
         val fixture = ActionFixture(focused = false, settleMs = 10)
         fixture.access.onDispatch = { id ->

@@ -63,7 +63,7 @@ internal class AccessibilityConnection(
                 windows.forEach { it.recycle() }
             }
         }
-        return selected
+        return requireDisplayWindowsOrRecycle(selected, displayId)
     }
 
     fun magnification(): JSONObject {
@@ -144,6 +144,24 @@ internal class AccessibilityConnection(
     private companion object {
         const val MATRIX_SIZE = 9
     }
+}
+
+@Suppress("DEPRECATION")
+internal fun requireDisplayWindowsOrRecycle(
+    windows: List<AccessibilityWindowInfo>,
+    displayId: Int,
+): List<AccessibilityWindowInfo> {
+    for (window in windows) {
+        val actualDisplayId = window.displayId
+        if (actualDisplayId != displayId) {
+            windows.forEach { it.recycle() }
+            throw Rejected(
+                "windowsUnavailable",
+                "Window enumeration for display $displayId contains a window from display $actualDisplayId",
+            )
+        }
+    }
+    return windows
 }
 
 private class ActionCallback(
