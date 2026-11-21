@@ -46,6 +46,13 @@ rebuilding the same version.
 | `release:pypi` | Gradle build, require a clean source tree, stage/checksum/verify the APK, build sdist then wheel, run Twine and smoke one clean wheel install. |
 
 `task android:build:release` only runs Gradle `assembleRelease`.
+
+Android builds record the source commit in `BuildConfig.BUILD_IDENTITY`, shown in
+the management App and executor status. Gradle reads `git rev-parse HEAD` from
+the source checkout. A source copy without Git metadata must supply
+`-PandroidctlBuildIdentity=<source-commit>` explicitly. Development comparison
+builds may also set this property; release candidates must identify their source
+commit.
 `task python:quality` checks all Python source and behavior, including release tools.
 
 Use module commands when consuming existing artifacts without implicit build

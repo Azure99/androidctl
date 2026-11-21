@@ -42,6 +42,15 @@ private fun readCanonicalReleaseVersion(): ReleaseVersion {
 }
 
 private val canonicalRelease = readCanonicalReleaseVersion()
+private val sourceCommit =
+    providers
+        .exec {
+            workingDir(rootProject.file(".."))
+            commandLine("git", "rev-parse", "HEAD")
+        }.standardOutput
+        .asText
+        .map { it.trim() }
+private val buildIdentity = providers.gradleProperty("androidctlBuildIdentity").orElse(sourceCommit)
 private val releaseSigningInputs =
     listOf(
         "ANDROIDCTL_RELEASE_STORE_FILE",
@@ -161,6 +170,11 @@ android {
         targetSdk = 36
         versionCode = canonicalRelease.code
         versionName = canonicalRelease.name
+        buildConfigField(
+            "String",
+            "BUILD_IDENTITY",
+            "\"${buildIdentity.get()}\"",
+        )
     }
 
     buildTypes {
