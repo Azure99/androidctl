@@ -17,6 +17,7 @@ internal fun deviceFacts(
     val state = json("sampleMs" to SystemClock.elapsedRealtime())
     val power = context.getSystemService(PowerManager::class.java)
     field(state, "interactive") { power.isInteractive }
+    field(state, "displayInteractive") { platform("power", HiddenApi.powerInterface, HiddenApi.displayInteractive, displayId) }
     field(state, "deepIdle") { power.isDeviceIdleMode }
     field(state, "userId") { HiddenApi.currentUser.invoke(null) }
     val display = context.getSystemService(DisplayManager::class.java).getDisplay(displayId)
@@ -26,9 +27,18 @@ internal fun deviceFacts(
         state
             .put("displayId", display.displayId)
             .put("displayState", display.state)
+            .put("displayFlags", display.flags)
             .put("width", size.x)
             .put("height", size.y)
             .put("rotation", display.rotation)
+        field(state, "alwaysUnlocked") { display.flags and HiddenApi.alwaysUnlockedFlag != 0 }
+        field(state, "displayGroupId") {
+            val information = HiddenApi.displayInfoConstructor.newInstance()
+            if (HiddenApi.getDisplayInfo.invoke(display, information) != true) {
+                throw Rejected("displayUnavailable", "Display $displayId information is unavailable")
+            }
+            HiddenApi.displayGroupId.getInt(information)
+        }
     } else {
         state.put("displayError", "Requested display $displayId is unavailable")
     }
@@ -78,6 +88,71 @@ internal fun mainReadyForWorkDisplay(state: JSONObject) {
     if (state.optInt("displayState", -1) != Display.STATE_ON) {
         throw Rejected("inputUnavailable", "Main display must be ON for work display creation or input")
     }
+}
+
+internal fun requireMainSessionReady(
+    state: JSONObject,
+    knownPowerGroupShared: Boolean?,
+) {
+    requirePrimaryUser(state)
+    if (state.opt("keyguardShowing") != false || state.opt("deviceLocked") != false) {
+        val guidance =
+            if (knownPowerGroupShared == false) {
+                "Unlock the phone or use session open --display virtual"
+            } else {
+                "Unlock the phone to continue"
+            }
+        throw Rejected("inputUnavailable", "Main display is locked or its lock state is unavailable; $guidance")
+    }
+    if (state.optInt("displayId", Display.INVALID_DISPLAY) != Display.DEFAULT_DISPLAY ||
+        state.optInt("displayState", Display.STATE_UNKNOWN) != Display.STATE_ON ||
+        state.opt("displayInteractive") != true
+    ) {
+        throw Rejected("inputUnavailable", "Main display must be ON and interactive before opening a main-display session")
+    }
+}
+
+internal fun requirePrimaryUser(state: JSONObject) {
+    if (state.optInt("userId", -1) != 0) {
+        throw Rejected("userScope", "Display operations require the current user to be user 0")
+    }
+}
+
+internal fun requireWorkDisplayReady(
+    main: JSONObject,
+    target: JSONObject,
+    expectedDisplayId: Int,
+    powerGroupShared: Boolean,
+) {
+    requirePrimaryUser(main)
+    requirePrimaryUser(target)
+    if (expectedDisplayId <= Display.DEFAULT_DISPLAY || target.optInt("displayId", Display.INVALID_DISPLAY) != expectedDisplayId) {
+        throw Rejected("inputUnavailable", "Input facts do not identify the session work display")
+    }
+    val shared = workDisplaySharesPowerGroup(main, target)
+    if (shared != powerGroupShared) {
+        throw Rejected("displayUnsupported", "The work display power group changed")
+    }
+    if (shared) {
+        requireMainSessionReady(main, knownPowerGroupShared = true)
+    } else if (target.opt("alwaysUnlocked") != true) {
+        throw Rejected("displayUnsupported", "The independent work display did not retain ALWAYS_UNLOCKED")
+    }
+    if (target.optInt("displayState", Display.STATE_UNKNOWN) != Display.STATE_ON || target.opt("displayInteractive") != true) {
+        throw Rejected("inputUnavailable", "Work display must be ON and interactive before target input")
+    }
+}
+
+internal fun workDisplaySharesPowerGroup(
+    main: JSONObject,
+    target: JSONObject,
+): Boolean {
+    val mainGroup = main.optInt("displayGroupId", -1)
+    val targetGroup = target.optInt("displayGroupId", -1)
+    if (mainGroup < 0 || targetGroup < 0) {
+        throw Rejected("displayUnsupported", "The main or work display power group could not be read")
+    }
+    return mainGroup == targetGroup
 }
 
 internal fun clipboardLockFacts(current: () -> Unit): JSONObject {

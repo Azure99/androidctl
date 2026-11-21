@@ -8,6 +8,8 @@ import android.content.Intent
 import android.os.Bundle
 import android.os.IBinder
 import android.os.Looper
+import android.os.PowerManager
+import android.view.Display
 import android.view.InputEvent
 import android.view.accessibility.AccessibilityManager
 import android.view.accessibility.AccessibilityNodeInfo
@@ -61,11 +63,18 @@ import java.util.concurrent.ConcurrentHashMap
  *   AppInput/KeySequence/PointerGesture/SystemActions/UiBackend send input and wake.
  * - android.app.IActivityTaskManager.getTasks(int,boolean,boolean,int): List<ActivityManager.RunningTaskInfo>;
  *   startActivityAsUser(IApplicationThread,String,String,Intent,String,IBinder,String,int,int,
- *   ProfilerInfo,Bundle,int): int. ActivityTasks/ActivityLaunch/DisplayTasks. [AOSP14 r1;
+ *   ProfilerInfo,Bundle,int): int. ActivityTasks/ActivityLaunch. [AOSP14 r1;
  *   startActivityAsUser also inspected in A17]
- * - android.app.TaskInfo.userId/displayId: int, isVisible: boolean, realActivity: ComponentName,
- *   topActivityInfo: ActivityInfo. ActivityTasks reads these; DisplayTasks reads recent userId.
+ * - android.app.TaskInfo.userId/displayId: int, isVisible/isFocused: boolean, realActivity: ComponentName,
+ *   topActivityInfo: ActivityInfo. ActivityTasks reads these; WorkTaskPlatform reads recent userId.
  *   [SDK36; public fields separately below]
+ * - IActivityTaskManager.getAllRootTaskInfos(), moveRootTaskToDisplay(int,int), removeTask(int),
+ *   registerTaskStackListener(ITaskStackListener), unregisterTaskStackListener(ITaskStackListener).
+ *   ITaskStackListener.Stub supplies onTaskRemoved/onTaskDisplayChanged/onTaskMovedToFront transaction metadata.
+ *   WorkTaskPlatform reads callback facts and moves user-0 tasks as the shell worker. [AOSP14–16]
+ * - WindowContainerTransaction.setHidden(WindowContainerToken,boolean), reorder(token,boolean),
+ *   WindowOrganizer.applyTransaction(WindowContainerTransaction). WorkTaskPlatform hides, orders
+ *   and unhides the original task token; it never relaunches a task for return. [AOSP14–16]
  * - android.app.AppGlobals: static getPackageManager(): IPackageManager [SDK36];
  *   android.content.pm.IPackageManager.resolveIntent(Intent,String,long,int): ResolveInfo,
  *   queryIntentActivities(Intent,String,long,int): ParceledListSlice [AOSP14 AIDL];
@@ -101,9 +110,15 @@ import java.util.concurrent.ConcurrentHashMap
  *   android.app.SyncNotedAppOp.getOpMode(): int [SDK36]; AppOpsManager: static final
  *   OP_READ_CLIPBOARD: int [AOSP14/16/17]. ClipboardAccess classifies a null read, not a nonempty set.
  * - android.hardware.display.DisplayManager: static final int VIRTUAL_DISPLAY_FLAG_ prefixes
- *   SUPPORTS_TOUCH/DESTROY_CONTENT_ON_REMOVAL/TRUSTED/OWN_FOCUS/STEAL_TOP_FOCUS_DISABLED
+ *   SUPPORTS_TOUCH/TRUSTED/OWN_FOCUS/STEAL_TOP_FOCUS_DISABLED/OWN_DISPLAY_GROUP/ALWAYS_UNLOCKED
  *   [AOSP14 r1, SDK36]; android.view.Display: static final int FLAG_ prefixes
  *   TRUSTED/OWN_FOCUS/STEAL_TOP_FOCUS_DISABLED [AOSP14/15, SDK36]. WorkDisplay requests/checks flags.
+ * - android.os.IPowerManager.Stub.asInterface(IBinder): IPowerManager;
+ *   IPowerManager.isDisplayInteractive(int): boolean; PowerManager.newWakeLock(int,String,int):
+ *   WakeLock. DeviceFacts and WorkDisplay address one display group. [AOSP14, SDK36]
+ * - android.view.DisplayInfo(), Display.getDisplayInfo(DisplayInfo): boolean,
+ *   DisplayInfo.displayGroupId: int; Display.FLAG_ALWAYS_UNLOCKED: int. DeviceFacts reads actual
+ *   grouping and lock policy after display creation. [AOSP14, SDK36]
  *
  * Ordinary public SDK members accessed reflectively [SDK36 source and public android.jar]:
  * - MagnificationConfig.getMode(): int, isActivated(): boolean, getScale(): float.
@@ -116,6 +131,21 @@ import java.util.concurrent.ConcurrentHashMap
 // Resolve metadata on demand; callers still acquire thread-bound clients and live services.
 @SuppressLint("PrivateApi", "SoonBlockedPrivateApi", "BlockedPrivateApi")
 internal object HiddenApi {
+    val powerInterface: Method by lazy {
+        Class.forName("android.os.IPowerManager\$Stub").getMethod("asInterface", IBinder::class.java)
+    }
+    val displayInteractive: Method by lazy {
+        Class.forName("android.os.IPowerManager").getMethod("isDisplayInteractive", Int::class.javaPrimitiveType)
+    }
+    val displayWakeLock: Method by lazy {
+        PowerManager::class.java.getMethod("newWakeLock", Int::class.javaPrimitiveType, String::class.java, Int::class.javaPrimitiveType)
+    }
+    private val displayInfo: Class<*> by lazy { Class.forName("android.view.DisplayInfo") }
+    val displayInfoConstructor: Constructor<*> by lazy { displayInfo.getConstructor() }
+    val getDisplayInfo: Method by lazy { Display::class.java.getMethod("getDisplayInfo", displayInfo) }
+    val displayGroupId: Field by lazy { displayInfo.getField("displayGroupId") }
+    val alwaysUnlockedFlag: Int by lazy { Display::class.java.getField("FLAG_ALWAYS_UNLOCKED").getInt(null) }
+
     val supportsMultiWindow: Method by lazy {
         Class.forName("android.app.ActivityTaskManager").getMethod("supportsMultiWindow", Context::class.java)
     }
@@ -246,6 +276,35 @@ internal object HiddenApi {
             Int::class.javaPrimitiveType,
         )
     }
+    private val activityTasks: Class<*> by lazy { Class.forName("android.app.IActivityTaskManager") }
+    const val TASK_STACK_LISTENER_DESCRIPTOR = "android.app.ITaskStackListener"
+    private val taskListener: Class<*> by lazy { Class.forName(TASK_STACK_LISTENER_DESCRIPTOR) }
+    private val taskListenerStub: Class<*> by lazy { Class.forName("$TASK_STACK_LISTENER_DESCRIPTOR\$Stub") }
+    val taskListenerInterface: Method by lazy { taskListenerStub.getMethod("asInterface", IBinder::class.java) }
+    val taskRemovedTransaction: Int by lazy {
+        taskListenerStub.getDeclaredField("TRANSACTION_onTaskRemoved").apply { isAccessible = true }.getInt(null)
+    }
+    val taskDisplayChangedTransaction: Int by lazy {
+        taskListenerStub.getDeclaredField("TRANSACTION_onTaskDisplayChanged").apply { isAccessible = true }.getInt(null)
+    }
+    val taskMovedToFrontTransaction: Int by lazy {
+        taskListenerStub.getDeclaredField("TRANSACTION_onTaskMovedToFront").apply { isAccessible = true }.getInt(null)
+    }
+    val registerTaskListener: Method by lazy { activityTasks.getMethod("registerTaskStackListener", taskListener) }
+    val unregisterTaskListener: Method by lazy { activityTasks.getMethod("unregisterTaskStackListener", taskListener) }
+    val rootTaskInfos: Method by lazy { activityTasks.getMethod("getAllRootTaskInfos") }
+    val moveRootTask: Method by lazy {
+        activityTasks.getMethod("moveRootTaskToDisplay", Int::class.javaPrimitiveType, Int::class.javaPrimitiveType)
+    }
+    val removeTask: Method by lazy { activityTasks.getMethod("removeTask", Int::class.javaPrimitiveType) }
+    private val taskToken: Class<*> by lazy { Class.forName("android.window.WindowContainerToken") }
+    private val windowTransaction: Class<*> by lazy { Class.forName("android.window.WindowContainerTransaction") }
+    private val windowOrganizer: Class<*> by lazy { Class.forName("android.window.WindowOrganizer") }
+    val newWindowTransaction: Constructor<*> by lazy { windowTransaction.getConstructor() }
+    val newWindowOrganizer: Constructor<*> by lazy { windowOrganizer.getConstructor() }
+    val applyWindowTransaction: Method by lazy { windowOrganizer.getMethod("applyTransaction", windowTransaction) }
+    val hideTask: Method by lazy { windowTransaction.getMethod("setHidden", taskToken, Boolean::class.javaPrimitiveType) }
+    val reorderTask: Method by lazy { windowTransaction.getMethod("reorder", taskToken, Boolean::class.javaPrimitiveType) }
     val packageService: Method by lazy { Class.forName("android.app.AppGlobals").getMethod("getPackageManager") }
     private val packageManager: Class<*> by lazy { Class.forName("android.content.pm.IPackageManager") }
     val resolveIntent: Method by lazy {
@@ -287,6 +346,11 @@ internal object HiddenApi {
     val serviceBinder: Method by lazy { Class.forName("android.os.ServiceManager").getMethod("getService", String::class.java) }
     val windowInterface: Method by lazy { Class.forName("android.view.IWindowManager\$Stub").getMethod("asInterface", IBinder::class.java) }
     val captureDisplay: Method by lazy { windowManager.methods.single { it.name == "captureDisplay" } }
+    private val captureArgumentsBuilder: Class<*> by lazy {
+        captureDisplay.parameterTypes[1].declaredClasses.single { it.simpleName == "Builder" }
+    }
+    val newCaptureArgumentsBuilder: Constructor<*> by lazy { captureArgumentsBuilder.getConstructor() }
+    val buildCaptureArguments: Method by lazy { captureArgumentsBuilder.getMethod("build") }
 
     // CaptureArgs remains nested in the platform capture owner across Android 14–17.
     val createSyncCaptureListener: Method by lazy {

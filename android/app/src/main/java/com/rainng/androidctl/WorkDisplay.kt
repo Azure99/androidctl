@@ -1,5 +1,6 @@
 package com.rainng.androidctl
 
+import android.annotation.SuppressLint
 import android.content.Context
 import android.content.pm.PackageManager
 import android.graphics.Bitmap
@@ -10,10 +11,15 @@ import android.hardware.display.VirtualDisplay
 import android.media.ImageReader
 import android.os.Handler
 import android.os.HandlerThread
+import android.os.Parcelable
+import android.os.PowerManager
 import android.os.SystemClock
 import android.util.DisplayMetrics
 import android.view.Display
 import android.view.Surface
+import org.json.JSONObject
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.locks.ReentrantLock
 
 /** Owns the work display and draining Surface; VisualInput owns software captures. */
 internal class WorkDisplay(
@@ -24,6 +30,14 @@ internal class WorkDisplay(
     private var listenerAttached = false
     private var consumer: HandlerThread? = null
     private var virtual: VirtualDisplay? = null
+    private val closeLock = ReentrantLock()
+
+    @Volatile private var powerLock: DisplayPowerLock? = null
+
+    @Volatile var powerGroupShared: Boolean? = null
+        private set
+
+    @Volatile private var displayGroupId: Int? = null
 
     @Volatile private var consumerError: Exception? = null
 
@@ -41,6 +55,8 @@ internal class WorkDisplay(
             "READ_FRAME_BUFFER",
             "INJECT_EVENTS",
             "REAL_GET_TASKS",
+            "ADD_ALWAYS_UNLOCKED_DISPLAY",
+            "WAKE_LOCK",
         )) {
             if (context.checkSelfPermission("android.permission.$permission") != PackageManager.PERMISSION_GRANTED) {
                 throw Rejected("displayUnsupported", "Work display requires $permission for the shell worker")
@@ -56,7 +72,7 @@ internal class WorkDisplay(
         }
         val manager = context.getSystemService(DisplayManager::class.java)
         if (manager.getDisplay(Display.DEFAULT_DISPLAY) == null) throw Rejected("displayUnavailable", "Main display is unavailable")
-        mainReadyForWorkDisplay(deviceFacts(context))
+        requirePrimaryUser(deviceFacts(context))
     }
 
     @Suppress("DEPRECATION")
@@ -69,10 +85,11 @@ internal class WorkDisplay(
                 "PUBLIC",
                 "OWN_CONTENT_ONLY",
                 "SUPPORTS_TOUCH",
-                "DESTROY_CONTENT_ON_REMOVAL",
                 "TRUSTED",
                 "OWN_FOCUS",
                 "STEAL_TOP_FOCUS_DISABLED",
+                "OWN_DISPLAY_GROUP",
+                "ALWAYS_UNLOCKED",
             ).fold(0) { flags, name -> flags or DisplayManager::class.java.getField("VIRTUAL_DISPLAY_FLAG_$name").getInt(null) }
         val callbacks = HandlerThread("androidctl-display-images").apply { start() }
         consumer = callbacks
@@ -83,6 +100,12 @@ internal class WorkDisplay(
         val created = createPlatformDisplay(manager, metrics, source.surface)
         virtual = created
         displayId = created.display.displayId
+        val mainFacts = deviceFacts(context)
+        val targetFacts = deviceFacts(context, displayId)
+        powerGroupShared = workDisplaySharesPowerGroup(mainFacts, targetFacts)
+        displayGroupId = targetFacts.getInt("displayGroupId")
+        knownPowerGroupShared = powerGroupShared
+        requireAdmissionReady(mainFacts)
         actualFlags = created.display.flags
         val required =
             listOf("TRUSTED", "OWN_FOCUS", "STEAL_TOP_FOCUS_DISABLED")
@@ -90,6 +113,7 @@ internal class WorkDisplay(
         if (actualFlags and required != required) {
             throw Rejected("displayUnsupported", "Work display did not retain trusted, own-focus and no-steal flags")
         }
+        holdPower()
         var state = created.display.state
         while (state == Display.STATE_UNKNOWN) {
             run.checkActive()
@@ -97,7 +121,44 @@ internal class WorkDisplay(
             state = created.display.state
         }
         if (state != Display.STATE_ON) throw Rejected("displayUnavailable", "Created work display is not ON")
+        requireInputReady(deviceFacts(context), deviceFacts(context, displayId))
     }
+
+    fun requireAdmissionReady(main: JSONObject) {
+        requirePrimaryUser(main)
+        when (powerGroupShared) {
+            true -> requireMainSessionReady(main, knownPowerGroupShared = true)
+            false -> Unit
+            null -> throw Rejected("displayUnsupported", "The work display power group has not been read")
+        }
+    }
+
+    fun requireInputReady(
+        main: JSONObject,
+        target: JSONObject,
+    ) {
+        val shared = powerGroupShared ?: throw Rejected("displayUnsupported", "The work display power group has not been read")
+        requireWorkDisplayReady(main, target, displayId, shared)
+    }
+
+    @Synchronized private fun holdPower() {
+        val acquired = DisplayPowerLock(context, displayId)
+        acquired.acquire()
+        powerLock = acquired
+    }
+
+    @Synchronized fun releasePower() {
+        powerLock?.release()
+        powerLock = null
+    }
+
+    fun status(): JSONObject =
+        json(
+            "displayId" to displayId,
+            "displayGroupId" to displayGroupId,
+            "powerGroupShared" to powerGroupShared,
+            "keepAwakeHeld" to (powerLock?.isHeld == true),
+        )
 
     private fun createPlatformDisplay(
         manager: DisplayManager,
@@ -132,7 +193,8 @@ internal class WorkDisplay(
         }
         val window = HiddenApi.windowInterface.invoke(null, HiddenApi.serviceBinder.invoke(null, "window"))
         val listener = HiddenApi.createSyncCaptureListener.invoke(null)
-        HiddenApi.captureDisplay.invoke(window, displayId, null, listener)
+        val arguments = HiddenApi.buildCaptureArguments.invoke(HiddenApi.newCaptureArgumentsBuilder.newInstance()) as Parcelable
+        HiddenApi.captureDisplay.invoke(window, displayId, arguments, listener)
         val result =
             HiddenApi.captureBuffer.invoke(listener)
                 ?: throw Rejected("screenshotUnavailable", "Work display capture was not confirmed")
@@ -153,6 +215,18 @@ internal class WorkDisplay(
     }
 
     fun close(deadline: Long) {
+        val waitRemaining = (deadline - SystemClock.elapsedRealtime()).coerceAtLeast(0)
+        if (!closeLock.tryLock(waitRemaining, TimeUnit.MILLISECONDS)) {
+            throw Rejected("uiCleanup", "Work display cleanup is still running on another thread")
+        }
+        try {
+            closeOwnedResources(deadline)
+        } finally {
+            closeLock.unlock()
+        }
+    }
+
+    private fun closeOwnedResources(deadline: Long) {
         var failure: Exception? = null
 
         fun release(action: () -> Unit) {
@@ -162,6 +236,7 @@ internal class WorkDisplay(
                 if (failure == null) failure = error else failure.addSuppressed(error)
             }
         }
+        release(::releasePower)
         if (listenerAttached) {
             release {
                 reader?.setOnImageAvailableListener(null, null)
@@ -196,9 +271,38 @@ internal class WorkDisplay(
         }
     }
 
-    private companion object {
-        const val MAX_IMAGES = 3
+    companion object {
+        @Volatile var knownPowerGroupShared: Boolean? = null
+            private set
+
+        private const val MAX_IMAGES = 3
     }
+}
+
+/** A session holds one display's power group awake until its authorization ends. */
+internal interface DisplayPowerHandle {
+    fun release()
+}
+
+@Suppress("DEPRECATION")
+internal class DisplayPowerLock(
+    context: Context,
+    displayId: Int,
+) : DisplayPowerHandle {
+    private val wakeLock =
+        HiddenApi.displayWakeLock.invoke(
+            context.getSystemService(PowerManager::class.java),
+            PowerManager.SCREEN_DIM_WAKE_LOCK,
+            "AndroidCtl:display:$displayId",
+            displayId,
+        ) as PowerManager.WakeLock
+
+    val isHeld: Boolean get() = wakeLock.isHeld
+
+    @SuppressLint("WakelockTimeout") // The session releases this running lock before authorization-end cleanup.
+    fun acquire() = wakeLock.acquire()
+
+    override fun release() = wakeLock.release()
 }
 
 internal fun confirmWorkDisplayRemoval(

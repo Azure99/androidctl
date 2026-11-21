@@ -45,7 +45,7 @@ internal class AutomationCleanup(
         }
     }
 
-    fun close(deadline: Long) {
+    @Synchronized fun close(deadline: Long) {
         if (registrationPending && !disconnectAttempted) {
             disconnectAttempted = true
             try {
