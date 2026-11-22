@@ -25,6 +25,8 @@ internal class UiRun(
     var observation: JSONObject? = null
     var eventStart: EventCursor? = null
     var listenedBeforeStart = false
+    var taskReports: JSONObject? = null
+    var taskDeparturesBeforeOpen: Map<Int, Int> = emptyMap()
 
     private var fact: String? = null
     private var responded = false
@@ -74,8 +76,11 @@ internal class UiRun(
     }
 
     private fun withActionFacts(value: JSONObject): JSONObject {
-        if (command in RpcMethods.UI_READ_ONLY || command in RpcMethods.SESSION_COMMANDS) return value
         val data = value.getJSONObject("data")
+        taskReports?.let { reports ->
+            for (field in reports.keys()) data.put(field, reports.get(field))
+        }
+        if (command in RpcMethods.UI_READ_ONLY || command in RpcMethods.SESSION_COMMANDS) return value
         if (hasFreshRepair(value)) data.put("freshRepair", true)
         data.put("dispatchStarted", dispatchStarted)
         resolved?.let { data.put("resolved", copy(it)) }

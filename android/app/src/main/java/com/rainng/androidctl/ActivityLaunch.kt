@@ -19,6 +19,7 @@ internal data class ActivityInfoFact(
     val uid: Int? = null,
     val launchMode: Int? = null,
     val documentLaunchMode: Int? = null,
+    val taskAffinity: String? = null,
 ) {
     val component: String get() = "$packageName/$activity"
     val actualComponent: String get() = "$packageName/${targetActivity ?: activity}"
@@ -147,7 +148,15 @@ internal class AndroidActivities(
 
     private fun handler(info: ResolveInfo): ActivityInfoFact =
         info.activityInfo.let {
-            ActivityInfoFact(it.packageName, it.name, it.targetActivity, it.applicationInfo?.uid, it.launchMode, it.documentLaunchMode)
+            ActivityInfoFact(
+                it.packageName,
+                it.name,
+                it.targetActivity,
+                it.applicationInfo?.uid,
+                it.launchMode,
+                it.documentLaunchMode,
+                it.taskAffinity,
+            )
         }
 }
 

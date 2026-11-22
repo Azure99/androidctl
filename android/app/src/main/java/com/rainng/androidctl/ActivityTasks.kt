@@ -21,7 +21,17 @@ internal data class LiveTaskFact(
     val origActivity: String?,
     val baseIntentComponent: String?,
     val topActivityInfo: ActivityInfoFact?,
+    val rootAffinity: String? = null,
+    val windowingMode: Int = 1,
+    val activityType: Int = 1,
+    val forcedHidden: Boolean? = null,
+    val rootAffinitySource: String? = null,
+    val affinityIntentComponent: String? = null,
+    val documentTask: Boolean = false,
+    val focused: Boolean = false,
 ) {
+    val rootAffinityKnown: Boolean get() = rootAffinitySource != null
+
     fun json(): JSONObject =
         json(
             "taskId" to taskId,
@@ -73,6 +83,11 @@ internal fun liveActivityTasks(
                 (field("origActivity") as ComponentName?)?.flattenToString(),
                 (field("baseIntent") as android.content.Intent).component?.flattenToString(),
                 info?.let { ActivityInfoFact(it.packageName, it.name, it.targetActivity, it.applicationInfo?.uid) },
+                windowingMode = task.javaClass.getMethod("getWindowingMode").invoke(task) as Int,
+                activityType = task.javaClass.getMethod("getActivityType").invoke(task) as Int,
+                focused = field("isFocused") as Boolean,
+                documentTask =
+                    (field("baseIntent") as android.content.Intent).flags and android.content.Intent.FLAG_ACTIVITY_NEW_DOCUMENT != 0,
             )
         }
     current()
