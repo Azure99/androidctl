@@ -15,7 +15,8 @@ class UiSignalsTest {
     @Test fun aSingleSampleKeepsItsActualCheckWhenScopeSelectionIsUnavailable() {
         val signals = UiSignals(1, "androidctl")
         val check = UiCheck(signals, signals.beforeCheck(7))
-        val sample = UiSample(json("treeProblem" to json("code" to "scopeUnknown", "message" to "No unique active window")), check)
+        val observation = json().also(UiScope.Failure.NO_OPERATING_WINDOW::recordInObservation)
+        val sample = UiSample(observation, check)
         signals.receive(AccessibilityEvent.TYPE_WINDOWS_CHANGED, 0, 8)
         assertEquals("scopeUnknown", assertThrows(Rejected::class.java) { sample.requireScope() }.code)
         assertTrue(sample.check === check)
@@ -126,7 +127,7 @@ class UiSignalsTest {
                 val sequence = signals.beforeCheck(null)
                 val sample =
                     UiSample(
-                        json("treeProblem" to json("code" to "scopeUnknown", "message" to "No unique selected window")),
+                        json().also(UiScope.Failure.NO_OPERATING_WINDOW::recordInObservation),
                         UiCheck(signals, sequence),
                     )
                 now += 10L

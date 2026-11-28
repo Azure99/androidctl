@@ -53,7 +53,7 @@ internal fun absentWindowObservation(sequence: Int = 1): JSONObject =
         put("treeRequested", true)
         put("selectionScope", json("window" to 1))
         put("windows", JSONArray(listOf(observedWindow(2).put("content", json("state" to "notRead")))))
-        put("treeProblem", json("code" to "scopeUnknown", "message" to "Requested window is absent"))
+        UiScope.Failure.REQUESTED_WINDOW_ABSENT.recordInObservation(this)
     }
 
 internal fun node(

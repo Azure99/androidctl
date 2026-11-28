@@ -15,6 +15,41 @@ import java.util.Random
 import java.util.zip.InflaterInputStream
 
 class UiDeliveryTest {
+    @Test fun anUnavailablePackageSelectionUsesOneCodeAcrossTheReceiptAndArtifacts() {
+        val request = Request()
+        val observation =
+            sampledTree().apply {
+                remove("nodes")
+                put("selectionScope", json("package" to "another.app"))
+                put("scope", JSONArray())
+                UiScope.Failure.REQUESTED_SCOPE_MISMATCH.recordInObservation(this)
+                getJSONArray("windows").getJSONObject(0).getJSONObject("content").put("packageName", "app")
+            }
+        val capture = request.delivery.createCapture(request.lease, observation, false, request.budget)
+        assertEquals("scopeMismatch", request.read(capture).getString("code"))
+        val run = WorkTaskFixture.run("snapshot", json("scope" to observation.getJSONObject("selectionScope")))
+        run.recordSample(observation)
+        val result = run.failure(UiScope.Failure.REQUESTED_SCOPE_MISMATCH.rejection(observation))
+        val data = result.getJSONObject("data")
+        UiPublication.attachSnapshotProblem(run, data)
+        data.put("artifacts", request.delivery.describe(request.lease, capture))
+        run.remember(result)
+        val response = run.response()
+        assertEquals("scopeMismatch", response.getJSONObject("error").getString("code"))
+        assertEquals("scopeMismatch", data.getJSONObject("snapshotProblem").getString("code"))
+        assertEquals("scopeMismatch", data.getJSONObject("artifacts").getJSONObject("tree").getString("code"))
+        assertEquals("scopeMismatch", observation.getJSONObject("treeProblem").getString("code"))
+        assertFalse(decoded(request.read(capture, "windows")).has("selectionFailure"))
+    }
+
+    @Test fun aMissingExplicitWindowKeepsTheExistingNotApplicablePublication() {
+        val request = Request()
+        val observation = absentWindowObservation()
+        val capture = request.delivery.createCapture(request.lease, observation, false, request.budget)
+        assertEquals("notApplicable", request.read(capture).getString("state"))
+        assertEquals("scopeMismatch", observation.getJSONObject("treeProblem").getString("code"))
+    }
+
     @Test fun nodePublicationNotifiesOnlyForAnAvailableTreeIncludingPartialAndCachedPublication() {
         for (kind in listOf("full", "partial", "budget", "absent")) {
             val request = Request()

@@ -18,10 +18,15 @@ def release_repo(tmp_path: Path) -> Path:
     (repo / "VERSION").write_text("1.2.3\n", encoding="utf-8")
     for name in ("pyproject.toml", "README.md", "LICENSE"):
         (repo / name).write_text(name, encoding="utf-8")
-    for name in ("androidctl/src/androidctl/resources", "skills/androidctl"):
+    for name in (
+        "androidctl/src/androidctl/resources",
+        "skills/androidctl",
+        "contract",
+    ):
         directory = repo / name
         directory.mkdir(parents=True)
         (directory / "__init__.py").write_text("", encoding="utf-8")
+    (repo / "contract/reason-codes.json").write_bytes(b"[]\n")
     (repo / "androidctl/src/androidctl/__init__.py").write_text("", encoding="utf-8")
     (output / "app-release.apk").write_bytes(b"release-apk")
     paths = build_release_paths(repo)

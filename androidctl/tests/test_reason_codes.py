@@ -1,9 +1,16 @@
 import ast
 import json
 import re
+from importlib.resources import files
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
+
+
+def test_installed_reason_catalog_is_the_contract_source() -> None:
+    installed = files("androidctl.contract_data").joinpath("reason-codes.json")
+    assert installed.read_bytes() == (ROOT / "contract/reason-codes.json").read_bytes()
+
 
 PYTHON_FORWARDED = {
     "app.py": {"code"},  # Pairing input, rather than an error.
@@ -27,6 +34,7 @@ KOTLIN_FORWARDED = {
     "UiActions.kt": {"limits.first()"},
     "UiCondition.kt": {"code", "limits.first()"},
     "UiDelivery.kt": {'artifact.issue.getString("code")).apply {'},
+    "UiScope.kt": {"code"},  # Failure entries declare their finite named code below.
     "WorkerConnection.kt": {"error.code", 'error.getString("code")'},
 }
 
@@ -106,11 +114,13 @@ def python_reason_codes():
     return codes
 
 
-def kotlin_reason_codes():
-    codes = set()
+def kotlin_reason_codes() -> set[str]:
+    codes: set[str] = set()
     constructors = re.compile(
-        r'(?<!class )\bRejected\(\s*([^,]+)|"code"\s+to\s*([^,\n]+)'
-        r'|\bput\("code",\s*([^,\n]+)'
+        r"(?<!class )\bRejected\(\s*(?P<rejection>[^,]+)"
+        r'|"code"\s+to\s*(?P<entry>[^,\n]+)'
+        r'|\bput\("code",\s*(?P<serialized>[^,\n]+)'
+        r"|[,(]\s*code\s*=(?!=)\s*(?P<named>[^,\n]+)"
     )
     finite_expressions = (
         r'if \([^)]*\) "([A-Za-z][A-Za-z0-9]*)" else "([A-Za-z][A-Za-z0-9]*)"',
@@ -123,18 +133,23 @@ def kotlin_reason_codes():
     for path in directory.rglob("*.kt"):
         source = path.read_text(encoding="utf-8")
         for match in constructors.finditer(source):
-            value = (match[1] or match[2] or match[3]).strip()
-            if match[3] is not None:
+            value = next(
+                expression
+                for expression in match.groupdict().values()
+                if expression is not None
+            ).strip()
+            serialized = match["serialized"]
+            if serialized is not None:
                 value = value.removesuffix(")").rstrip()
             while value.endswith(")") and value.count(")") > value.count("("):
                 value = value[:-1].rstrip()
             # A line ending alone does not terminate a Kotlin expression.
-            complete = (
-                match[1] is not None
-                or match[3] is not None
-                and match[3].rstrip().endswith(")")
-                or source[match.end() : match.end() + 1] == ","
-            )
+            constructor_complete = match["rejection"] is not None
+            serialized_complete = False
+            if serialized is not None:
+                serialized_complete = serialized.rstrip().endswith(")")
+            comma_terminated = source[match.end() :].lstrip().startswith(",")
+            complete = constructor_complete or serialized_complete or comma_terminated
             literal = (
                 re.fullmatch(r'"([A-Za-z][A-Za-z0-9]*)"', value) if complete else None
             )
@@ -178,6 +193,7 @@ def test_source_reason_codes_are_registered_bidirectionally():
         "alternative",
         "retry",
         "prepare",
+        "openApp",
         "user",
         "verify",
         "report",

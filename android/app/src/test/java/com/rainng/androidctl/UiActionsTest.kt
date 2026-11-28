@@ -72,7 +72,7 @@ class UiActionsTest {
         }
     }
 
-    @Test fun finalClickNotReadySuggestsTheCurrentAdvertisedAncestorWithoutDispatching() {
+    @Test fun finalClickNotReadyDoesNotSuggestAnUnrelatedAncestorOrDispatch() {
         val backend = UiBackend(TestContext(), Sessions({ 0L }) { }, "worker")
         val row = node("e1").put("refAvailable", true).put("actions", testActions("click"))
         val label = node("e2", "Label", "e1").put("refAvailable", true)
@@ -93,7 +93,7 @@ class UiActionsTest {
         val response = run.failure(rejected)
         assertEquals(Outcome.NOT_SENT, response.getString("result"))
         assertEquals("notReady", response.getJSONObject("error").getString("code"))
-        assertTrue(response.getString("reason").contains("androidctl click e1"))
+        assertEquals("Original target is not ready within the request budget", response.getString("reason"))
         assertFalse(response.getJSONObject("data").optBoolean("dispatchStarted"))
         backend.snapshots.close(null)
     }

@@ -563,8 +563,9 @@ internal class UiActions(
         var scopeFailure: Rejected? = null
         while (run.budget.remaining() > 0) {
             var check: UiCheck? = null
+            var sampled: UiSample? = null
             try {
-                val sampled = ui.sample(run)
+                sampled = ui.sample(run)
                 check = sampled.check
                 val tree = sampled.requireScope()
                 scopeFailure = null
@@ -583,13 +584,13 @@ internal class UiActions(
                 val condition = selectionReason(run, action, tree, matches)
                 if (condition == null) {
                     val target = matches.targets.single()
-                    inputReady(tree.getJSONObject("display"))
+                    ui.targetInputReady(run)
                     requireOperatingWindow(run, tree.getJSONArray("windows"), target)
                     return ui.snapshots.target(target.getString("ref"))
                 }
                 reason = condition
             } catch (error: Rejected) {
-                if (error.code != "scopeUnknown") throw error
+                if (sampled?.selectionFailure == null) throw error
                 scopeFailure = error
             }
             ui.awaitNextCheck(run, check, afterSample = true)
@@ -658,8 +659,7 @@ internal class UiActions(
             }
             ui.awaitNextCheck(run, check)
         }
-        val ancestorAdvice = if (action == UiAction.CLICK) UiAdvice.clickAncestorAdvice(ui.snapshots.tree, original) else ""
-        throw Rejected("notReady", (reason ?: "Original target is not ready within the request budget") + ancestorAdvice)
+        throw Rejected("notReady", reason ?: "Original target is not ready within the request budget")
     }
 
     internal fun awaitInputFocus(

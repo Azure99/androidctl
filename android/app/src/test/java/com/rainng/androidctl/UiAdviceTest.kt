@@ -1,7 +1,6 @@
 package com.rainng.androidctl
 
 import org.json.JSONArray
-import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -27,24 +26,6 @@ class UiAdviceTest {
         assertTrue(UiAdvice.revealUnavailableAdvice(leaf, tree).contains("androidctl click e3"))
         leaf.put("actions", JSONArray())
         assertFalse(UiAdvice.revealUnavailableAdvice(leaf, tree).contains("androidctl click"))
-    }
-
-    @Test fun clickAdviceOnlyUsesTheCurrentSamplesNearestUsableAdvertisedAncestor() {
-        val outer = node("e1").put("refAvailable", true).put("actions", testActions("click"))
-        val inner = node("e2", parent = "e1").put("refAvailable", true).put("actions", testActions("click"))
-        val leaf = node("e3", parent = "e2")
-        val tree = json("nodes" to JSONArray(listOf(outer, inner, leaf)))
-        assertTrue(UiAdvice.clickAncestorAdvice(tree, leaf).contains("androidctl click e2"))
-        inner.put("refAvailable", false)
-        assertTrue(UiAdvice.clickAncestorAdvice(tree, leaf).contains("androidctl click e1"))
-        inner.put("refAvailable", true).put("actions", JSONArray()).put("clickable", true)
-        assertTrue(UiAdvice.clickAncestorAdvice(tree, leaf).contains("androidctl click e1"))
-        leaf.put("parent", "absent")
-        assertEquals("", UiAdvice.clickAncestorAdvice(tree, leaf))
-        assertEquals("", UiAdvice.clickAncestorAdvice(tree, node("old")))
-        assertEquals("", UiAdvice.clickAncestorAdvice(null, leaf))
-        leaf.put("parent", JSONObject.NULL)
-        assertEquals("", UiAdvice.clickAncestorAdvice(tree, leaf))
     }
 
     @Test fun rowControlAdmissionReportsTheFirstBlockingCondition() {

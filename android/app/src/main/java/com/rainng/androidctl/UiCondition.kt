@@ -326,9 +326,9 @@ internal class UiWait(
         absentSamples.clear()
         if (!condition.needsPublishedBaseline) sample.requireScope()
         val result = observe(sample.observation, budget)
-        if (sample.scopeUnknown && result.getString("result") != Outcome.DONE) {
-            val issue = sample.observation.getJSONObject("treeProblem")
-            return observationFailed(Rejected("scopeUnknown", issue.getString("message"))).result
+        val selectionFailure = sample.selectionFailure
+        if (selectionFailure != null && result.getString("result") != Outcome.DONE) {
+            return observationFailed(selectionFailure.rejection(tree), selectionFailure).result
         }
         return result
     }
@@ -397,10 +397,18 @@ internal class UiWait(
         return treeLimits(tree) + if (timeLimit) setOf("collectionLimit") else emptySet()
     }
 
-    fun observationFailed(error: Exception): WaitFailure {
+    fun observationFailed(
+        error: Exception,
+        selectionFailure: UiScope.Failure? = null,
+    ): WaitFailure {
         absentSamples.clear()
         previousLimits = emptySet()
-        val retryable = error is Rejected && error.code in setOf("scopeUnknown", "snapshotBudget", "timeout")
+        val retryable =
+            when {
+                selectionFailure != null -> true
+                error is Rejected -> error.code in setOf("snapshotBudget", "timeout")
+                else -> false
+            }
         val result = result(reason = if (retryable) "Observation failed: ${message(error)}" else message(error))
         if (!retryable) result.put("error", problem(error))
         return WaitFailure(result, retryable)
@@ -445,14 +453,15 @@ internal fun waitUiCondition(
     if (result.getString("result") == Outcome.NOT_SENT) return result
     while (run.budget.remaining() > 0) {
         var check: UiCheck? = null
+        var sampled: UiSample? = null
         var retryable = true
         result =
             try {
-                val sampled = ui.sample(run)
+                sampled = ui.sample(run)
                 check = sampled.check
                 wait.observe(sampled, run.budget)
             } catch (error: Exception) {
-                val failure = wait.observationFailed(error)
+                val failure = wait.observationFailed(error, sampled?.selectionFailure)
                 retryable = failure.retryable
                 failure.result
             }

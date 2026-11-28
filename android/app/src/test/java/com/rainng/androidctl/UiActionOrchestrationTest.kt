@@ -63,6 +63,59 @@ class UiActionOrchestrationTest {
         }
     }
 
+    @Test fun captureWaitsForARequestedPackageAfterAnInitialSelectionMismatch() {
+        val fixture = ActionFixture()
+        val scope = json("package" to "fixture")
+        fixture.run.args.put("scope", scope)
+        var samples = 0
+        fixture.access.onSample = { observation ->
+            observation.put("selectionScope", copy(scope))
+            samples++
+            if (samples == 1) {
+                observation.remove("nodes")
+                observation.remove("scope")
+                UiScope.Failure.REQUESTED_SCOPE_MISMATCH.recordInObservation(observation)
+            }
+        }
+
+        try {
+            val captured = fixture.backend.capture(fixture.run)
+            assertEquals(2, samples)
+            assertEquals(2, fixture.run.samples)
+            assertTrue(captured.has("nodes"))
+            assertFalse(captured.has("treeProblem"))
+            assertFalse(fixture.run.dispatchStarted)
+        } finally {
+            fixture.backend.snapshots.close(null)
+        }
+    }
+
+    @Test fun postActionSamplingContinuesAfterAnExplicitPackageSelectionMismatch() {
+        val original = node("old", "Link").put("packageName", "fixture").put("actions", testActions("click"))
+        val fixture = ActionFixture(command = "click", original = original)
+        val scope = json("package" to "fixture")
+        fixture.run.args.put("scope", scope)
+        var samples = 0
+        fixture.access.onSample = { observation ->
+            observation.put("selectionScope", copy(scope))
+            samples++
+            if (samples == 1) {
+                observation.remove("nodes")
+                observation.remove("scope")
+                UiScope.Failure.REQUESTED_SCOPE_MISMATCH.recordInObservation(observation)
+            }
+        }
+
+        val result = fixture.perform()
+
+        assertEquals(Outcome.DONE, result.getString("result"))
+        assertEquals(1, fixture.access.dispatches.size)
+        assertTrue(samples > 1)
+        val observation = requireNotNull(fixture.run.observation)
+        assertTrue(observation.has("nodes"))
+        assertEquals(null, UiScope.failure(observation))
+    }
+
     @Test fun fillReadsInputFocusAfterTheFocusObservationWindowHasExpired() {
         val fixture = ActionFixture(focused = false, settleMs = 10)
         fixture.access.onDispatch = { id ->
@@ -348,6 +401,7 @@ private class ScriptedActionAccess(
     var onRead: ((OriginalRead) -> JSONObject)? = null
     var onDispatch: ((Int) -> Unit)? = null
     var sampleNodes: (() -> List<JSONObject>)? = null
+    var onSample: ((JSONObject) -> Unit)? = null
     private val handles = mutableMapOf<AccessibilityNodeInfo, String>()
     private val signals = UiSignals(1, "androidctl")
     private var focused = fixture.original.optBoolean("focused")
@@ -427,6 +481,7 @@ private class ScriptedActionAccess(
         run.budget.beginSample(until) { fixture.now += it }
         val nodes = sampleNodes?.invoke() ?: listOf(current(fixture.original))
         val observation = install(nodes, ++sequence)
+        onSample?.invoke(observation)
         window?.observeWindows(before, observation, observation.getJSONObject("selectionScope"))
         fixture.now += 10
         run.recordSample(observation)

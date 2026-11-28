@@ -453,6 +453,8 @@ def test_build_checks_real_git_before_building(
         source = Path(str(kwargs["cwd"]))
         assert source != release_repo
         assert not (source / ".git").exists()
+        for name in ("contract/__init__.py", "contract/reason-codes.json"):
+            assert (source / name).read_bytes() == (release_repo / name).read_bytes()
         copied_resources = source / "androidctl/src/androidctl/resources"
         assert (
             copied_resources / paths.android.staged_apk_path.name

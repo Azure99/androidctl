@@ -17,6 +17,7 @@ internal class TreeCollector(
     val deadline: CollectionDeadline,
     private val collection: CollectionNodes,
     directory: JSONObject,
+    private val workDisplayTasks: List<LiveTaskFact>? = null,
 ) {
     val observation: JSONObject = directory.put("treeRequested", true).put("selectionScope", copy(scope))
     val targets = LinkedHashMap<String, AccessibilityNodeInfo>()
@@ -81,7 +82,7 @@ internal class TreeCollector(
         try {
             checkTime()
             val cached = mutableMapOf<Int, AccessibilityNodeInfo?>()
-            val selected = select(visible, windows, cached)
+            val selected = readPackageSourcesAndSelectWindows(visible, windows, cached)
             roots.addAll(
                 selected.map { id ->
                     Root(
@@ -106,6 +107,7 @@ internal class TreeCollector(
         } finally {
             collection.finish()?.let { error ->
                 val issue = problem(error)
+                observation.remove("selectionFailure")
                 observation.put("treeProblem", issue)
                 roots.filter { it.entry.text("state") == "notRead" }.forEach { it.state("failed", issue) }
                 if (missing.objects().none { it.optJSONObject("problem")?.text("code") == error.code }) {
@@ -216,7 +218,7 @@ internal class TreeCollector(
         return result
     }
 
-    private fun select(
+    private fun readPackageSourcesAndSelectWindows(
         windows: List<AccessibilityWindowInfo>,
         facts: Map<Int, JSONObject>,
         roots: MutableMap<Int, AccessibilityNodeInfo?>,
@@ -227,7 +229,20 @@ internal class TreeCollector(
                 roots[window.id] = readRoot(window, facts.getValue(window.id).getJSONObject("content"))
             }
         }
-        return UiScope.selected(scope, facts.values.toList())
+        val selection =
+            UiScope.select(
+                scope,
+                facts.values.toList(),
+                workDisplayId = observation.optJSONObject("target")?.getInt("displayId"),
+                workDisplayTasks = workDisplayTasks,
+            )
+        return when (selection) {
+            is UiScope.Selected -> selection.windowIds
+            is UiScope.Failure -> {
+                selection.recordInObservation(observation)
+                throw selection.rejection(observation)
+            }
+        }
     }
 
     private fun readRoot(

@@ -394,12 +394,13 @@ internal class UiBackend(
         var failure: Rejected? = null
         while (run.budget.remaining(until) > 0) {
             var check: UiCheck? = null
+            var sampled: UiSample? = null
             try {
-                val sampled = actionAccess.sample(run, until, null, null)
+                sampled = actionAccess.sample(run, until, null, null)
                 check = sampled.check
                 return sampled.requireScope()
             } catch (error: Rejected) {
-                if (error.code != "scopeUnknown") throw error
+                if (sampled?.selectionFailure == null) throw error
                 failure = error
             }
             awaitNextCheck(run, check, until = until, afterSample = true)

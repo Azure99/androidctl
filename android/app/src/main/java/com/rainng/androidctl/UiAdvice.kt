@@ -28,20 +28,6 @@ internal object UiAdvice {
             (if (UiAction.CLICK.ready(target)) "; click it with androidctl click ${target.getString("ref")}" else "") +
             scrollAncestorAdvice(tree, target)
 
-    fun clickAncestorAdvice(
-        tree: JSONObject?,
-        target: JSONObject,
-    ): String {
-        val ancestor =
-            tree?.let { sample ->
-                nearestAncestor(sample, target) {
-                    it.optBoolean("refAvailable") && UiAction.CLICK.platformId in NodeActions.ids(it)
-                }
-            } ?: return ""
-        val ref = ancestor.getString("ref")
-        return "; nearest ancestor advertising click is $ref; inspect it before choosing androidctl click $ref"
-    }
-
     private fun scrollAncestorAdvice(
         tree: JSONObject?,
         target: JSONObject,

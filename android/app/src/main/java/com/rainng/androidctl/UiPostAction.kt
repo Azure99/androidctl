@@ -110,7 +110,7 @@ internal class UiPostAction(
             window.observed(sampled?.observation)
             if (!keepObserving) break
             val retryUntil = window.retryUntil
-            if (run.requestedWindow == null && sampled?.scopeUnknown == true) {
+            if (run.requestedWindow == null && sampled?.selectionFailure != null) {
                 try {
                     ui.awaitNextCheck(run, sampled.check, until = retryUntil, afterSample = true)
                 } catch (error: Exception) {
@@ -207,7 +207,7 @@ internal class UiPostAction(
         samples: SettledSamples,
         inspect: ((Result<JSONObject>) -> Boolean)?,
     ): Pair<UiSample?, Boolean> {
-        // Ordinary scopeUnknown retries still need the actual sample/check when requireScope fails.
+        // Scope-selection retries still need the actual sample/check when requireScope fails.
         var sampled: UiSample? = null
         val keepObserving =
             samples.observe(

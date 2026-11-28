@@ -12,7 +12,9 @@ class WindowAbsenceTest {
     @Test fun goneUsesTwoActualDirectoriesRatherThanAnEmptyNodeTree() {
         val wait = UiWait(goneArgs())
         val budget = UiBudget(5000) { 0 }
-        val first = wait.observe(sample(absentWindowObservation(10)), budget)
+        val firstObservation = absentWindowObservation(10)
+        assertEquals("scopeMismatch", firstObservation.getJSONObject("treeProblem").getString("code"))
+        val first = wait.observe(sample(firstObservation), budget)
         assertEquals(Outcome.FAILED, first.getString("result"))
         assertTrue(first.getString("reason").contains("may be obscured"))
         val second = wait.observe(sample(absentWindowObservation(11)), budget)
@@ -82,13 +84,14 @@ class WindowAbsenceTest {
             assertThrows(Rejected::class.java) { UiWait(goneArgs()).observe(sample(observation), UiBudget(5000) { 0 }) }
         }
         for (observation in listOf(
-            absentWindowObservation().put("windows", JSONArray(listOf(observedWindow()))).put(
+            absentWindowObservation().apply { remove("selectionFailure") }.put("windows", JSONArray(listOf(observedWindow()))).put(
                 "treeProblem",
                 json(
                     "code" to "rootUnavailable",
                 ),
             ),
             absentWindowObservation()
+                .apply { remove("selectionFailure") }
                 .put("selectionScope", json("windows" to JSONArray(listOf(1, 2))))
                 .put("scope", JSONArray(listOf(json("window" to 1, "state" to "failed"))))
                 .put("treeProblem", json("code" to "windowUnavailable")),

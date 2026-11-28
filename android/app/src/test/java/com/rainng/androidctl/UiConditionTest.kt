@@ -212,7 +212,7 @@ class UiConditionTest {
         val matched = wait.observe(copy(sample).put("sequence", 2), budget)
         assertEquals(Outcome.DONE, matched.getString("result"))
         assertEquals("", matched.getString("reason"))
-        for (code in listOf("scopeUnknown", "snapshotBudget", "timeout")) {
+        for (code in listOf("snapshotBudget", "timeout")) {
             val failed = wait.observationFailed(Rejected(code, "Unavailable"))
             assertTrue(failed.retryable)
             assertEquals(Outcome.FAILED, failed.result.getString("result"))
@@ -227,12 +227,55 @@ class UiConditionTest {
             )
         }
         assertEquals(Outcome.FAILED, wait.observe(tree(node("e1", "Other")).put("sequence", 3), budget).getString("result"))
-        for (error in listOf(Rejected("session", "Session ended"), IllegalStateException("Collector failed"))) {
+        for (error in listOf(
+            Rejected("session", "Session ended"),
+            Rejected("scopeMismatch", "Published scope differs"),
+            IllegalStateException("Collector failed"),
+        )) {
             val failed = wait.observationFailed(error)
             assertFalse(failed.retryable)
             assertEquals(message(error), failed.result.getString("reason"))
             assertEquals(problem(error).toString(), failed.result.getJSONObject("error").toString())
         }
+    }
+
+    @Test fun everySelectionFailureRemainsRetryableWithoutMakingOtherScopeMismatchesRetryable() {
+        val wait = UiWait(json("text" to "Ready"))
+        for (selectionFailure in UiScope.Failure.entries) {
+            val failure = wait.observationFailed(selectionFailure.rejection(json()), selectionFailure)
+            assertTrue(failure.retryable)
+            assertFalse(failure.result.has("error"))
+            assertEquals("Observation failed: ${selectionFailure.message}", failure.result.getString("reason"))
+        }
+        val unrelated = wait.observationFailed(Rejected("scopeMismatch", "Ref belongs to another package"))
+        assertFalse(unrelated.retryable)
+        assertEquals("scopeMismatch", unrelated.result.getJSONObject("error").getString("code"))
+    }
+
+    @Test fun anExplicitPackageWaitCanMatchAfterTheRequestedWindowAppears() {
+        val scope = json("package" to "fixture")
+        val wait = UiWait(json("text" to "Ready", "scope" to scope))
+        val unavailable = tree().put("selectionScope", scope)
+        unavailable.remove("nodes")
+        unavailable.remove("scope")
+        unavailable
+            .getJSONArray("windows")
+            .getJSONObject(0)
+            .getJSONObject("content")
+            .put("packageName", "other.app")
+        val selection = UiScope.select(scope, unavailable.getJSONArray("windows").objects())
+        when (selection) {
+            is UiScope.Failure -> selection.recordInObservation(unavailable)
+            is UiScope.Selected -> error("The requested package must be absent")
+        }
+        val signals = UiSignals(1, "androidctl")
+        val sample = UiSample(unavailable, UiCheck(signals, signals.beforeCheck(null)))
+        val budget = UiBudget(5000) { 0L }
+        val error = assertThrows(Rejected::class.java) { wait.observe(sample, budget) }
+        assertEquals("scopeMismatch", error.code)
+        assertTrue(wait.observationFailed(error, sample.selectionFailure).retryable)
+        val ready = tree(node("ready", "Ready")).put("selectionScope", scope).put("sequence", 2)
+        assertEquals(Outcome.DONE, wait.observe(UiSample(ready, sample.check), budget).getString("result"))
     }
 
     @Test fun aLateCompleteSampleCannotTurnTheExplicitWaitIntoDone() {

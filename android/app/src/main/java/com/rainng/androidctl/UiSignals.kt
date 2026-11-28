@@ -14,11 +14,10 @@ internal class UiSample(
     val observation: JSONObject,
     val check: UiCheck,
 ) {
-    val scopeUnknown: Boolean get() = observation.optJSONObject("treeProblem")?.text("code") == "scopeUnknown"
+    val selectionFailure: UiScope.Failure? get() = UiScope.failure(observation)
 
     fun requireScope(): JSONObject {
-        val issue = observation.optJSONObject("treeProblem")
-        if (scopeUnknown) throw Rejected("scopeUnknown", requireNotNull(issue).getString("message"))
+        selectionFailure?.let { throw it.rejection(observation) }
         return observation
     }
 }

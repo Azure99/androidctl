@@ -74,7 +74,7 @@ def build_distributions(paths: ReleasePaths) -> tuple[PackageArtifacts, str]:
         candidate_source = Path(temporary)
         for name in ("pyproject.toml", "VERSION", "README.md", "LICENSE"):
             shutil.copy2(repo_root / name, candidate_source / name)
-        for name in ("androidctl/src/androidctl", "skills/androidctl"):
+        for name in ("androidctl/src/androidctl", "skills/androidctl", "contract"):
             shutil.copytree(
                 repo_root / name,
                 candidate_source / name,

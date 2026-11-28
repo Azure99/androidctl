@@ -63,7 +63,7 @@ class UiWindowObservationTest {
         after.getJSONArray("windows").put(window(2))
         after.remove("nodes")
         after.remove("scope")
-        after.put("treeProblem", json("code" to "scopeUnknown", "message" to "No unique active window"))
+        UiScope.Failure.MULTIPLE_OPERATING_WINDOWS.recordInObservation(after)
         val change = ObservedChange.compare(before, after)
         assertEquals("changed", change.getString("state"))
         assertEquals("changed", change.getJSONObject("windows").getString("state"))
