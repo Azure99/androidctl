@@ -98,7 +98,7 @@ def test_unknown_clear_displays_call_and_empty_basis(tmp_path, monkeypatch):
     assert captured == ["clipboard.clear"]
     assert result["result"] == "UNKNOWN"
     response, _ = invoke(tmp_path, ["clipboard", "clear"], as_json=False)
-    receipt = parse_result_line(response.stdout)
+    receipt = parse_result_line(response.stdout, include_details=True)
     assert receipt["write"]["callReturned"] is True
     assert receipt["readback"]["verification"] == "unobservable"
     assert "emptyBasis" in receipt["readback"]
@@ -125,7 +125,7 @@ def test_get_default_displays_structure_omissions_and_safe_text(tmp_path, monkey
 
     monkeypatch.setattr(ui_client.UiClient, "call", call)
     response, _ = invoke(tmp_path, ["clipboard", "get"], as_json=False)
-    receipt = parse_result_line(response.stdout)
+    receipt = parse_result_line(response.stdout, include_details=True)
     assert receipt["clipboard"] == "content"
     assert "structure is incomplete" in receipt["clipboardReason"]
     for text in (
@@ -179,7 +179,7 @@ def test_get_unavailable_keeps_its_reason_without_sampling_objects(
 
     monkeypatch.setattr(ui_client.UiClient, "call", call)
     response, _ = invoke(tmp_path, ["clipboard", "get"], as_json=False)
-    receipt = parse_result_line(response.stdout)
+    receipt = parse_result_line(response.stdout, include_details=True)
     assert receipt["clipboard"] == "unavailable"
     assert receipt["clipboardReason"] == expected_reason
     assert "read" not in receipt

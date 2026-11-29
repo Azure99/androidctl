@@ -163,47 +163,65 @@ OPEN_ACTIONS = {
     "open-multiple-match",
     "open-unmatched",
     "open-pending",
-    "open-move-existing",
-    "open-unexpected-task-move",
     "open-permission-prompt",
     "open-permission-prompt-virtual",
     "open-permission-error-recovered",
     "open-permission-error-recovered-virtual",
-    "open-permission-error-unexpected-task-move",
 }
 SESSION_CLOSE_ACTIONS = {
-    "session-close-discard": ("done", 0, True),
-    "session-close-returned": ("done", 0, True),
-    "session-close-partial": ("failed", 1, False),
-    "session-close-inspectionFailed": ("not sent", 2, False),
+    "session-close-returned": "done",
+    "session-close-call-returned": "done",
+    "session-close-partial": "failed",
+    "task-return-listener-unknown-close": "done",
+}
+WORK_TASK_ACTIONS = {
+    "open-borrowed",
+    "open-created-multiple-task",
+    "snapshot-main-protection",
+    "click-task-left-work-display",
+}
+TASK_RETURN_STATUS_ACTIONS = {
+    "task-return-pending-status",
+    "task-return-terminal-status",
+}
+TASK_RETURN_SESSION_ACTIONS = {
+    "task-return-pending-open",
+    "task-visibility-warning-open",
+}
+SESSION_PROTECTION_ACTIONS = {
+    "session-open-event-protection",
+    "session-open-command-protection",
 }
 
 COMPOUND_EXPECTED = {
     "ordinary-write": (
         "done",
         0,
-        ['fill: done; fill=done, verification="matches"'],
+        ['fill: done; ref=e7; fill=done, verification="matches"'],
     ),
     "no-op-fill-submit-not-sent": (
         "not sent",
         2,
         [
-            "fill: not sent; code=stale; subject=ref; dispatchStarted=false; "
+            "fill: not sent; Original field is stale; code=stale; "
+            "subject=ref; ref=e7; "
+            "dispatchStarted=false; "
             "focus=done, sent=false; "
-            'fill=done, sent=false, verification="matches"; submit=not sent, '
-            'reason="Original field is stale", sent=false'
+            'fill=done, sent=false, verification="matches"; '
+            'submit=not sent, reason="Original field is stale", sent=false',
+            "subject=ref",
         ],
     ),
     "ime-done": (
         "done",
         0,
-        ['fill: done; fill=done, verification="matches"; submit=done'],
+        ['fill: done; ref=e7; fill=done, verification="matches"; submit=done'],
     ),
     "enter-done": (
         "done",
         0,
         [
-            'fill: done; fill=done, verification="matches"; '
+            'fill: done; ref=e7; fill=done, verification="matches"; '
             "submit=done, action=key, key=enter",
             'Requested: {"target":{"ref":"e7"},"action":"fill","submit":true}',
             'Resolved: {"method":"original","target":{"ref":"e7","role":"textbox",'
@@ -220,13 +238,34 @@ COMPOUND_EXPECTED = {
 }
 
 ACTION_EXPECTED = {
-    "plain-click": ("done", 0, ["click: done"]),
+    "snapshot-empty-work-display": (
+        "not sent",
+        2,
+        [
+            "snapshot: not sent; No app is open on the work display.; "
+            "code=workDisplayEmpty; Open an app first.; "
+            'snapshotProblem={"code":"workDisplayEmpty","message":"No app is '
+            'open on the work display."}',
+            'snapshotProblem={"code":"workDisplayEmpty","message":"No app is '
+            'open on the work display."}',
+        ],
+    ),
+    "snapshot-absent-window": (
+        "not sent",
+        2,
+        [
+            "snapshot: not sent; Requested window 1 is not in the target display's "
+            "current window list.; code=scopeMismatch; Adjust the requested window "
+            "or package."
+        ],
+    ),
+    "plain-click": ("done", 0, ["click: done; ref=e7"]),
     "platform-false": (
         "failed",
         1,
         [
             "click: failed; Platform returned false for the requested action; "
-            "dispatchStarted=true"
+            "dispatchStarted=true; ref=e7"
         ],
     ),
     "selector-click": ("done", 0, ["click: done; ref=e7"]),
@@ -238,14 +277,15 @@ ACTION_EXPECTED = {
             "dispatchStarted=true; "
             'snapshotError="Request budget exhausted before snapshot delivery"; '
             "Do not repeat automatically; "
-            "first check the effect with read-only observations"
+            "first check the effect with read-only observations",
+            'snapshotError="Request budget exhausted before snapshot delivery"',
         ],
     ),
     "suggested-row-matches": (
         "done",
         0,
         [
-            'check: done; verification="matches"; '
+            'check: done; ref=e20; verification="matches"; '
             'actualValue="true"; checkedModel="binary"',
             'Requested: {"target":{"ref":"e7"},"action":"check"}',
             'Resolved: {"method":"signature","target":{"ref":"e12","role":"text",'
@@ -260,7 +300,7 @@ ACTION_EXPECTED = {
         2,
         [
             "scroll: not sent; Request budget exhausted; code=timeout; "
-            "dispatchStarted=false; route=down→page-down",
+            "dispatchStarted=false; route=down→page-down; ref=e30",
         ],
     ),
 }
@@ -324,7 +364,7 @@ WAIT_EXPECTED = {
         [
             "wait: not sent; Screen change requires the published observation "
             "selection scope; "
-            "code=scopeMismatch"
+            "code=scopeMismatch; Adjust the requested window or package."
         ],
     ),
 }
@@ -337,7 +377,8 @@ WAIT_EXPECTED.update(
             [
                 "wait: not sent; Wait condition must not be empty; "
                 "for example, --contains Ready; "
-                "code=arguments; argument=condition"
+                "code=arguments; argument=condition",
+                "argument=condition",
             ],
         ),
         "selector-static": (
@@ -368,8 +409,9 @@ FILE_FAILURE_EXPECTED = {
         "UNKNOWN",
         3,
         [
-            "push: UNKNOWN; job=f3; Publication interrupted; code=workerFailure",
-            "Do not repeat automatically; inspect the current job or device.",
+            "push: UNKNOWN; job=f3; Publication interrupted; code=workerFailure; "
+            "Do not repeat automatically; inspect the current job or device. "
+            "The original job can be queried only while the same Worker is running.",
         ],
     ),
     "publication-rejected": (
@@ -411,6 +453,10 @@ FILE_FAILURE_EXPECTED = {
             | KEY_ACTIONS
             | OPEN_ACTIONS
             | SESSION_CLOSE_ACTIONS.keys()
+            | WORK_TASK_ACTIONS
+            | TASK_RETURN_STATUS_ACTIONS
+            | TASK_RETURN_SESSION_ACTIONS
+            | SESSION_PROTECTION_ACTIONS
             | {
                 "explicit-action-id",
                 "explicit-action-label",
@@ -777,8 +823,11 @@ def test_host_renders_device_compound_results_without_losing_steps(name, capsys)
     assert result.exit_code() == expected_exit
     ui_output.result_line(result, "fill", Output())
     lines = capsys.readouterr().out.splitlines()
-    assert_json(parse_result_line(expected_lines[0]), parse_result_line(lines[0]))
-    assert lines[1:] == expected_lines[1:]
+    assert_json(
+        parse_result_line(expected_lines[0]),
+        parse_result_line("\n".join(lines), include_details=True),
+    )
+    assert lines[6:] == expected_lines[1:]
     assert_json(original, result.wire())
 
 
@@ -800,8 +849,11 @@ def test_host_consumes_device_action_facts_including_pending_responses(name, cap
     assert result.exit_code() == expected_exit
     ui_output.result_line(result, result.command, Output())
     lines = capsys.readouterr().out.splitlines()
-    assert_json(parse_result_line(expected_lines[0]), parse_result_line(lines[0]))
-    assert lines[1:] == expected_lines[1:]
+    assert_json(
+        parse_result_line(expected_lines[0]),
+        parse_result_line("\n".join(lines), include_details=True),
+    )
+    assert lines[6:] == expected_lines[1:]
     assert_json(original, result.wire())
 
 
@@ -911,7 +963,7 @@ def test_host_preserves_coordinate_admission_failure_before_dispatch(
     assert "inputTarget" not in result.data
     assert "gesture" not in result.data
     ui_output.result_line(result, result.command, Output())
-    receipt = parse_result_line(capsys.readouterr().out)
+    receipt = parse_result_line(capsys.readouterr().out, include_details=True)
     assert receipt["code"] == code
     assert receipt["dispatchStarted"] is False
     assert "inputTarget" not in receipt
@@ -936,10 +988,13 @@ def test_host_consumes_device_wait_predicates_without_action_facts(name, capsys)
     ui_output.result_line(result, "wait", Output())
     lines = capsys.readouterr().out.splitlines()
     if expected_lines:
-        assert_json(parse_result_line(expected_lines[0]), parse_result_line(lines[0]))
-        assert lines[1:] == expected_lines[1:]
+        assert_json(
+            parse_result_line(expected_lines[0]),
+            parse_result_line("\n".join(lines), include_details=True),
+        )
+        assert lines[6:] == expected_lines[1:]
     else:
-        receipt = parse_result_line(lines[0])
+        receipt = parse_result_line("\n".join(lines), include_details=True)
         assert receipt["command"] == "wait"
         assert receipt["result"] == expected_result
         printed = receipt["match"]
@@ -966,7 +1021,10 @@ def test_host_consumes_device_wait_predicates_without_action_facts(name, capsys)
         assert predicate["baselineFinishedMs"] == 1000
         assert predicate["baselineAgeMs"] == 500
         assert predicate["baselineComputedAtMs"] == 1500
-        assert parse_result_line(lines[0])["match"]["change"] == predicate["change"]
+        assert (
+            parse_result_line("\n".join(lines), include_details=True)["match"]["change"]
+            == predicate["change"]
+        )
     assert_json(original, result.wire())
 
 
@@ -1017,7 +1075,12 @@ def test_host_renders_device_file_failure_facts(name, capsys):
     with pytest.raises(typer.Exit) as stopped:
         job_commands.show(result, {}, False, Output(), device=None, session=None)
     assert stopped.value.exit_code == expected_exit
-    assert capsys.readouterr().out.splitlines() == expected_lines
+    text = capsys.readouterr().out
+    assert_json(
+        parse_result_line(expected_lines[0]),
+        parse_result_line(text, include_details=True),
+    )
+    assert text.splitlines()[6:-1] == expected_lines[1:]
     assert_json(original, result.wire())
 
 
@@ -1027,9 +1090,9 @@ def test_host_consumes_production_context_without_replacing_execution_facts(
 ):
     result = Result.model_validate(ACTION_RESULTS[name]["response"])
     original = result.wire()
-    ui_output.result_line(result, result.command, Output())
+    ui_output.result_line(result, result.command, Output(), observation_visible=True)
     text = capsys.readouterr().out
-    receipt = parse_result_line(text)
+    receipt = parse_result_line(text, include_details=True)
     if name == "fill-original-effect":
         assert result.result == "done"
         assert result.data["fill"]["data"]["verification"] == "matches"
@@ -1047,7 +1110,8 @@ def test_host_consumes_production_context_without_replacing_execution_facts(
         }.items():
             assert result.data["observedChange"][field] == expected
             assert field not in receipt
-        assert receipt["change"].startswith("unsettled at content,field:text")
+        assert receipt["change"].startswith("unsettled")
+        assert " at content" not in receipt["change"]
         assert 'actualValue="New"' in receipt["fill"]
         assert "effect" not in receipt
     elif name == "fill-relocated-submit":
@@ -1075,7 +1139,10 @@ def test_host_consumes_production_context_without_replacing_execution_facts(
         assert result.data["submit"]["result"] == "not sent"
         assert result.data["submit"]["data"]["sent"] is False
         assert "requested text is in focused new" in text
-        assert receipt["next"] == "ime new"
+        next_slot = next(
+            line for line in text.splitlines() if line.startswith("next: ")
+        )
+        assert "ime new" in next_slot
     elif name == "ref-repair-refused":
         assert result.result == "not sent"
         assert result.data["freshRepair"] is True
@@ -1091,6 +1158,8 @@ def test_host_consumes_production_context_without_replacing_execution_facts(
     else:
         assert result.result == "not sent"
         assert result.error.code == "ambiguous"
+        if result.command == "fill":
+            assert 'fill=not sent, reason="Original ref signature' in text
         assert "candidate ref=candidate1" in text
         assert text.count("candidate ref=candidate1") == 1
         assert "candidates omitted" in text
@@ -1113,7 +1182,7 @@ def test_host_consumes_directory_only_screen_change_as_a_current_predicate(capsy
     assert predicate["baselineComputedAtMs"] == 1500
     ui_output.result_line(result, "wait", Output())
     text = capsys.readouterr().out
-    printed = parse_result_line(text)["match"]
+    printed = parse_result_line(text, include_details=True)["match"]
     assert printed["change"] == predicate["change"]
     assert "sequence" not in printed
 
@@ -1137,7 +1206,7 @@ def test_host_consumes_window_absence_and_generic_not_applicable_tree(capsys):
     }
     assert "snapshotError" not in result.data
     ui_output.result_line(result, "wait", Output())
-    printed = parse_result_line(capsys.readouterr().out)["match"]
+    printed = parse_result_line(capsys.readouterr().out, include_details=True)["match"]
     assert printed["basis"] == predicate["basis"]
     assert printed["windowId"] == predicate["windowId"]
     assert "sequence" not in printed
@@ -1159,7 +1228,7 @@ def test_scroll_until_real_wire_keeps_search_and_step_facts(name, capsys):
     original = result.wire()
     ui_output.result_line(result, result.command, Output())
     text = capsys.readouterr().out
-    receipt = parse_result_line(text)
+    receipt = parse_result_line(text, include_details=True)
     assert receipt["completedSteps"] == count
     if expected == "done" and result.data["stopReason"] == "found":
         assert all(field not in receipt for field in ("direction", "container", "stop"))
@@ -1225,7 +1294,7 @@ def test_text_key_wire_keeps_actual_progress(name, capsys):
     before = result.wire()
     ui_output.result_line(result, request["command"], Output())
     text = capsys.readouterr().out
-    receipt = parse_result_line(text)
+    receipt = parse_result_line(text, include_details=True)
     assert ("keys" in receipt) is (result.result != "done")
     if name.startswith("type"):
         assert "Aa" not in text
@@ -1271,7 +1340,7 @@ def test_clipboard_wire_preserves_structure_current_admission_and_write_receipts
     before = result.wire()
     ui_output.result_line(result, result.command, Output(), observed=False)
     text = capsys.readouterr().out
-    receipt = parse_result_line(text)
+    receipt = parse_result_line(text, include_details=True)
     assert "snapshot" not in text
     assert "capture" not in result.data
     assert "snapshotError" not in result.data
@@ -1313,7 +1382,7 @@ def test_open_wire_keeps_requested_resolution_launch_and_landing_separate(name, 
     before = result.wire()
     ui_output.result_line(result, "open", Output())
     text = capsys.readouterr().out
-    receipt = parse_result_line(text)
+    receipt = parse_result_line(text, include_details=True)
     data = result.data
     assert ("handler" in receipt) is (result.result != "done")
     if name == "open-resolver":
@@ -1328,8 +1397,6 @@ def test_open_wire_keeps_requested_resolution_launch_and_landing_separate(name, 
             "open-landing-error",
             "open-unmatched",
             "open-pending",
-            "open-unexpected-task-move",
-            "open-permission-error-unexpected-task-move",
         }
         assert result.result == ("UNKNOWN" if unknown else "done")
         assert result.exit_code() == (3 if unknown else 0)
@@ -1367,15 +1434,7 @@ def test_open_wire_keeps_requested_resolution_launch_and_landing_separate(name, 
             else:
                 assert "permissionPromptError" not in receipt
             assert "landingError" not in data
-        if name in {
-            "open-unexpected-task-move",
-            "open-permission-error-unexpected-task-move",
-        }:
-            assert result.error.code == "unexpectedTaskMove"
-            assert data["taskMovement"]["unexpectedTasks"]
-            assert "taskMovement" in receipt
-            assert "The launch already happened. Do not repeat it" in text
-        elif name == "open-pending":
+        if name == "open-pending":
             assert data["landing"]["state"] == "pending"
         elif name == "open-landing-error":
             assert data["landing"]["state"] == "unknown"
@@ -1402,7 +1461,6 @@ def test_open_wire_keeps_requested_resolution_launch_and_landing_separate(name, 
                     if name
                     in {
                         "open-virtual",
-                        "open-move-existing",
                         "open-permission-prompt-virtual",
                         "open-permission-error-recovered-virtual",
                     }
@@ -1410,84 +1468,198 @@ def test_open_wire_keeps_requested_resolution_launch_and_landing_separate(name, 
                 )
                 for task in tasks
             )
-        if name == "open-move-existing":
-            assert data["requested"]["moveExisting"] is True
-            assert data["preflight"]["bypassedWithMoveExisting"] is True
-            assert data["taskMovement"]["movedTasks"]
-            assert "taskMovement" in receipt
-            assert "preflight" not in receipt
     assert result.wire() == before
 
 
 @pytest.mark.parametrize("name", sorted(SESSION_CLOSE_ACTIONS))
-def test_session_close_wire_keeps_disposition_and_task_return_results(name, capsys):
+def test_session_close_wire_keeps_each_task_outcome(
+    name: str, capsys: pytest.CaptureFixture[str]
+) -> None:
     sample = ACTION_RESULTS[name]
-    assert sample["request"]["command"] == "session.close"
-    state = name.removeprefix("session-close-")
-    expected_args = {"discardTasks": True} if state == "discard" else {}
-    assert sample["request"]["args"] == expected_args
+    assert sample["request"] == {"command": "session.close", "args": {}}
     result = Result.model_validate(sample["response"])
-    expected_result, expected_exit, destroyed = SESSION_CLOSE_ACTIONS[name]
     assert result.command == "session close"
-    assert result.result == expected_result
-    assert result.exit_code() == expected_exit
-    assert result.data["target"] == (
-        None if destroyed else {"kind": "virtual", "displayId": 7}
-    )
-    disposition = result.data["taskDisposition"]
-    assert disposition["state"] == state
-    assert disposition["displayId"] == 7
-    assert disposition["destroyed"] is destroyed
-    for field in (
-        "rescueTasks",
-        "disposableTasks",
-        "returnedTasks",
-        "unreturnedTasks",
-    ):
-        assert isinstance(disposition[field], list)
-    if state == "inspectionFailed":
-        assert disposition["inspectionError"]
-        assert disposition["rescueTasks"] == disposition["disposableTasks"] == []
-    else:
-        assert [task["taskId"] for task in disposition["rescueTasks"]] == [9]
-        assert disposition["rescueTasks"][0]["source"] == "moved"
-        assert disposition["rescueTasks"][0]["displayId"] == 7
-        assert [task["taskId"] for task in disposition["disposableTasks"]] == [12]
-        assert "source" not in disposition["disposableTasks"][0]
-    if state == "returned":
-        assert [task["taskId"] for task in disposition["returnedTasks"]] == [9]
-        assert disposition["returnedTasks"][0]["displayId"] == 0
-        assert disposition["returnedTasks"][0]["source"] == "moved"
-    else:
-        assert disposition["returnedTasks"] == []
-    if state == "partial":
-        assert [task["taskId"] for task in disposition["unreturnedTasks"]] == [9]
-        assert disposition["unreturnedTasks"][0]["returnError"]
-        assert disposition["unreturnedTasks"][0]["source"] == "moved"
-    else:
-        assert disposition["unreturnedTasks"] == []
+    assert result.result == SESSION_CLOSE_ACTIONS[name]
+    assert result.exit_code() == (1 if name == "session-close-partial" else 0)
     before = result.wire()
     cli.render_summary(result, Output())
     text = capsys.readouterr().out
-    line = next(
-        line for line in text.splitlines() if line.startswith("taskDisposition=")
-    )
-    if result.result == "done" and state in {"clear", "returned", "discard"}:
-        assert f"state={state}" in line
-        assert f"displayId={disposition['displayId']}" in line
-        assert "destroyed=" + json.dumps(destroyed) in line
-        for category in (
-            "rescueTasks",
-            "disposableTasks",
-            "returnedTasks",
-            "unreturnedTasks",
-        ):
-            assert f"{category}={len(disposition[category])}" in line
-        assert "taskId" not in line
+    tasks = result.data["taskResults"]
+    assert parse_result_line(text, include_details=True)["taskResults"] == tasks
+    for task in tasks:
+        assert task["origin"] in {"created", "borrowed", "pulledIn", "unknown"}
+        assert task["handledAs"] in {"agent", "user"}
+        assert task["appName"] is None or isinstance(task["appName"], str)
+        if task["returnConfirmed"]:
+            assert task["returnEvidence"] in {
+                "observed",
+                "callReturned",
+                "movedOutsideProduct",
+                "removed",
+            }
+            assert "returnError" not in task
+        else:
+            assert "returnEvidence" not in task
+            assert task["returnError"]["message"]
+    if name == "task-return-listener-unknown-close":
+        assert tasks
+        for task in tasks:
+            assert task["origin"] == "unknown"
+            assert task["handledAs"] == "user"
+            assert task["destination"] == "mainBottom"
+            assert task["returnConfirmed"] is True
+            assert task["appName"] == "Fixture Notes"
+    assert result.wire() == before
+
+
+@pytest.mark.parametrize("name", sorted(WORK_TASK_ACTIONS))
+def test_work_task_wire_reports_borrowing_protection_and_departure(
+    name: str, capsys: pytest.CaptureFixture[str]
+) -> None:
+    sample = ACTION_RESULTS[name]
+    result = Result.model_validate(sample["response"])
+    before = result.wire()
+    ui_output.result_line(result, sample["request"]["command"], Output())
+    text = capsys.readouterr().out
+    if name == "open-borrowed":
+        assert result.data["taskAction"]["kind"] == "borrow"
+        assert result.data["taskAction"]["origin"] == "borrowed"
+        assert result.data["taskAction"]["handledAs"] == "user"
+        assert "taskAction=" in text
+    elif name == "open-created-multiple-task":
+        assert result.result == "done"
+        assert result.exit_code() == 0
+        assert result.data["taskAction"]["kind"] == "start"
+        assert (
+            parse_result_line(text, include_details=True)["taskAction"]
+            == result.data["taskAction"]
+        )
+    elif name == "snapshot-main-protection":
+        returned = result.data["mainProtection"]["returned"]
+        assert returned
+        assert all(task["returnEvidence"] for task in returned)
+        assert "confirmed the reported tasks returned" in text
     else:
-        assert json.loads(line.partition("=")[2]) == disposition
-    if state in {"partial", "inspectionFailed"}:
-        assert "--discard-tasks" in text
-    if disposition["disposableTasks"]:
-        assert ("Disposable tasks were destroyed" in text) is destroyed
+        assert result.result == "not sent"
+        assert result.error is not None
+        assert result.error.code == "taskLeftWorkDisplay"
+        assert result.data["taskMovement"]["leftTaskIds"]
+        assert result.data["uiRefsInvalidated"] is True
+        assert "Do not reopen it automatically" in text
+    assert result.wire() == before
+
+
+@pytest.mark.parametrize("name", sorted(SESSION_PROTECTION_ACTIONS))
+def test_session_open_wire_reports_registered_protection_before_work_continues(
+    name: str, capsys: pytest.CaptureFixture[str]
+) -> None:
+    sample = ACTION_RESULTS[name]
+    assert sample["request"]["command"] == "session.open"
+    assert sample["request"]["args"]["displayKind"] == "virtual"
+    result = Result.model_validate(sample["response"])
+    assert result.result == "done"
+    assert result.exit_code() == 0
+    before = result.wire()
+    cli.render_summary(result, Output())
+    text = capsys.readouterr().out
+    protection = result.data["mainProtection"]
+    assert parse_result_line(text, include_details=True)["mainProtection"] == protection
+    if name == "session-open-command-protection":
+        assert protection["mode"] == "commandOnly"
+        assert protection["listenerError"]
+        assert protection["message"] == (
+            "Main-screen protection is active only while a command is running."
+        )
+        assert protection["message"] in text
+    else:
+        assert protection["mode"] == "eventDriven"
+        assert protection["listenerError"] is None
+        assert "message" not in protection
+        assert "active only while a command is running" not in text
+    assert result.wire() == before
+
+
+@pytest.mark.parametrize("name", sorted(TASK_RETURN_STATUS_ACTIONS))
+def test_task_return_status_wire_preserves_schedule_terminal_and_visibility_facts(
+    name: str, capsys: pytest.CaptureFixture[str]
+) -> None:
+    sample = ACTION_RESULTS[name]
+    assert sample["request"] == {"command": "status", "args": {}}
+    result = Result.model_validate(sample["response"])
+    assert result.result == "done"
+    assert result.exit_code() == 0
+    before = result.wire()
+    Output().heading(result)
+    text = capsys.readouterr().out
+    data = result.data
+    for field in ("workDisplays", "finalHandlings", "taskVisibilityWarning"):
+        if not data[field] and field != "workDisplays":
+            assert field + "=" not in text
+            continue
+        assert parse_result_line(text, include_details=True)[field] == data[field]
+    assert isinstance(data["sampledAtElapsedMs"], int)
+    assert isinstance(data["sampledAtEpochMs"], int)
+    if name == "task-return-pending-status":
+        assert data["finalHandlings"] == []
+        display = data["workDisplays"][0]
+        assert display["initialAttemptCompleted"] is True
+        # The fixture samples this schedule at authorization end.
+        ended_at = data["sampledAtElapsedMs"]
+        assert display["nextRetryAtElapsedMs"] == ended_at + 10_000
+        assert display["finalHandlingAtElapsedMs"] == ended_at + 300_000
+        assert display["taskResults"][0]["appName"] == "Fixture Notes"
+        assert display["taskResults"][0]["returnConfirmed"] is False
+        assert "next return attempt at about" in text
+        assert "final handling at about" in text
+    else:
+        assert data["workDisplays"] == []
+        terminal = data["finalHandlings"][0]
+        assert terminal["acknowledgedAtElapsedMs"] is None
+        task = terminal["taskResults"][0]
+        assert task["appName"] == "Fixture Notes"
+        assert task["returnConfirmed"] is False
+        assert "displayIdBeforeFinalHandling" in task
+        assert task["handledAsBeforeFinalHandling"] == "user"
+        assert task["returnError"]["message"]
+        assert "onMain records the task's location; return is unconfirmed" in text
+        assert "next return attempt" not in text
+        assert "final handling at about" not in text
+    assert data["taskVisibilityWarning"] is None
+    assert result.wire() == before
+
+
+@pytest.mark.parametrize("name", sorted(TASK_RETURN_SESSION_ACTIONS))
+def test_task_return_session_wire_keeps_refusal_separate_from_residual_warning(
+    name: str, capsys: pytest.CaptureFixture[str]
+) -> None:
+    sample = ACTION_RESULTS[name]
+    assert sample["request"]["command"] == "session.open"
+    assert sample["request"]["args"]["displayKind"] == "main"
+    result = Result.model_validate(sample["response"])
+    before = result.wire()
+    cli.render_summary(result, Output())
+    text = capsys.readouterr().out
+    if name == "task-return-pending-open":
+        assert result.result == "not sent"
+        assert result.exit_code() == 2
+        assert result.error is not None
+        assert result.error.code == "taskReturnPending"
+        assert "code=taskReturnPending" in text
+        assert result.error.message in text
+        assert "Try again in about" in text
+    else:
+        assert result.result == "done"
+        assert result.exit_code() == 0
+        assert result.data["target"] == {"kind": "main", "displayId": 0}
+        warning = result.data["taskVisibilityWarning"]
+        assert warning["message"] in text
+        tasks = warning["taskResults"]
+        assert tasks
+        assert tasks[0]["appName"] == "Fixture Notes"
+        assert tasks[0]["returnConfirmed"] is False
+        assert (
+            parse_result_line(text, include_details=True)["taskVisibilityWarning"]
+            == warning
+        )
+        assert "Try again in" not in text
     assert result.wire() == before

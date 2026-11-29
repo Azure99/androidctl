@@ -18,11 +18,7 @@ internal class ActivityFixture(
             UiBudget(timeoutMs) { now },
         )
 
-    init {
-        if (target.kind == DisplayKind.VIRTUAL) run.lease.taskHistory = DisplayTaskHistory(5)
-    }
-
-    var prepared = PreparedActivity(Intent(), "video/mp4", handler, listOf(handler))
+    var prepared = PreparedActivity(RecordingActivityIntent(), "video/mp4", handler, listOf(handler))
     var code = 0
     var preparations = 0
     var startPreparations = 0
@@ -39,10 +35,12 @@ internal class ActivityFixture(
     var promptError: Exception? = null
     var promptReads = 0
     var afterStart: () -> Unit = {}
+    var beforeDispatch: () -> Unit = {}
     var duringObservation: () -> Unit = {}
     var duringLandingRead: () -> Unit = {}
     var duringPause: () -> Unit = {}
     var beforeLive = emptyList<LiveTaskFact>()
+    var afterTaskControllerCreated: (WorkTaskFixture) -> Unit = {}
     var afterLive = listOf(live())
 
     fun live(
@@ -62,8 +60,17 @@ internal class ActivityFixture(
             handler.copy(uid = uid),
         )
 
-    fun execute(ownPackage: String = "controller.app"): JSONObject =
-        ActivityLaunch(
+    fun execute(ownPackage: String = "controller.app"): JSONObject {
+        if (run.lease.target.kind == DisplayKind.VIRTUAL) {
+            val tasks = WorkTaskFixture()
+            tasks.tasks = beforeLive
+            tasks.readTasks = { if (starts == 0) beforeLive else afterLive }
+            tasks.afterMove = { beforeLive = tasks.tasks }
+            tasks.afterRead = { taskError?.let { throw it } }
+            run.lease.taskController = tasks.controller(now = { now })
+            afterTaskControllerCreated(tasks)
+        }
+        return ActivityLaunch(
             run,
             ownPackage,
             object : ActivityPlatform {
@@ -73,12 +80,12 @@ internal class ActivityFixture(
                     return prepared
                 }
 
-                override fun liveTasks(): List<LiveTaskFact> {
+                override fun readTasksAndProtectMain(): List<LiveTaskFact> {
                     liveReads++
                     taskError?.let { throw it }
                     if (starts == 0) return beforeLive
                     duringLandingRead()
-                    return afterLive
+                    return run.lease.taskController?.readTasksAndProtectMain(run) ?: afterLive
                 }
 
                 override fun permissionPrompts(): List<ActivityInfoFact> {
@@ -108,10 +115,25 @@ internal class ActivityFixture(
                 duringPause()
                 now += minOf(UiBudget.SAMPLE_MS, run.budget.remaining())
             },
-        ) { run.begin(it) }.perform { result, until ->
+        ) {
+            beforeDispatch()
+            run.begin(it)
+        }.perform { result, until ->
             observations++
             observationUntil = until
             duringObservation()
             result
         }
+    }
+}
+
+internal class RecordingActivityIntent : Intent() {
+    private var appliedFlags = 0
+
+    override fun addFlags(flags: Int): Intent {
+        appliedFlags = appliedFlags or flags
+        return this
+    }
+
+    override fun getFlags(): Int = appliedFlags
 }

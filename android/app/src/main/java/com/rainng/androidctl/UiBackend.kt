@@ -13,6 +13,7 @@ import android.view.accessibility.AccessibilityWindowInfo
 import org.json.JSONObject
 import java.util.concurrent.Executor
 import java.util.concurrent.Executors
+import java.util.concurrent.Future
 import java.util.concurrent.TimeUnit
 
 @SuppressLint("PrivateApi", "SoonBlockedPrivateApi") // Shizuku worker accesses the platform automation backend.
@@ -23,12 +24,23 @@ internal class UiBackend(
     private val workerId: String,
     private val executor: Executor = Executors.newSingleThreadExecutor { Thread(it, "androidctl-ui") },
     actionAccess: UiActionAccess? = null,
-    private val expiryTasks: (Context) -> List<LiveTaskFact> = { liveActivityTasks(it) {} },
+    private val taskReturnEvent: (String, JSONObject) -> Unit = { _, _ -> },
+    acquireTaskReturnPower: () -> TaskReturnPower = { AndroidTaskReturnPower(context.createPackageContext("com.android.shell", 0)) },
+    returnCoordinator: TaskReturnCoordinator? = null,
+    private val readDeviceFacts: () -> JSONObject = { deviceFacts(context) },
+    private val acquireMainPower: (Lease) -> Unit = { lease ->
+        val power = DisplayPowerLock(context.createPackageContext("com.android.shell", 0), Display.DEFAULT_DISPLAY)
+        power.acquire()
+        lease.mainPower = power
+    },
 ) {
-    private var automation: UiAutomation? = null
-    private var connectionCleanup: AutomationCleanup? = null
-    private var platform: AccessibilityConnection? = null
+    @Volatile private var automation: UiAutomation? = null
+
+    @Volatile private var connectionCleanup: AutomationCleanup? = null
+
+    @Volatile private var platform: AccessibilityConnection? = null
     private var generation = 0
+    private var taskInvalidation = 0L
     val snapshots = UiSnapshot()
     val actionAccess: UiActionAccess = actionAccess ?: AndroidUiActionAccess(this)
     val delivery = UiDelivery(sessions, workerId)
@@ -45,6 +57,7 @@ internal class UiBackend(
     private val publication = UiPublication(this, sessions, visuals)
     private val notifications = NotificationOperations()
     val targets = TargetManagement(this, sessions, executor)
+    val taskReturns = returnCoordinator ?: TaskReturnCoordinator(acquireTaskReturnPower, taskReturnEvent)
 
     private val pendingCleanup = mutableListOf<PendingUiCleanup>()
     val cleanupFailure: String? get() = cleanupStatus().failure
@@ -74,7 +87,9 @@ internal class UiBackend(
         target: JSONObject,
     ): JSONObject = visuals.touch(run, target)
 
-    fun deviceFacts(): JSONObject = deviceFacts(context)
+    fun deviceFacts(): JSONObject = readDeviceFacts()
+
+    fun holdMainDisplayPower(lease: Lease) = acquireMainPower(lease)
 
     fun targetFacts(run: UiRun): JSONObject = deviceFacts(context, run.lease.target.displayId)
 
@@ -84,10 +99,7 @@ internal class UiBackend(
     ) {
         val main = deviceFacts()
         if (run.lease.target.kind == DisplayKind.VIRTUAL) {
-            mainReadyForWorkDisplay(main)
-            if (targetFacts(run).optInt("displayState", -1) != android.view.Display.STATE_ON) {
-                throw Rejected("inputUnavailable", "Work display must be ON before target input")
-            }
+            checkNotNull(run.lease.target.stream).requireInputReady(main, targetFacts(run))
         } else {
             val simpleLock =
                 allowSimpleLockSwipe &&
@@ -96,7 +108,7 @@ internal class UiBackend(
                     !main.optBoolean("deviceLocked", true)
             inputReady(if (simpleLock) copy(main).put("keyguardShowing", false) else main)
         }
-        current(run)
+        checkCurrentAndInvalidateReferences(run)
     }
 
     fun capabilities(owner: SessionOwner?): JSONObject =
@@ -119,8 +131,14 @@ internal class UiBackend(
         val run = UiRun(command, lease, args, budget)
         executor.execute {
             try {
-                current(run)
+                checkCurrentAndInvalidateReferences(run)
                 sessions.requireCleanUi()
+                lease.target.stream?.requireAdmissionReady(deviceFacts())
+                val invalidate = lease.taskController?.beginCommand(run) == true
+                if (invalidate) {
+                    snapshots.close(platform?.signals)
+                    visuals.invalidateInput()
+                }
                 if (run.command !in RpcMethods.UI_READ_ONLY) {
                     run.eventStart = platform?.signals?.cursor()
                     run.listenedBeforeStart = run.eventStart != null
@@ -130,6 +148,10 @@ internal class UiBackend(
                 }
                 perform(run)
             } catch (error: Exception) {
+                if ((error as? Rejected)?.code == "taskLeftWorkDisplay") {
+                    snapshots.close(platform?.signals)
+                    visuals.invalidateInput()
+                }
                 if (ImageRegion.requested(run.command, run.args) || run.command in ClipboardMethods.commands) {
                     run.remember(run.failure(error))
                 } else if (run.command in NotificationMethods.commands) {
@@ -144,6 +166,11 @@ internal class UiBackend(
                     finish(run, run.failure(error))
                 }
             } finally {
+                try {
+                    lease.taskController?.endCommand(run)
+                } catch (error: Exception) {
+                    run.remember(run.failure(error))
+                }
                 cleanupFailure?.let(run::recordCleanup)
                 sessions.finished(resource)
                 run.finished.countDown()
@@ -229,7 +256,7 @@ internal class UiBackend(
             ClipboardOperations(
                 run,
                 AndroidClipboardAccess(context),
-                { current(run) },
+                { checkCurrentAndInvalidateReferences(run) },
                 { pending -> dispatch(run, pending) },
             ).execute { HiddenApi.currentUser.invoke(null) as Int }
             return
@@ -238,9 +265,9 @@ internal class UiBackend(
             val result =
                 notifications.execute(
                     run,
-                    { current(run) },
+                    { checkCurrentAndInvalidateReferences(run) },
                     { HiddenApi.currentUser.invoke(null) as Int },
-                    operation = { read -> readNotifications(run, { current(run) }, read) },
+                    operation = { read -> readNotifications(run, { checkCurrentAndInvalidateReferences(run) }, read) },
                 )
             finish(run, result)
             return
@@ -324,9 +351,25 @@ internal class UiBackend(
             json("state" to "unavailable", "reason" to error.code).toString()
         }
 
-    fun current(run: UiRun) {
+    fun checkCurrentAndInvalidateReferences(run: UiRun) {
         run.budget.check()
         sessions.requireCurrent(run.lease)
+        try {
+            val invalidation = run.lease.taskController?.checkCommandTarget(run) ?: return
+            if (invalidation != taskInvalidation) {
+                snapshots.close(platform?.signals)
+                visuals.invalidateInput()
+                run.observation = null
+                taskInvalidation = invalidation
+            }
+        } catch (error: Rejected) {
+            if (error.code == "taskLeftWorkDisplay") {
+                snapshots.close(platform?.signals)
+                visuals.invalidateInput()
+                run.observation = null
+            }
+            throw error
+        }
     }
 
     fun awaitNextCheck(
@@ -359,7 +402,13 @@ internal class UiBackend(
         run: UiRun,
         pending: JSONObject?,
     ) {
-        current(run)
+        checkCurrentAndInvalidateReferences(run)
+        rememberDispatchBaseline(run)
+        run.begin(pending)
+    }
+
+    /** Captures the cached observation before the first task move or input mutation. */
+    fun rememberDispatchBaseline(run: UiRun) {
         if (!run.dispatchStarted) {
             run.beforeSequence = snapshots.tree?.getLong("sequence")
             if (UiPostAction.waitsForFirstTree(run)) {
@@ -376,7 +425,6 @@ internal class UiBackend(
                     }
             }
         }
-        run.begin(pending)
     }
 
     fun dispatchInput(
@@ -453,7 +501,7 @@ internal class UiBackend(
         var sampled: List<AccessibilityWindowInfo>? = null
         return try {
             if (run.budget.currentTime() >= deadline.until) throw Rejected("snapshotBudget", "Snapshot budget exhausted")
-            current(run)
+            checkCurrentAndInvalidateReferences(run)
             connect(run)
             if (run.budget.currentTime() >= deadline.until) throw Rejected("snapshotBudget", "Snapshot budget exhausted")
             val connected = requireNotNull(platform)
@@ -466,6 +514,7 @@ internal class UiBackend(
                     run.budget.sampleDeadline(it.observeWindows(run.beforeWindowIdentity ?: before, directory, scope))
                 } ?: deadline
             if (run.budget.currentTime() >= selectedDeadline.until) throw Rejected("snapshotBudget", "Snapshot budget exhausted")
+            val workDisplayTasks = run.lease.taskController?.currentCommandTasks(run)
             val collector =
                 TreeCollector(
                     sampled,
@@ -475,6 +524,7 @@ internal class UiBackend(
                     selectedDeadline,
                     connected.collection(run.budget, selectedDeadline.until),
                     directory,
+                    workDisplayTasks = workDisplayTasks,
                 )
             collector to check
         } catch (error: Exception) {
@@ -509,7 +559,7 @@ internal class UiBackend(
     }
 
     private fun connect(run: UiRun) {
-        current(run)
+        checkCurrentAndInvalidateReferences(run)
         if (platform != null) return
         sessions.requireCleanUi()
         run.measure("uiConnectMs") { connectPlatform(run) }
@@ -518,7 +568,7 @@ internal class UiBackend(
     private fun connectPlatform(run: UiRun) {
         val ui = registerAutomation(run.budget)
         try {
-            current(run)
+            checkCurrentAndInvalidateReferences(run)
             ui.serviceInfo =
                 ui.serviceInfo.apply {
                     flags =
@@ -603,26 +653,225 @@ internal class UiBackend(
     }
 
     fun clear(lease: Lease) {
-        delivery.clear()
-        val pending = PendingUiCleanup(detachActive = true, stream = lease.target.stream)
+        val pending =
+            PendingUiCleanup(detachActive = true, stream = lease.target.stream, tasks = lease.taskController, authorizationEnded = true)
         synchronized(pendingCleanup) { pendingCleanup.add(pending) }
+        releaseMainPower(lease)
+        // The exit plan captures either this registered owner or the active lease.
+        // Once exit has claimed it, authorization cleanup yields at this one entry.
+        if (sessions.isExiting) return
+        delivery.clear()
+        val returning: Future<*>? =
+            try {
+                pending.tasks?.let { tasks ->
+                    taskReturns.authorizationEnded(
+                        controller = tasks,
+                        releaseDisplay = { deadline ->
+                            pending.stream?.close(deadline)
+                            pending.stream = null
+                        },
+                        releaseResources = { deadline -> executor.execute { cleanUnlessExitOwnsResources(pending, deadline) } },
+                        recordResult = { result -> lease.expiry?.recordTaskReturn(result) },
+                    )
+                }
+            } catch (failure: Rejected) {
+                if (failure.code == "stopping") return
+                throw failure
+            }
+        lease.target.stream?.releasePower()
+        taskReturnEvent("sessionPowerReleased", json("displayId" to lease.target.displayId, "atElapsedMs" to SystemClock.elapsedRealtime()))
         executor.execute {
             try {
-                lease.expiry?.recordTasks(lease) { expiryTasks(shellContext) }
-                clean(pending, SystemClock.elapsedRealtime() + CLEANUP_MS)
+                returning?.get(TaskReturnCoordinator.FIRST_ATTEMPT_MS, TimeUnit.MILLISECONDS)
+            } catch (error: Exception) {
+                pending.error = message(error)
+                lease.expiry?.recordTaskReturn(Result.failure(error))
             } finally {
-                notifications.endLease()
+                cleanUnlessExitOwnsResources(pending, SystemClock.elapsedRealtime() + CLEANUP_MS)
             }
         }
     }
 
-    fun discardTarget(
-        stream: WorkDisplay,
+    private fun cleanUnlessExitOwnsResources(
+        pending: PendingUiCleanup,
         deadline: Long,
     ) {
-        val pending = PendingUiCleanup(stream = stream)
-        synchronized(pendingCleanup) { pendingCleanup.add(pending) }
+        if (sessions.isExiting) return
         clean(pending, deadline)
+        notifications.endLease()
+    }
+
+    fun rejectFurtherWorkForExit() = sessions.rejectFurtherWorkForExit()
+
+    private fun releaseMainPower(lease: Lease) {
+        val power = synchronized(lease) { lease.mainPower.also { lease.mainPower = null } }
+        power?.release()
+    }
+
+    fun retryReturnsRecoverVisibilityAndAwaitCleanupBeforeSession(deadline: Long) {
+        taskReturns.retryReturnsAndRecoverTerminalVisibilityBeforeAdmission(deadline)
+        val barrier = java.util.concurrent.CountDownLatch(1)
+        executor.execute { barrier.countDown() }
+        if (!barrier.await((deadline - SystemClock.elapsedRealtime()).coerceAtLeast(1), TimeUnit.MILLISECONDS)) {
+            throwIfTaskReturnPending()
+            throw Rejected("timeout", "Previous work display cleanup did not finish within the request budget")
+        }
+        throwIfTaskReturnPending()
+    }
+
+    fun throwIfTaskReturnPending() {
+        taskReturns.throwIfReturnPending()
+        // A target that failed before publication has no authorization-end cycle.
+        // Its retained controller still belongs to the same session-admission gate.
+        val unpublishedReturnPending =
+            synchronized(pendingCleanup) {
+                pendingCleanup.any { pending ->
+                    !pending.authorizationEnded && pending.tasks?.hasIncompleteTasks == true
+                }
+            }
+        if (unpublishedReturnPending) {
+            throw Rejected("taskReturnPending", "Tasks from an unpublished work display are still being returned to the main screen")
+        }
+    }
+
+    fun taskVisibilityWarning(): JSONObject? = taskReturns.visibilityWarning()
+
+    fun enqueueConfirmedReturnsIntoOlderControllers(
+        source: WorkTaskController,
+        tasks: List<ControlledTaskResult>,
+    ) = taskReturns.enqueueConfirmedReturnsIntoOlderControllers(source, tasks)
+
+    fun awaitOlderControllerConfirmationWrites(deadline: Long) = taskReturns.awaitOlderControllerConfirmationWrites(deadline)
+
+    fun restoreTerminalTaskVisibilityForBorrow(request: BorrowedTaskVisibilityRequest) =
+        taskReturns.restoreTerminalTaskVisibilityForBorrow(request)
+
+    fun recordTaskReturnEvent(
+        name: String,
+        data: JSONObject,
+    ) = taskReturnEvent(name, data)
+
+    /** Stops session admission and return scheduling, then starts every captured controller's exit. */
+    fun stopAdmissionAndBeginTaskExit(deadline: Long): WorkerExitPlan {
+        val lease = sessions.rejectFurtherWorkForExit()
+        val cycles = taskReturns.stopReturnsAndListExitCycles()
+        val pending = synchronized(pendingCleanup) { pendingCleanup.toList() }
+        val owners = mutableListOf<ExitTaskOwner>()
+        lease?.taskController?.let { controller ->
+            owners.add(ExitTaskOwner(controller = controller, releaseDisplay = { until -> lease.target.stream?.close(until) }))
+        }
+        for (item in pending) {
+            item.tasks?.let { controller ->
+                owners.add(ExitTaskOwner(controller = controller, releaseDisplay = { until -> item.stream?.close(until) }))
+            }
+        }
+        owners.addAll(cycles.map { ExitTaskOwner(controller = it.controller, releaseDisplay = it.releaseDisplay) })
+        val distinctOwners = owners.distinctBy { it.controller }
+        val ownership = TaskFactOwnership(distinctOwners.map { it.controller })
+        val participants = mutableListOf<TaskExitParticipant>()
+        for (owner in distinctOwners) {
+            val controller = owner.controller
+            controller.beginExit(deadline)
+            val selection =
+                if (controller.isTaskTrackingStopped) {
+                    TaskExitSelection.UnconfirmedResiduals(
+                        controller
+                            .publishedTaskResults()
+                            .filter { !it.returnConfirmed }
+                            .map { it.identity }
+                            .toSet(),
+                    )
+                } else {
+                    TaskExitSelection.AllTasks
+                }
+            participants.add(
+                TaskExitParticipant(
+                    controller = controller,
+                    selection = selection,
+                    ownership = ownership,
+                    releaseDisplay = owner.releaseDisplay,
+                ),
+            )
+        }
+        val signals = platform?.signals
+        val connections = (listOfNotNull(connectionCleanup) + pending.mapNotNull { it.connection }).distinct()
+        return WorkerExitPlan(
+            deadline = deadline,
+            lease = lease,
+            participants = participants,
+            closeConnections = { until ->
+                signals?.close()
+                connections.forEach { it.close(until) }
+            },
+            releaseReturnPower = { taskReturns.releaseReturnPowerAndStop(cycles) },
+        )
+    }
+
+    fun interruptTaskInspectionsForExit(plan: WorkerExitPlan) {
+        plan.participants.forEach { it.controller.interruptInspectionForExit() }
+    }
+
+    fun returnTaskOwnersBeforeExitPhase(
+        plan: WorkerExitPlan,
+        phase: TaskExitPhase,
+    ) {
+        for (participant in plan.participants) {
+            try {
+                participant.controller.returnBeforeExitPhase(phase, plan.deadline, participant::ownsTask)
+            } catch (error: Exception) {
+                taskReturnEvent(
+                    "exitControllerFailed",
+                    json(
+                        "displayId" to participant.controller.workDisplayId,
+                        "phase" to phase.wire,
+                        "error" to problem(error),
+                    ),
+                )
+            }
+        }
+    }
+
+    fun closeUiResourcesBeforeExit(plan: WorkerExitPlan) {
+        val cleanupEvent = json("displayId" to null, "taskId" to null, "operation" to "cleanup")
+        taskReturnEvent("exitOperationStarted", cleanupEvent)
+        try {
+            for (participant in plan.participants) {
+                try {
+                    participant.releaseDisplay(plan.deadline)
+                    participant.controller.stopTaskTrackingAndAwaitBeforeExit(plan.deadline)
+                } catch (error: Exception) {
+                    taskReturnEvent(
+                        "exitCleanupFailed",
+                        json("displayId" to participant.controller.workDisplayId, "error" to problem(error)),
+                    )
+                }
+            }
+            plan.closeConnections(plan.deadline)
+            plan.lease
+                ?.target
+                ?.stream
+                ?.releasePower()
+            plan.lease?.let(::releaseMainPower)
+        } finally {
+            plan.releaseReturnPower()
+            taskReturnEvent("exitOperationEnded", cleanupEvent)
+        }
+    }
+
+    fun discardTarget(lease: Lease) {
+        val pending = PendingUiCleanup(stream = lease.target.stream, tasks = lease.taskController)
+        synchronized(pendingCleanup) { pendingCleanup.add(pending) }
+        val deadline = SystemClock.elapsedRealtime() + CLEANUP_MS
+        try {
+            pending.stream?.releasePower()
+            pending.tasks?.release(handoffToMain = false) {
+                if (SystemClock.elapsedRealtime() >= deadline) throw Rejected("timeout", "Unpublished target cleanup budget exhausted")
+            }
+        } catch (error: Exception) {
+            pending.error = message(error)
+        } finally {
+            clean(pending, deadline)
+        }
     }
 
     // Capture the existing owners before close invalidates its current lease. Each owner gets
@@ -644,7 +893,7 @@ internal class UiBackend(
             try {
                 action()
             } catch (error: Exception) {
-                if (failure == null) failure = error else failure.addSuppressed(error)
+                if (failure == null) failure = error else failure?.addSuppressed(error)
             }
         }
         if (pending.detachActive) {
@@ -660,13 +909,22 @@ internal class UiBackend(
             attempt {
                 snapshots.close(null)
                 visuals.clear()
+                taskInvalidation = 0
                 pending.localPending = false
             }
         }
         pending.connection?.close(deadline)
-        attempt {
-            pending.stream?.close(deadline)
-            pending.stream = null
+        if (pending.tasks?.isTaskTrackingStopped == true) pending.tasks = null
+        val taskFailure = pending.tasks?.hasIncompleteTasks == true
+        if (taskFailure) {
+            failure = Rejected("taskReturn", "Tasks remain pending return; the work display is retained")
+        } else if (!pending.authorizationEnded || pending.tasks == null) {
+            attempt {
+                pending.stream?.close(deadline)
+                pending.stream = null
+                pending.tasks?.close()
+                pending.tasks = null
+            }
         }
         pending.error = failure?.let { (listOf(it) + it.suppressed.toList()).joinToString("; ", transform = ::message) }
         synchronized(pendingCleanup) { pendingCleanup.removeAll { it.complete } }
@@ -676,12 +934,14 @@ internal class UiBackend(
         @Volatile var detachActive: Boolean = false,
         @Volatile var stream: WorkDisplay? = null,
         @Volatile var connection: AutomationCleanup? = null,
+        @Volatile var tasks: WorkTaskController? = null,
+        val authorizationEnded: Boolean = false,
     ) {
         @Volatile var localPending = false
 
         @Volatile var error: String? = null
 
-        val complete: Boolean get() = !detachActive && !localPending && stream == null && connection?.complete != false
+        val complete: Boolean get() = !detachActive && !localPending && stream == null && tasks == null && connection?.complete != false
         val failure: String?
             get() =
                 listOfNotNull(
@@ -689,6 +949,66 @@ internal class UiBackend(
                     error,
                 ).joinToString("; ").takeIf { it.isNotEmpty() }
     }
+
+    fun workDisplayStatus(): JSONObject {
+        // Capture identities in the same lock order used by lease invalidation.
+        // Platform reads and controller waits happen after both locks are released.
+        val owners =
+            synchronized(sessions) {
+                val lease = sessions.activeLease()
+                synchronized(pendingCleanup) {
+                    listOfNotNull(lease?.taskController?.let { WorkDisplayOwner(it, lease.target.stream, authorizationEnded = false) }) +
+                        pendingCleanup.mapNotNull { pending ->
+                            pending.tasks?.let { WorkDisplayOwner(it, pending.stream, pending.authorizationEnded) }
+                        }
+                }
+            }
+        val displays =
+            owners.mapNotNull { owner ->
+                // Capture completion first: a true value must precede the owner
+                // read, so it cannot accompany a task list from before completion.
+                val timing = if (owner.authorizationEnded) taskReturns.timing(owner.tasks.workDisplayId) else null
+                val status: WorkTaskControllerStatus? = owner.tasks.readStatusAndProtectMainIfOpen()
+                if (status == null) return@mapNotNull null
+                status.toJson(authorizationEnded = owner.authorizationEnded).apply {
+                    if (owner.authorizationEnded) {
+                        timing?.let { capturedTiming ->
+                            for (key in capturedTiming.keys()) put(key, capturedTiming.get(key))
+                        }
+                    }
+                    put("display", owner.stream?.status())
+                }
+            }
+        val protection = displays.map { it.getJSONObject("mainProtection") }
+        val mode =
+            when {
+                protection.isEmpty() -> "inactive"
+                protection.any { it.getString("mode") == "commandOnly" } -> "commandOnly"
+                else -> "eventDriven"
+            }
+        val returned = protection.flatMap { it.getJSONArray("returned").objects() }
+        val errors = protection.map { it.text("listenerError") }.filter { it.isNotEmpty() }
+        return json(
+            "workDisplays" to org.json.JSONArray(displays),
+            "mainProtection" to
+                json(
+                    "mode" to mode,
+                    "returned" to org.json.JSONArray(returned),
+                    "listenerError" to errors.takeIf { it.isNotEmpty() }?.joinToString("; "),
+                ),
+        )
+    }
+
+    private data class WorkDisplayOwner(
+        val tasks: WorkTaskController,
+        val stream: WorkDisplay?,
+        val authorizationEnded: Boolean,
+    )
+
+    private data class ExitTaskOwner(
+        val controller: WorkTaskController,
+        val releaseDisplay: (Long) -> Unit,
+    )
 
     private companion object {
         const val CLEANUP_MS = 2000L

@@ -331,7 +331,8 @@ async def test_find_preserves_delivered_matches_when_only_the_optional_directory
     assert ("fresh" in receipt) is (failure != "tree")
     if failure == "windows":
         assert receipt["matches"] == 1
-        assert receipt["windowsError"] == "windows capture unavailable"
+        details = parse_result_line(response.stdout, include_details=True)
+        assert details["windowsError"] == "windows capture unavailable"
         saved = Path(receipt["snapshotPath"])
         assert "Pay & finish" in saved.read_text(encoding="utf-8")
         assert "snapshotBytes" not in receipt

@@ -621,7 +621,9 @@ def test_blocked_history_counts_owned_file_and_tries_other_groups(
                     == result.data["historyCleanupError"]
                 )
             else:
-                assert "historyCleanupError" in parse_result_line(output)
+                assert "historyCleanupError" in parse_result_line(
+                    output, include_details=True
+                )
 
 
 def test_history_close_failure_reports_cleanup_without_losing_saved_body(

@@ -6,16 +6,38 @@ import re
 import time
 from pathlib import Path
 
+from pydantic import JsonValue
+
 from androidctl import ui_client
 from androidctl.output import Output
 
 
-def parse_result_line(text):
+def parse_result_line(
+    text: str, *, include_details: bool = False
+) -> dict[str, JsonValue]:
     """Read receipt fields without splitting semicolons inside JSON or quotes."""
-    line = text.splitlines()[0]
+    lines = text.splitlines()
+    line = lines[0]
+    for slot_line in lines[1:]:
+        slot, separator, facts = slot_line.partition(": ")
+        if not separator or slot not in {"sent", "target", "screen", "files", "next"}:
+            continue
+        if facts not in {"-", "unspecified", "true", "false", "unknown"}:
+            line += "; " + facts
+        if slot == "next":
+            break
+    if include_details:
+        for detail in lines[6:]:
+            if re.match(r"[A-Za-z][\w-]*=", detail):
+                line += "; " + detail
     command, _, remainder = line.partition(": ")
     status, _, remainder = remainder.partition("; ")
-    parsed = {"command": command, "result": status, "notes": []}
+    notes: list[JsonValue] = []
+    parsed: dict[str, JsonValue] = {
+        "command": command,
+        "result": status,
+        "notes": notes,
+    }
     parts = []
     start = 0
     quoted = False
@@ -41,11 +63,13 @@ def parse_result_line(text):
             start = index + 1
     parts.append(remainder[start:])
     for part in parts:
+        if part in {"true", "false", "unspecified", "unknown"}:
+            continue
         key, separator, value = part.partition("=")
         if separator and re.fullmatch(r"[A-Za-z][\w-]*", key):
             if key in parsed:
                 raise ValueError(f"Duplicate result field: {key}")
-            if key in {"device", "session"}:
+            if key in {"device", "session"} and value.endswith(")"):
                 identity, _, source = value.rpartition("(")
                 parsed[key] = json.loads(identity) if key == "session" else identity
                 if key + "Source" in parsed:
@@ -61,8 +85,17 @@ def parse_result_line(text):
                 raise ValueError(f"Duplicate result field: {part}")
             parsed[part] = True
         elif part:
-            parsed["notes"].append(part)
+            notes.append(part)
     return parsed
+
+
+def printed_body(text):
+    lines = text.splitlines(keepends=True)
+    next_slot = next(
+        index for index, line in enumerate(lines) if line.startswith("next: ")
+    )
+    assert lines[-1].startswith("end: ")
+    return "".join(lines[next_slot + 1 : -1])
 
 
 def deliver_and_print(

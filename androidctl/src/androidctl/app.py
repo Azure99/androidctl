@@ -9,6 +9,7 @@ import time
 from collections.abc import Awaitable, Callable, Iterable
 from contextlib import ExitStack
 from copy import copy
+from functools import partial
 from importlib.resources import files
 from io import BufferedWriter
 from pathlib import Path
@@ -35,10 +36,22 @@ from .cli_options import (
     parse_duration,
 )
 from .identity import device_endpoint, pairing_endpoint
+from .job_commands import job_dispatch_state
 from .job_commands import register as register_jobs
 from .local_call import LocalCall, close_preserving_result, confirm_stop
-from .output import Output, display_name
+from .output import (
+    DispatchState,
+    ExportCommandFacts,
+    HeadingReason,
+    ManagementCommandFacts,
+    Output,
+    OverrideReason,
+    ReasonChoice,
+    WrittenFile,
+    display_name,
+)
 from .protocol import (
+    READ_ONLY_COMMANDS,
     VERSION,
     Fault,
     Result,
@@ -46,6 +59,7 @@ from .protocol import (
     rejected,
     request_failure,
 )
+from .ui_commands import NotificationsGroup, UiCommand
 from .ui_commands import register as register_ui
 
 if TYPE_CHECKING:
@@ -54,14 +68,6 @@ if TYPE_CHECKING:
     from typer._click.core import Command, Context
 
 LOCAL_REQUEST_SECONDS = 20
-DiscardTasks = Annotated[
-    bool,
-    typer.Option(
-        "--discard-tasks",
-        help="Destroy the old virtual display together with its tasks without "
-        "returning them, including when task inspection fails.",
-    ),
-]
 
 app = typer.Typer(
     cls=GlobalOptionsGroup,
@@ -171,8 +177,13 @@ def emit_status(facts: dict[str, Any], output: Output) -> None:
         output.echo("session=none")
     if held.get("callerState"):
         output.echo("callerSession=" + held["callerState"])
-    if held.get("target") is not None:
-        emit_fields({"target": held["target"]}, output)
+    emit_fields(
+        {
+            "buildIdentity": facts.get("buildIdentity"),
+            "mainDisplay": facts.get("mainDisplay"),
+        },
+        output,
+    )
     output.echo(f"ui={held['ui']} shell={held['shell']} file={held['file']}")
     helpers = facts.get("helpers", {})
     if helpers.get("pids"):
@@ -201,120 +212,65 @@ def emit_status(facts: dict[str, Any], output: Output) -> None:
 
 def emit_diagnostics(result: Result, output: Output) -> None:
     emit_fields({"cleanupError": result.data.get("cleanupError")}, output)
-    output.unknown(result)
 
 
-def render_summary(result: Result, output: Output) -> None:
-    parts = [f"{result.command}: {result.result}"]
-    if result.command in ("session open", "session takeover"):
-        target = result.data.get("target")
-        if target is not None:
-            parts.append(f"target={target['kind']}/display{target['displayId']}")
-        if previous := result.data.get("previousSession"):
-            parts.append("previousSession=" + display_name(previous))
-    if result.reason:
-        parts.append(display_name(result.reason, quoted=False))
-    parts.extend(output.error_fields(result))
-    output.echo("; ".join(parts) + output.context(result))
+def render_summary(
+    result: Result,
+    output: Output,
+    *,
+    display_reason: HeadingReason = ReasonChoice.USE_RESULT,
+    next_steps: list[str] | None = None,
+    dispatch: DispatchState = DispatchState.NOT_APPLICABLE,
+) -> None:
+    # sessionCloseReceipt keeps exit 0 only after its cleanup sample is complete,
+    # including closes without an active session. Other summaries lack this fact.
+    cleanup_confirmed = (
+        result.command == "session close"
+        and "previousSession" in result.data
+        and result.result == "done"
+        and result.exit_code() == 0
+    )
+    facts = ManagementCommandFacts(
+        dispatch=dispatch,
+        previous_session=result.data.get("previousSession"),
+        cleanup_confirmed=cleanup_confirmed,
+        accepted_syntax=next_steps or [],
+    )
+    reason = ReasonChoice.OMIT if cleanup_confirmed else display_reason
+    output.heading(result, facts=facts, reason=reason)
+    if result.result == "done" and result.error is not None:
+        output.echo(display_name(result.error.message, quoted=False))
     emit_fields(
         {
-            "target": (
-                result.data.get("target")
-                if result.command not in ("session open", "session takeover")
-                else None
-            ),
-            "taskDisposition": (
-                task_disposition_summary(result.data["taskDisposition"])
-                if result.command
-                in {
-                    "session close",
-                    "session open",
-                    "session takeover",
-                }
-                and result.result == "done"
-                and result.data.get("taskDisposition", {}).get("state")
-                in {"clear", "returned", "discard"}
-                else result.data.get("taskDisposition")
-            ),
             "cleanupError": result.data.get("cleanupError"),
             "idleRemainingSeconds": result.data.get("idleRemainingSeconds"),
         },
         output,
     )
-    disposition = result.data.get("taskDisposition", {})
-    state = disposition.get("state")
-    target = result.data.get("target") or {}
-    retained = (
-        bool(target)
-        and target.get("displayId") == disposition.get("displayId")
-        and not disposition.get("destroyed")
-    )
-    if state == "partial" and retained:
-        output.echo(
-            "The virtual display was kept because some tasks were not returned. "
-            "Use --discard-tasks to destroy it with the remaining tasks."
-        )
-    elif state == "inspectionFailed" and retained:
-        output.echo(
-            "The virtual display was kept because task inspection failed. "
-            "Use --discard-tasks to destroy it without inspecting its tasks."
-        )
-    if disposition.get("disposableTasks"):
-        output.echo(
-            "Disposable tasks were destroyed with the virtual display."
-            if disposition.get("destroyed") is True
-            else "Disposable task destruction has not been confirmed."
-        )
-    output.unknown(result)
 
 
-def task_disposition_summary(disposition: dict[str, Any]) -> str:
-    parts = [
-        f"state={disposition['state']}",
-        f"displayId={disposition['displayId']}",
-        "destroyed=" + json.dumps(disposition["destroyed"]),
-    ]
-    for category in ("rescue", "disposable", "returned", "unreturned"):
-        tasks = disposition[category + "Tasks"]
-        parts.append(f"{category}Tasks={len(tasks)}")
-        if category not in {"rescue", "disposable"} or not tasks:
-            continue
-        names: list[str] = []
-        for task in tasks:
-            components = [
-                task.get(field)
-                for field in (
-                    "baseActivity",
-                    "realActivity",
-                    "origActivity",
-                    "baseIntentComponent",
-                    "topActivity",
-                )
-            ]
-            if info := task.get("topActivityInfo"):
-                components.append(info.get("component"))
-            for component in components:
-                if component and "/" in component:
-                    names.append(component.split("/", 1)[0])
-        packages = list(dict.fromkeys(names))
-        shown = packages[:5]
-        parts.append(category + "Packages=" + json.dumps(shown, ensure_ascii=False))
-        parts.append(f"{category}PackagesOmitted={len(packages) - len(shown)}")
-    if disposition.get("inspectionError"):
-        parts.append(
-            "inspectionError="
-            + json.dumps(disposition["inspectionError"], ensure_ascii=False)
-        )
-    return "; ".join(parts)
-
-
-def render_fields(result: Result, output: Output) -> None:
-    output.heading(result)
+def render_fields(
+    result: Result, output: Output, *, local_files: dict[str, Path] | None = None
+) -> None:
+    declared_files = local_files or {}
+    files: list[WrittenFile] = []
+    for field, path in declared_files.items():
+        if field in result.data:
+            files.append(WrittenFile(name=field, path=str(path)))
+    output.heading(result, facts=ExportCommandFacts(written_files=files))
     emit_fields(
         {
             key: value
             for key, value in result.data.items()
-            if key not in ("cleanupError", "context")
+            if key
+            not in (
+                "cleanupError",
+                "context",
+                "target",
+                *Output.TASK_FIELDS,
+                *Output.OBSERVATION_FILE_FIELDS,
+                *declared_files,
+            )
         },
         output,
     )
@@ -322,7 +278,13 @@ def render_fields(result: Result, output: Output) -> None:
 
 
 def render_forget(result: Result, output: Output) -> None:
-    output.heading(result)
+    problem = result.data.get("selectionError")
+    output.heading(
+        result,
+        facts=ManagementCommandFacts(
+            selection_problem=problem["message"] if problem else None,
+        ),
+    )
     emit_fields(
         {
             key: value
@@ -331,8 +293,6 @@ def render_forget(result: Result, output: Output) -> None:
         },
         output,
     )
-    if result.data.get("selectionError"):
-        output.echo("Selection: " + result.data["selectionError"]["message"])
     emit_diagnostics(result, output)
 
 
@@ -341,8 +301,13 @@ def render_devices(result: Result, output: Output) -> None:
         render_summary(result, output)
         return
     facts = result.data
+    problem = facts.get("selectionError")
     output.heading(
-        result, after_reason="; no paired devices" if not facts["devices"] else ""
+        result,
+        facts=ManagementCommandFacts(
+            empty_result="no paired devices" if not facts["devices"] else None,
+            selection_problem=problem["message"] if problem else None,
+        ),
     )
     for device in facts["devices"]:
         selected = " selected" if device.get("selected") else ""
@@ -356,8 +321,6 @@ def render_devices(result: Result, output: Output) -> None:
                 f"{display_name(device['alias'])} [{device['deviceId']}] "
                 f"{device['endpoint']}{pairing}{selected}{confirmation}{pending}"
             )
-    if facts.get("selectionError"):
-        output.echo("Selection: " + facts["selectionError"]["message"])
 
 
 def render_apps(result: Result, output: Output) -> None:
@@ -367,9 +330,11 @@ def render_apps(result: Result, output: Output) -> None:
     facts = result.data
     output.heading(
         result,
-        after_reason="; no matching launchable applications"
-        if not facts["apps"]
-        else "",
+        facts=ManagementCommandFacts(
+            empty_result="no matching launchable applications"
+            if not facts["apps"]
+            else None,
+        ),
     )
     for item in facts["apps"]:
         output.echo(f"{item['package']} {display_name(item['name'])}")
@@ -389,9 +354,17 @@ def render_status(result: Result, output: Output) -> None:
 
 
 def render_selection(result: Result, output: Output) -> None:
-    render_summary(result, output)
-    if result.result == "done" and result.error is not None:
-        output.echo(result.error.message)
+    if result.result != "done":
+        render_summary(result, output)
+        return
+    output.heading(
+        result,
+        facts=ManagementCommandFacts(selected_device=result.reason),
+        reason=ReasonChoice.OMIT,
+    )
+    if result.error is not None:
+        output.echo(display_name(result.error.message, quoted=False))
+    emit_diagnostics(result, output)
 
 
 def emit(
@@ -406,7 +379,7 @@ def emit(
             output.json(result.wire())
         else:
             render(result, output)
-        output.finish(result)
+        output.finish(result, printed_bytes=output.body_printed_bytes)
     except (Exception, KeyboardInterrupt) as error:
         result.delivery_failed(error)
         output.attach(result)
@@ -551,7 +524,14 @@ def use(
 
                 asyncio.run(bind())
             result = workspace.save(context.workspace_root, saved)
-    emit(result, as_json=context.as_json, render=render_fields)
+    emit(
+        result,
+        as_json=context.as_json,
+        render=partial(
+            render_fields,
+            local_files={"path": workspace.config_path(context.workspace_root)},
+        ),
+    )
 
 
 @app.command(
@@ -614,6 +594,7 @@ def apk(
     emit(
         extract_resource("apk", resource, out),
         as_json=options(ctx).as_json,
+        render=partial(render_fields, local_files={"path": out}),
     )
 
 
@@ -655,11 +636,17 @@ def topic_help(
             as_json=options(ctx).as_json,
         )
     output = Output()
-    output.echo(payload, nl=False)
     result = completed("help")
+    if options(ctx).as_json:
+        output.echo(payload, nl=False)
+    else:
+        output.heading(result)
+        output.print_body(payload)
     if output.errors:
         result.result = "failed"
-    output.finish(result)
+    output.finish(
+        result, printed_bytes=output.body_printed_bytes, full_bytes=len(payload)
+    )
     raise typer.Exit(result.exit_code())
 
 
@@ -715,7 +702,11 @@ def skill(
         )
     except OSError as error:
         result = resource_failure("skill", out, error, created)
-    emit(result, as_json=options(ctx).as_json)
+    emit(
+        result,
+        as_json=options(ctx).as_json,
+        render=partial(render_fields, local_files={"path": out}),
+    )
 
 
 def extract_resource(command: str, resource: Traversable, out: Path) -> Result:
@@ -866,7 +857,9 @@ def session_open(
     replace: Annotated[
         bool,
         typer.Option(
-            "--replace", help="Explicitly replace a current target of another kind."
+            "--replace",
+            help="Replace a target of another kind. Switching to main hands over "
+            "the top work-display task; other user tasks return to main's bottom.",
         ),
     ] = False,
     idle: Annotated[
@@ -880,7 +873,6 @@ def session_open(
             help="Idle lease: whole seconds, 1s–24h.",
         ),
     ] = 1800000,
-    discard_tasks: DiscardTasks = False,
 ) -> None:
     if replace and display is None:
         raise Fault(
@@ -896,7 +888,6 @@ def session_open(
             **({"displayKind": display} if display is not None else {}),
             "replace": replace,
             "idleSeconds": idle,
-            **task_disposition_args(discard_tasks),
         },
     )
 
@@ -906,21 +897,21 @@ def session_open(
     cls=CliCommand,
     help="Close the caller's target and clear its refs and images. "
     "With no current session, retry pending UI cleanup. "
-    "By default, moved and foreign tasks return to main's front before the virtual "
-    "display is destroyed. Other tasks and unsaved UI can be destroyed.",
+    "User tasks return to the bottom of the main screen; agent tasks are removed. "
+    "Inspect taskResults for each outcome. Unsaved UI can be lost.",
 )
 def session_close(
     ctx: typer.Context,
-    discard_tasks: DiscardTasks = False,
 ) -> None:
-    device_call(ctx, "session.close", task_disposition_args(discard_tasks))
+    device_call(ctx, "session.close", {})
 
 
 @session_app.command(
     "takeover",
     cls=CliCommand,
     help="Take over a session of the same pairing on the chosen display "
-    "when it has no foreground resources.",
+    "when it has no foreground resources. The old work display closes normally: "
+    "user tasks return to main's bottom and agent tasks are removed.",
 )
 def session_takeover(
     ctx: typer.Context,
@@ -930,7 +921,6 @@ def session_takeover(
             "--display", help="Use the main screen or a virtual work display."
         ),
     ] = None,
-    discard_tasks: DiscardTasks = False,
 ) -> None:
     if display is None:
         raise Fault(
@@ -944,13 +934,8 @@ def session_takeover(
         "session.takeover",
         {
             "displayKind": display,
-            **task_disposition_args(discard_tasks),
         },
     )
-
-
-def task_disposition_args(discard_tasks: bool) -> dict[str, Any]:
-    return {"discardTasks": True} if discard_tasks else {}
 
 
 @daemon_app.command(
@@ -1037,11 +1022,12 @@ def error_json(args: list[str]) -> bool:
 
 
 def main() -> None:
+    render_result: Callable[[Result, Output], None] = render_summary
     try:
         for stream in (sys.stdout, sys.stderr):
             reconfigure = getattr(stream, "reconfigure", None)
             if reconfigure is not None:
-                reconfigure(encoding="utf-8")
+                reconfigure(encoding="utf-8", newline="\n")
         if not sys.stdout.isatty():
             app.rich_markup_mode = None
         code = app(standalone_mode=False, windows_expand_args=False)
@@ -1050,6 +1036,8 @@ def main() -> None:
         as_json = error.as_json
     except typer.TyperException as error:
         message = " ".join(error.format_message().split()).removesuffix(".")
+        display_reason = message
+        next_steps = []
         context = getattr(error, "ctx", None)
         command = command_name(context)
         if (
@@ -1061,25 +1049,30 @@ def main() -> None:
             message = "Missing command; choose " + ", ".join(
                 context.command.list_commands(context)
             )
+            display_reason = message
         elif (
             isinstance(error, NoSuchOption)
             and command == "notifications get"
             and error.option_name.startswith("-")
             and error.option_name[1:].isdigit()
         ):
-            message += (
-                "; put -- before a notification KEY beginning with '-': "
+            guidance = (
+                "put -- before a notification KEY beginning with '-': "
                 "androidctl notifications get -- KEY"
             )
+            message += "; " + guidance
+            next_steps.append(guidance)
         elif isinstance(error, MissingParameter) and error.param is not None:
             if command == "fill" and error.param.name == "values":
-                message += "; for example, androidctl fill e15 hello"
+                guidance = "for example, androidctl fill e15 hello"
+                message += "; " + guidance
+                next_steps.append(guidance)
             elif (
                 command == "scroll-until"
                 and error.param.name == "max_steps"
                 and context is not None
             ):
-                message += "; for example, " + shlex.join(
+                guidance = "for example, " + shlex.join(
                     [
                         "androidctl",
                         "scroll-until",
@@ -1091,13 +1084,33 @@ def main() -> None:
                         "Ready",
                     ]
                 )
+                message += "; " + guidance
+                next_steps.append(guidance)
         help_command = "androidctl" + (" " + command if command != "arguments" else "")
+        syntax_guidance = f"inspect accepted syntax with: {help_command} --help"
+        next_steps.append(syntax_guidance)
         result = rejected(
             command,
             Fault(
                 "arguments",
-                message + f"; inspect accepted syntax with: {help_command} --help",
+                message + "; " + syntax_guidance,
             ),
+        )
+        dispatch = job_dispatch_state(result)
+        if context is not None:
+            command_kind = context.command
+            known_ui_command = isinstance(command_kind, UiCommand)
+            if isinstance(command_kind, NotificationsGroup) and isinstance(
+                error, (NoSuchOption, typer.BadParameter)
+            ):
+                known_ui_command = True
+            if known_ui_command and command.replace(" ", ".") not in READ_ONLY_COMMANDS:
+                dispatch = DispatchState.NOT_SENT
+        render_result = partial(
+            render_summary,
+            display_reason=OverrideReason(display_reason),
+            next_steps=next_steps,
+            dispatch=dispatch,
         )
         as_json = error_json(sys.argv[1:])
     except (Exception, KeyboardInterrupt) as error:
@@ -1117,12 +1130,12 @@ def main() -> None:
         )
         as_json = error_json(sys.argv[1:])
     try:
+        if result.data.get("deliveryError"):
+            render_result = render_fields
         emit(
             result,
             as_json=as_json,
-            render=render_fields
-            if result.data.get("deliveryError")
-            else render_summary,
+            render=render_result,
         )
     except typer.Exit as stopped:
         sys.exit(stopped.exit_code)

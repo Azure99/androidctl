@@ -16,7 +16,7 @@ from androidctl import app as cli
 from androidctl import job_commands, local_call, ui_client, ui_output
 from androidctl.cli_options import CliOptions
 from androidctl.coordinator import Coordinator
-from androidctl.output import Output, display_name
+from androidctl.output import Output, display_name, display_path
 from androidctl.private_files import private_directory, write_json
 from androidctl.protocol import (
     Fault,
@@ -27,7 +27,7 @@ from androidctl.state import HostState
 from certificate_test_support import certificate
 from connection_test_support import connections
 from pairing_test_support import Gateway, new_device_identity, paired, save_active
-from ui_test_support import BrokenStream, parse_result_line
+from ui_test_support import BrokenStream, parse_result_line, printed_body
 
 
 @pytest.mark.parametrize("sent", [False, True])
@@ -58,7 +58,9 @@ def test_relocated_submit_target_is_a_dispatch_fact_and_rendering_keeps_json(
     assert result.wire() == before
 
 
-def test_open_reports_multiple_permission_covers_in_one_field(capsys):
+def test_open_reports_multiple_permission_covers_in_one_field(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
     result = completed(
         "open",
         {
@@ -77,8 +79,11 @@ def test_open_reports_multiple_permission_covers_in_one_field(capsys):
     )
     before = result.wire()
     ui_output.result_line(result, "open", Output())
-    receipt = parse_result_line(capsys.readouterr().out)
+    text = capsys.readouterr().out
+    receipt = parse_result_line(text, include_details=True)
     assert receipt["display"] == 7
+    assert text.splitlines()[2] == "target: display=7"
+    assert not any(line.startswith("display=") for line in text.splitlines()[6:])
     assert receipt["coveredBy"] == ["controller/Grant", "controller/OtherGrant"]
     assert result.wire() == before
 
@@ -117,7 +122,7 @@ def test_done_open_reports_only_the_implicit_url_handlers_package(
     )
     original = result.wire()
     ui_output.result_line(result, "open", Output())
-    receipt = parse_result_line(capsys.readouterr().out)
+    receipt = parse_result_line(capsys.readouterr().out, include_details=True)
     if show_handler:
         assert receipt["handler"] == "browser"
     elif state == "done":
@@ -139,7 +144,9 @@ def test_done_open_with_null_handler_omits_handler_and_preserves_json(capsys):
     )
     original = result.wire()
     ui_output.result_line(result, "open", Output())
-    assert "handler" not in parse_result_line(capsys.readouterr().out)
+    assert "handler" not in parse_result_line(
+        capsys.readouterr().out, include_details=True
+    )
     assert result.wire() == original
 
 
@@ -150,7 +157,7 @@ def test_non_open_receipts_do_not_render_launch_fields(capsys):
         data={"handler": {"component": "browser/.Main"}, "launchCode": 0},
     )
     ui_output.result_line(result, "click", Output())
-    receipt = parse_result_line(capsys.readouterr().out)
+    receipt = parse_result_line(capsys.readouterr().out, include_details=True)
     assert "handler" not in receipt
     assert "launchCode" not in receipt
 
@@ -182,13 +189,14 @@ def test_unknown_verification_omits_only_an_exactly_repeated_reason(
     original = result.wire()
     ui_output.result_line(result, command, Output())
     text = capsys.readouterr().out
-    assert text.count(reason) == 1
+    assert text.count(reason) == (2 if command == "fill" else 1)
     assert ("verificationError=" in text) is different_error
     assert 'verification="unobservable"' in text
     assert "takes precedence over whole-page comparison" not in text
     if command == "fill":
-        assert parse_result_line(text)["submit"] == "not sent"
-        assert "next=ime new" in text
+        assert 'fill=UNKNOWN, reason="Original value unavailable"' in text
+        assert parse_result_line(text, include_details=True)["submit"] == "not sent"
+        assert "ime new" in text.split("next: ", 1)[1]
     assert result.wire() == original
 
 
@@ -211,9 +219,9 @@ def test_fill_without_reported_ime_action_does_not_suggest_ime(capsys):
     )
     original = result.wire()
     ui_output.result_line(result, "fill", Output())
-    first_line = capsys.readouterr().out.splitlines()[0]
-    assert "requested text is in focused new" in first_line
-    assert "next=ime" not in first_line
+    text = capsys.readouterr().out
+    assert "requested text is in focused new" in text
+    assert "ime new" not in text.split("next: ", 1)[1]
     assert result.wire() == original
 
 
@@ -248,7 +256,10 @@ def test_unknown_fill_compacts_only_known_unsent_submit(reason, sent, expected, 
     )
     original = result.wire()
     ui_output.result_line(result, "fill", Output())
-    assert parse_result_line(capsys.readouterr().out)["submit"] == expected
+    assert (
+        parse_result_line(capsys.readouterr().out, include_details=True)["submit"]
+        == expected
+    )
     assert result.wire() == original
 
 
@@ -346,7 +357,7 @@ def test_done_fill_with_nonzero_exit_renders_each_step_once(capsys, cleanup):
     original = result.wire()
     ui_output.result_line(result, "fill", Output())
     text = capsys.readouterr().out
-    receipt = parse_result_line(text)
+    receipt = parse_result_line(text, include_details=True)
     assert receipt["fill"] == "done"
     assert receipt["submit"] == "done"
     assert text.count("fill=done") == 1
@@ -373,7 +384,7 @@ def test_done_fill_with_nonzero_exit_keeps_its_top_level_cleanup_guidance(capsys
     ui_output.result_line(result, "fill", Output())
     text = capsys.readouterr().out
     assert reason in text
-    assert parse_result_line(text)["result"] == "done"
+    assert parse_result_line(text, include_details=True)["result"] == "done"
     assert result.exit_code() == 3
 
 
@@ -409,7 +420,7 @@ def test_found_scroll_keeps_steps_and_match_completeness_without_expanding_text(
     original = result.wire()
     ui_output.result_line(result, "scroll-until", Output())
     text = capsys.readouterr().out
-    receipt = parse_result_line(text)
+    receipt = parse_result_line(text, include_details=True)
     assert receipt["completedSteps"] == 1
     assert all(field not in receipt for field in ("direction", "container", "stop"))
     assert receipt["match"] == {
@@ -509,14 +520,16 @@ async def test_local_close_failure_keeps_the_actual_command_result(
     ]
 
 
-def test_local_close_diagnostic_is_on_the_first_result_line(capsys):
+def test_local_close_keeps_the_instruction_in_next_and_diagnostic_in_body(capsys):
     result = completed("click", {"localCloseError": "Close failed"})
     result.exit = 3
     ui_output.result_line(result, "click", Output())
-    assert capsys.readouterr().out.startswith(
-        "click: done; local connection cleanup unconfirmed; "
-        'inspect with androidctl daemon status; localCloseError="Close failed"'
-    )
+    text = capsys.readouterr().out
+    assert text.startswith("click: done; exit=3\n")
+    assert (
+        "next: Inspect the local connection with androidctl daemon status.\n"
+        'local connection cleanup unconfirmed; localCloseError="Close failed"'
+    ) in text
 
 
 @pytest.mark.parametrize("exit_code", [0, 1, 3])
@@ -532,7 +545,8 @@ def test_done_reason_is_visible_when_the_result_has_a_nonzero_exit(capsys, exit_
     expected = "click: done"
     if exit_code:
         expected += "; Post-action cleanup unavailable"
-    assert capsys.readouterr().out == expected + "\n"
+        expected += f"; exit={exit_code}"
+    assert capsys.readouterr().out.splitlines()[0] == expected
     assert result.wire() == original
     assert result.exit_code() == exit_code
 
@@ -552,7 +566,7 @@ def test_collection_protocol_code_is_visible_without_replacing_the_primary(
     )
     ui_output.result_line(result, command, Output())
     text = capsys.readouterr().out
-    receipt = parse_result_line(text)
+    receipt = parse_result_line(text, include_details=True)
     assert receipt["command"] == command
     assert receipt["result"] == state
     assert receipt["snapshotProblem"]["code"] == "collectionProtocol"
@@ -618,12 +632,10 @@ def test_fill_without_device_step_results_keeps_compound_unknown_output(capsys):
     )
     original = result.wire()
     ui_output.result_line(result, "fill", Output(), observed=False)
-    assert capsys.readouterr().out == (
-        "fill: UNKNOWN; Reply unavailable; dispatchStarted=unknown; "
-        "step results=unknown; Observation: unavailable; run snapshot; "
-        "Do not repeat automatically; first check the effect "
-        "with read-only observations\n"
-    )
+    text = capsys.readouterr().out
+    assert text.startswith("fill: UNKNOWN; Reply unavailable\n")
+    assert "sent: unknown; dispatchStarted=unknown; step results=unknown\n" in text
+    assert "next: Observation unavailable; run snapshot; Do not repeat" in text
     assert result.wire() == original
 
 
@@ -633,7 +645,7 @@ def test_fill_without_device_step_results_keeps_compound_unknown_output(capsys):
         ("click", None, "with read-only observations"),
         ("wait", None, "For a new sample, run snapshot"),
         ("clipboard.get", None, "Read-only reply unavailable; query again"),
-        ("open", "unexpectedTaskMove", "apps were moved to the virtual display"),
+        ("open", "taskReturn", "with read-only observations"),
         (
             "notifications.list",
             "notifications",
@@ -663,18 +675,22 @@ def test_unknown_guidance_has_no_period_before_appended_facts(
     )
     original = result.wire()
     ui_output.result_line(result, command, Output())
-    first_line = capsys.readouterr().out.splitlines()[0]
-    suffix = (
-        '; errorMessage="Different message"'
-        if notifications
-        else '; device=phone(sole) session="task"(env)'
-    )
-    assert guidance + suffix in first_line
-    assert ".;" not in first_line
+    text = capsys.readouterr().out
+    assert guidance in text
+    if notifications:
+        assert 'errorMessage="Different message"' in text
+    else:
+        assert 'target: device=phone(sole) session="task"(env)' in text
     assert result.wire() == original
 
 
-def test_fill_preselection_failure_renders_known_unsent_steps(capsys):
+@pytest.mark.parametrize(
+    "top_level_reason",
+    [None, "focus=not sent; fill=not sent; submit=not sent"],
+)
+def test_fill_preselection_failure_renders_known_unsent_steps(
+    capsys: pytest.CaptureFixture[str], top_level_reason: str | None
+) -> None:
     data = {
         "requested": ui_client.requested_action(
             "fill", {"ref": "e7", "value": "New value", "submit": True}
@@ -697,17 +713,23 @@ def test_fill_preselection_failure_renders_known_unsent_steps(capsys):
     result = Result(
         command="fill",
         result="not sent",
+        reason=top_level_reason,
         error={"code": "scopeMismatch", "message": "Ref belongs to a different window"},
         data=data,
     )
     original = result.wire()
     ui_output.result_line(result, "fill", Output(), observed=False)
-    assert capsys.readouterr().out == (
-        "fill: not sent; code=scopeMismatch; dispatchStarted=false; "
+    text = capsys.readouterr().out
+    assert text.startswith(
+        "fill: not sent; Ref belongs to a different window; code=scopeMismatch\n"
+    )
+    assert (
+        "sent: false; dispatchStarted=false; "
         'focus=not sent, reason="Ref belongs to a different window", sent=false; '
         'fill=not sent, reason="Fill has not been dispatched", sent=false; '
         'submit=not sent, reason="Submit has not been dispatched", sent=false\n'
-    )
+    ) in text
+    assert "next: Adjust the requested window or package.\n" in text
     assert result.wire() == original
 
 
@@ -770,11 +792,16 @@ def test_empty_lists_keep_one_heading_and_selection_error(
     with pytest.raises(typer.Exit) as stopped:
         cli.emit(result, render=render)
     assert stopped.value.exit_code == 0
-    lines = capsys.readouterr().out.splitlines()
-    expected = [f"{command}: done; {message}; deviceSource=config"]
+    text = capsys.readouterr().out
+    lines = text.splitlines()
+    body = printed_body(text).splitlines()
+    assert text.startswith(f"{command}: done\n")
+    assert "target: -" in lines
+    assert "next: -" in lines
+    assert "deviceSource=config" in body
+    assert message in body
     if command == "devices":
-        expected.append("Selection: choose a device")
-    assert lines == expected
+        assert "Selection: choose a device" in body
     assert result.wire() == original
 
 
@@ -851,7 +878,8 @@ def test_device_alias_is_escaped_only_in_text(capsys, command, alias, display):
     assert stopped.value.exit_code == 0
     text = capsys.readouterr().out
     if command == "device select":
-        assert text == f"device select: done; {display}\n"
+        assert text.startswith("device select: done\n")
+        assert display in text
     else:
         assert f"device={display} connected worker=ready\n" in text
     assert value.wire() == original
@@ -918,7 +946,7 @@ def test_output_failure_keeps_an_earlier_local_delivery_diagnostic(monkeypatch):
     output = Output()
     monkeypatch.setattr(sys, "stdout", BrokenStream())
     output.echo("received result")
-    output.finish(result)
+    output.finish(result, printed_bytes=output.body_printed_bytes)
     assert "RuntimeError: attachment interrupted" in result.data["deliveryError"]
     assert result.data["deliveryError"].count("stdout: broken output") == 1
     assert result.data["fill"]["result"] == "done"
@@ -962,8 +990,7 @@ def test_terminal_fields_escape_controls_without_changing_json_or_bytes(capsys):
     with pytest.raises(typer.Exit):
         cli.emit(apps, render=cli.render_apps)
     lines = capsys.readouterr().out.splitlines()
-    assert lines == [
-        "apps: done",
+    assert lines[6:-1] == [
         'fixture.normal "\u8bbe\u7f6e"',
         'fixture.controls "\u7535\u8bdd\\nnext\\r'
         '\\u001b]0;title\\u0007\\u009b\\t\\u202e"',
@@ -1013,8 +1040,8 @@ def test_command_renderer_uses_leaf_command_and_ignores_unrelated_data_keys(
     monkeypatch.setattr(cli.LocalCall, "request", request)
     selected = CliRunner().invoke(cli.app, ["device", "select", "phone"])
     assert selected.exit_code == 0
-    assert len(selected.stdout.splitlines()) == 1
-    assert selected.stdout == "device select: done\n"
+    assert len(selected.stdout.splitlines()) == 7
+    assert selected.stdout.startswith("device select: done\n")
     assert not any(
         key in selected.stdout
         for key in ("apps=", "devices=", "pid=", "checks=", "apk=")
@@ -1075,6 +1102,10 @@ def test_use_renders_saved_and_cleared_booleans(tmp_path, monkeypatch):
         response = runner.invoke(cli.app, arguments)
         assert response.exit_code == 0, response.output
         assert fact + "\n" in response.stdout
+        assert response.stdout.count("path=") == 1
+        assert any(
+            line.startswith("files: path=") for line in response.stdout.splitlines()
+        )
 
 
 @pytest.mark.parametrize("command", ["pair", "address", "trust"])
@@ -1217,13 +1248,16 @@ def test_status_renders_failure_checks_or_successful_state(capsys, done):
         assert "coordinates=" not in output
 
 
-def test_status_keeps_expiry_and_nonempty_cleanup_diagnostics(capsys):
+@pytest.mark.parametrize("caller_state", ["expired", "released"])
+def test_status_distinguishes_user_release_from_expiry_and_keeps_diagnostics(
+    capsys, caller_state
+):
     result = completed(
         "status",
         {
             "device": "phone",
             "worker": "ready",
-            "session": {"ui": 0, "shell": 0, "file": 0, "callerState": "expired"},
+            "session": {"ui": 0, "shell": 0, "file": 0, "callerState": caller_state},
             "capabilities": {"androidApi": 36},
             "diagnostics": {
                 "uiCleanup": "Unregister failed",
@@ -1236,13 +1270,20 @@ def test_status_keeps_expiry_and_nonempty_cleanup_diagnostics(capsys):
     cli.render_status(result, Output())
     text = capsys.readouterr().out
     for fact in (
-        "callerSession=expired",
+        f"callerSession={caller_state}",
         "androidApi=36",
         "uiCleanup=Unregister failed",
         "notificationCleanup=Listener cleanup failed",
         'maintenance={"sessionExpiry": "Timer failed"}',
     ):
         assert fact in text
+    if caller_state == "released":
+        assert "next: The user released this session." in text
+        assert "continue without reconfirming" in text
+        assert "end without asking to continue" in text
+        assert "Other tasks are unaffected" in text
+    else:
+        assert "next: -" in text
     assert result.wire() == before
 
 
@@ -1255,7 +1296,7 @@ def test_session_change_identifies_the_previous_session(capsys, command, previou
     )
     before = result.wire()
     cli.render_summary(result, Output())
-    receipt = parse_result_line(capsys.readouterr().out)
+    receipt = parse_result_line(capsys.readouterr().out, include_details=True)
     if previous is None:
         assert "previousSession" not in receipt
     else:
@@ -1264,7 +1305,7 @@ def test_session_change_identifies_the_previous_session(capsys, command, previou
 
 
 @pytest.mark.parametrize("boundary", ["fields", "forget", "status", "summary", "job"])
-def test_non_ui_problem_fields_are_on_the_first_line_once(capsys, boundary):
+def test_non_ui_problem_fields_are_in_the_next_slot_once(capsys, boundary):
     result = Result(
         command="job get" if boundary == "job" else "status",
         result="failed",
@@ -1306,7 +1347,12 @@ def test_non_ui_problem_fields_are_on_the_first_line_once(capsys, boundary):
         "subject=ref",
         "stage=device.read",
     ):
-        assert field in text.splitlines()[0]
+        expected_lines = (
+            text.splitlines()[:1]
+            if field.startswith("code=")
+            else text.splitlines()[6:]
+        )
+        assert any(field in line for line in expected_lines)
         assert text.count(field) == 1
     assert "Cleanup detail" in text
     if boundary == "job":
@@ -1335,7 +1381,7 @@ def test_non_ui_problem_fields_are_on_the_first_line_once(capsys, boundary):
             'work " session=inside; task',
             '; device=device-1(sole) session="work \\" session=inside; task"(env)',
         ),
-        ("config", "args", None, "task", "; deviceSource=config"),
+        ("config", "args", None, "task", ""),
     ],
 )
 def test_ui_text_shows_only_implicit_context(
@@ -1353,8 +1399,9 @@ def test_ui_text_shows_only_implicit_context(
     original = result.wire()
     ui_output.result_line(result, "click", Output())
     text = capsys.readouterr().out
-    assert text == f"click: done{suffix}\n"
-    receipt = parse_result_line(text)
+    assert text.startswith("click: done\n")
+    assert text.splitlines()[2] == "target: " + (suffix.removeprefix("; ") or "-")
+    receipt = parse_result_line(text, include_details=True)
     if device_source == "args":
         assert "device" not in receipt
         assert "deviceSource" not in receipt
@@ -1441,8 +1488,9 @@ def test_submit_verification_overrides_prior_fill_and_whole_page_change(
     ui_output.result_line(value, "fill", Output())
     text = capsys.readouterr().out
     assert text.count("change=") == 1
-    receipt = parse_result_line(text)
-    assert receipt["change"].startswith("unknown at content,e7:focused")
+    receipt = parse_result_line(text, include_details=True)
+    assert receipt["change"].startswith("unknown")
+    assert " at content" not in text
     assert (
         f"local target verification={verification} takes precedence over "
         "whole-page comparison" in text
@@ -1453,7 +1501,7 @@ def test_submit_verification_overrides_prior_fill_and_whole_page_change(
     assert receipt["submit"].startswith(
         f'not sent, sent=false, verification="{verification}",'
     )
-    assert len(text.splitlines()) == 1
+    assert len(text.splitlines()) == 6
     if verification == "differs":
         assert 'actualValue="Line B\\tnext"' in receipt["submit"]
     else:
@@ -1495,11 +1543,12 @@ def test_ui_text_omits_only_redundant_known_dispatch(capsys, state, data, expect
     original = result.wire()
     ui_output.result_line(result, "click", Output())
     text = capsys.readouterr().out
-    assert len(text.splitlines()) == 1
-    receipt = parse_result_line(text)
+    assert len(text.splitlines()) == 7
+    receipt = parse_result_line(text, include_details=True)
     assert receipt["command"] == "click"
     assert receipt["result"] == state
-    assert ("Candidates:\\ne1 Save\\ne2 Save" in text) is (state != "done")
+    assert "Candidates:" in text
+    assert "e1 Save\\ne2 Save" in text
     assert ("dispatchStarted" in receipt) is (expected is not None)
     assert "sent" not in receipt
     if expected is not None:
@@ -1526,7 +1575,7 @@ def test_action_roles_expand_only_existing_ref_or_action_differences(capsys):
         "dispatchStarted": True,
     }
     ui_output.result_line(completed("check", data), "check", Output())
-    assert capsys.readouterr().out == "check: done\n"
+    assert capsys.readouterr().out.startswith("check: done\n")
     data["requested"] = {"target": {"ref": "e7"}, "action": "fill", "submit": True}
     data.pop("selected")
     data["focus"] = {
@@ -1549,13 +1598,13 @@ def test_action_roles_expand_only_existing_ref_or_action_differences(capsys):
     }
     ui_output.result_line(completed("fill", data), "fill", Output())
     lines = capsys.readouterr().out.splitlines()
-    receipt = parse_result_line(lines[0])
+    receipt = parse_result_line("\n".join(lines))
     assert receipt["command"] == "fill"
     assert receipt["result"] == "done"
     assert receipt["fill"] == "done"
     assert receipt["submit"] == "done"
-    assert lines[1].startswith("Requested: ")
-    assert lines[2].startswith("Resolved: ")
+    assert lines[6].startswith("Requested: ")
+    assert lines[7].startswith("Resolved: ")
     assert any(
         line.startswith("submit Selected: ") and '"ref":"e8"' in line for line in lines
     )
@@ -1566,7 +1615,9 @@ def test_action_roles_expand_only_existing_ref_or_action_differences(capsys):
     }
     ui_output.result_line(completed("fill", data), "fill", Output())
     lines = capsys.readouterr().out.splitlines()
-    assert parse_result_line(lines[0])["submit"] == "done, action=key, key=enter"
+    assert (
+        parse_result_line("\n".join(lines))["submit"] == "done, action=key, key=enter"
+    )
     assert any(
         line.startswith("submit Selected: ") and '"key":"enter"' in line
         for line in lines
@@ -1588,7 +1639,7 @@ def test_ui_change_text_uses_the_observed_state_without_copying_metadata(capsys,
     original = result.wire()
     ui_output.result_line(result, "click", Output())
     text = capsys.readouterr().out
-    receipt = parse_result_line(text)
+    receipt = parse_result_line(text, include_details=True)
     assert receipt["command"] == "click"
     assert receipt["result"] == "done"
     assert receipt["change"] == (
@@ -1626,8 +1677,8 @@ def test_unsettled_action_warns_on_the_first_line_without_changing_observation_f
 ):
     result = completed("back", data)
     original = result.wire()
-    ui_output.result_line(result, "back", Output())
-    line = parse_result_line(capsys.readouterr().out)
+    ui_output.result_line(result, "back", Output(), observation_visible=True)
+    line = parse_result_line(capsys.readouterr().out, include_details=True)
     no_baseline = data.get("observedChange", {}).get("reason") == (
         "No before observation for change comparison"
     )
@@ -1699,7 +1750,7 @@ def test_unknown_comparison_has_one_explanation_and_keeps_verification_and_clean
     original = result.wire()
     ui_output.result_line(result, "check", Output())
     text = capsys.readouterr().out
-    receipt = parse_result_line(text)
+    receipt = parse_result_line(text, include_details=True)
     assert text.count("change comparison is incomplete") == 1
     assert not any(
         part + " unknown" in text
@@ -1738,8 +1789,9 @@ def test_one_change_conclusion_preserves_local_verification_and_json(capsys):
     ui_output.result_line(result, "check", Output())
     text = capsys.readouterr().out
     assert text.count("change=") == 1
-    receipt = parse_result_line(text)
-    assert receipt["change"].startswith("unknown at windows,e7:checked")
+    receipt = parse_result_line(text, include_details=True)
+    assert receipt["change"].startswith("unknown")
+    assert " at windows" not in text
     assert receipt["verification"] == "differs"
     assert "content unknown: Node observation incomplete" not in text
     assert receipt["actualValue"] == "false"
@@ -1772,7 +1824,7 @@ def test_action_change_text_reports_the_actual_baseline_age(
     original = result.wire()
     ui_output.result_line(result, "click", Output())
     text = capsys.readouterr().out
-    receipt = parse_result_line(text)
+    receipt = parse_result_line(text, include_details=True)
     assert receipt["change"] == state
     assert "baselineAgeMs" not in receipt
     assert "baselineAgeMs=" not in receipt["change"]
@@ -1789,7 +1841,7 @@ def test_action_change_without_a_baseline_does_not_use_the_snapshot_age(capsys):
     )
     original = result.wire()
     ui_output.result_line(result, "click", Output())
-    receipt = parse_result_line(capsys.readouterr().out)
+    receipt = parse_result_line(capsys.readouterr().out, include_details=True)
     assert "baselineAgeMs" not in receipt
     assert "baselineAgeMs" not in receipt["change"]
     assert result.wire() == original
@@ -1822,7 +1874,7 @@ def test_action_baseline_age_stays_in_json_even_when_change_is_concise(
     )
     original = result.wire()
     ui_output.result_line(result, command, Output())
-    receipt = parse_result_line(capsys.readouterr().out)
+    receipt = parse_result_line(capsys.readouterr().out, include_details=True)
     assert "baselineAgeMs" not in receipt["change"]
     assert result.wire() == original
 
@@ -1846,7 +1898,9 @@ def test_no_change_observed_wording_uses_only_the_device_fact(
     assert ("no change observed within the observation window" in text) is (
         no_change is True
     )
-    assert ("page may still be transitioning" in text) is (no_change is not True)
+    assert "page may still be transitioning" in text
+    if no_change:
+        assert "  no change observed within the observation window" in text.splitlines()
     assert result.wire() == original
 
 
@@ -1862,7 +1916,7 @@ def test_wait_request_cutoff_stage_is_visible_without_altering_json(
     )
     original = result.wire()
     ui_output.result_line(result, "wait", Output())
-    receipt = parse_result_line(capsys.readouterr().out)
+    receipt = parse_result_line(capsys.readouterr().out, include_details=True)
     assert receipt["cutoffStage"] == cutoff_stage
     assert result.wire() == original
 
@@ -1898,7 +1952,7 @@ def test_action_callback_protocol_problem_is_visible_and_preserves_json(
     text = capsys.readouterr().out
     assert "actionProtocol" in text
     assert "Callback has 4 trailing bytes\\n" in text
-    assert len(text.splitlines()) == 1
+    assert len(text.splitlines()) >= 6
     assert result.wire() == original
 
 
@@ -1986,7 +2040,7 @@ def test_fixed_scroll_mapping_does_not_expand_selection_unless_the_ref_changes(
     original = result.wire()
     ui_output.result_line(result, "scroll", Output())
     text = capsys.readouterr().out
-    fields = parse_result_line(text)
+    fields = parse_result_line(text, include_details=True)
     if expected_route is None:
         assert "route" not in fields
     else:
@@ -2026,7 +2080,7 @@ def test_gesture_success_omits_progress_but_unfinished_results_and_json_keep_it(
     before = result.wire()
     ui_output.result_line(result, "pinch", Output())
     output = capsys.readouterr().out
-    assert output.count("\n") == 1
+    assert output.count("\n") == 6
     receipt = parse_result_line(output)
     assert ("gesture" in receipt) is (state != "done")
     assert ("inputTarget" in receipt) is (state != "done")
@@ -2073,4 +2127,4 @@ def test_ui_paths_are_relative_only_in_text_output(tmp_path, monkeypatch, capsys
 def test_ui_path_on_another_drive_keeps_its_usable_absolute_spelling(tmp_path):
     drive = "Z:" if tmp_path.drive.upper() != "Z:" else "Y:"
     target = drive + r"\pictures\preview.jpg"
-    assert ui_output.display_path(target) == target
+    assert display_path(target) == target

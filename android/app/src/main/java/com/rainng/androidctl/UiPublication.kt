@@ -69,7 +69,7 @@ internal class UiPublication(
         image?.let { run.budget.reserveDelivery(listOf(it.bytes.size)) }
         val observation =
             try {
-                ui.current(run)
+                ui.checkCurrentAndInvalidateReferences(run)
                 val sampled = ui.platform(run).windows()
                 try {
                     windowDirectory(sampled, run.lease.target.displayId, run.budget).put("connection", ui.connectionGeneration)

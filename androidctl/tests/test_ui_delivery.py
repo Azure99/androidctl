@@ -15,7 +15,7 @@ from typer.testing import CliRunner
 from androidctl import app as cli
 from androidctl import local_call, ui_client, ui_commands
 from androidctl.output import Output
-from androidctl.protocol import UI_CHUNK_BYTES, Result, completed
+from androidctl.protocol import UI_CHUNK_BYTES, Fault, Result, completed
 from connection_test_support import connections
 from ui_test_support import (
     artifact_body,
@@ -76,6 +76,106 @@ async def test_history_save_failure_still_prints_received_body(
     assert "androidctl " in response.stdout
     assert "Pay & finish" in response.stdout
     assert not list(tmp_path.glob(".androidctl/snapshots/*"))
+
+
+@pytest.mark.parametrize("command", ["snapshot", "click", "find"])
+async def test_user_release_during_admission_or_delivery_stops_recovery(
+    tmp_path, monkeypatch, command
+):
+    calls = []
+
+    async def dispatch(method, args):
+        calls.append(method)
+        if command != "snapshot" and method != "ui.read":
+            return completed(
+                method,
+                {
+                    "capture": "page",
+                    "artifacts": artifact_states(),
+                    "snapshotCached": command == "find",
+                },
+            ).wire()
+        if command == "find" and args["kind"] == "tree":
+            body = json.dumps(artifact_body("tree", tree())).encode()
+            return completed(method, raw_read_data(body, "page")).wire()
+        raise Fault(
+            "sessionReleased",
+            "Session released on device; run session open --display main|virtual "
+            "explicitly",
+        )
+
+    arguments = {
+        "snapshot": ["snapshot"],
+        "click": ["click", "e15"],
+        "find": ["find", "absent"],
+    }
+    async with connections(tmp_path, dispatch) as (_, _, connect):
+        monkeypatch.setattr(local_call, "connect_local", connect)
+        response = await asyncio.to_thread(
+            CliRunner().invoke,
+            cli.app,
+            ["--workspace-root", str(tmp_path), *arguments[command]],
+        )
+    text = response.stdout
+    assert "next: The user released this session." in text
+    assert "briefly report progress, remaining work" in text
+    assert "jobs that may still be running" in text
+    assert "session open" not in text
+    assert "run snapshot" not in text
+    if command == "snapshot":
+        assert text.startswith("snapshot: not sent")
+        assert "code=sessionReleased" in text
+        assert calls == ["snapshot"]
+    elif command == "click":
+        assert text.startswith("click: done")
+        assert "snapshotError=" in text
+        assert calls == ["click", "ui.read"]
+    else:
+        assert text.startswith("find: failed")
+        assert "windowsError=" in text
+        assert calls == ["snapshot", "ui.read", "ui.read"]
+
+
+async def test_large_page_summary_omits_new_reads_after_user_release(
+    tmp_path, monkeypatch
+):
+    page = tree()
+    label = "x" * ui_client.DEFAULT_BODY_BYTES
+    page["nodes"][0]["view"]["name"] = label
+    body = json.dumps(artifact_body("tree", page)).encode()
+
+    async def dispatch(method, args):
+        if method == "click":
+            return completed(
+                method,
+                {"capture": "page", "artifacts": artifact_states()},
+            ).wire()
+        assert method == "ui.read"
+        if args["kind"] == "windows":
+            raise Fault("sessionReleased", "The user released this session")
+        offset = args["offset"]
+        chunk = raw_read_data(body, "page")
+        chunk["offset"] = offset
+        chunk["bytes"] = base64.b64encode(
+            body[offset : offset + UI_CHUNK_BYTES]
+        ).decode()
+        return completed(method, chunk).wire()
+
+    async with connections(tmp_path, dispatch) as (_, _, connect):
+        monkeypatch.setattr(local_call, "connect_local", connect)
+        response = await asyncio.to_thread(
+            CliRunner().invoke,
+            cli.app,
+            ["--workspace-root", str(tmp_path), "click", "e15"],
+        )
+    text = response.stdout
+    assert text.startswith("click: done")
+    assert "next: The user released this session." in text
+    assert "Observation exceeds" in text
+    assert "androidctl find" not in text
+    assert "androidctl snapshot" not in text
+    (saved,) = tmp_path.glob(".androidctl/snapshots/*")
+    assert label in read_body(saved)
 
 
 @pytest.mark.parametrize(
@@ -320,7 +420,8 @@ async def test_screenshot_print_reads_image_first_and_never_requests_nodes(
         assert "windowsSource" not in body_metadata(body)
         assert "connection" not in body_metadata(body)["snapshotFacts"]
         assert one_line(body, "window")["content"] == "notRead"
-    assert result.stdout.endswith(body)
+    assert body in result.stdout
+    assert result.stdout.splitlines()[-1].startswith("end: ")
 
 
 @pytest.mark.parametrize("command", ["snapshot", "click"])
@@ -489,7 +590,7 @@ async def test_not_applicable_tree_delivers_directory_without_a_command_exceptio
     assert response.exit_code == (1 if command == "snapshot" else 0), response.output
     if command == "wait":
         assert [method for method, _ in calls] == ["wait"]
-        assert len(response.stdout.splitlines()) == 1
+        assert len(response.stdout.splitlines()) == 7
         assert not list(tmp_path.glob(".androidctl/snapshots/*"))
         assert "windowsError" not in parse_result_line(response.stdout)
     else:
@@ -499,7 +600,7 @@ async def test_not_applicable_tree_delivers_directory_without_a_command_exceptio
         body = read_body(destination)
         assert one_line(body, "artifact", kind="tree")["state"] == "notApplicable"
         assert body in response.stdout
-        receipt = parse_result_line(response.stdout)
+        receipt = parse_result_line(response.stdout, include_details=True)
         if bad_hash and command == "snapshot":
             assert receipt["notes"].count("Attachment hash mismatch") == 1
             assert "windowsError" not in receipt
@@ -742,8 +843,9 @@ async def test_cli_body_formats_and_images_follow_observation_freshness(
                     )
                 assert "snapshot" not in value["data"]
             else:
-                assert output.stdout.endswith(saved)
-                receipt = parse_result_line(output.stdout)
+                assert saved in output.stdout
+                assert output.stdout.splitlines()[-1].startswith("end: ")
+                receipt = parse_result_line(output.stdout, include_details=True)
                 assert receipt["snapshotPath"] == str(destination.relative_to(tmp_path))
                 if cached:
                     assert "age" not in receipt

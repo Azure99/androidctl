@@ -3,14 +3,31 @@
 from __future__ import annotations
 
 import json
-import os
 import unicodedata
 from typing import Any
 
-from .output import Output, display_name
+from .output import (
+    DispatchState,
+    HeadingReason,
+    Output,
+    OverrideReason,
+    ReasonChoice,
+    UiCommandFacts,
+    display_name,
+)
 from .protocol import CLIPBOARD_COMMANDS, NOTIFICATION_READS, READ_ONLY_COMMANDS, Result
 
 FILL_STEPS = (("focus", "focus"), ("fill", "fill"), ("submit", "ime"))
+
+
+def counts_observation_text(command: str) -> bool:
+    """Count observation bytes in the footer, including screenshot window text."""
+    return command not in NOTIFICATION_READS | CLIPBOARD_COMMANDS
+
+
+def expects_ui_tree(command: str) -> bool:
+    """Suggest snapshot for a missing tree. A screenshot does not request one."""
+    return counts_observation_text(command) and command != "screenshot"
 
 
 def predicate_summary(
@@ -62,7 +79,7 @@ COMMAND_FIELDS: dict[str, tuple[tuple[str, ...], tuple[str, ...]]] = {
         ),
     ),
     "open": (
-        ("taskMovement",),
+        (),
         (
             "launchCode",
             "launchCodeName",
@@ -78,7 +95,6 @@ COMMAND_FIELDS: dict[str, tuple[tuple[str, ...], tuple[str, ...]]] = {
             "landingError",
             "permissionPromptError",
             "launchError",
-            "taskMovement",
         ),
     ),
     "scroll-until": (
@@ -121,6 +137,7 @@ def result_line(
     output: Output,
     *,
     observed: bool = True,
+    observation_visible: bool = False,
 ) -> None:
     compound = command == "fill"
     concise_success = result.result == "done" and command not in READ_ONLY_COMMANDS
@@ -133,50 +150,73 @@ def result_line(
         if compound
         else []
     )
-    parts = [f"{display_name(result.command, quoted=False)}: {result.result}"]
-    reasons, displayed_reason = reason_facts(result, command, steps, output)
-    parts.extend(reasons)
+    reasons, displayed_reason = reason_facts(result, steps)
+    dispatch = result.data.get("dispatchStarted")
+    if command in READ_ONLY_COMMANDS:
+        dispatch_state = DispatchState.NOT_APPLICABLE
+    elif isinstance(dispatch, bool):
+        dispatch_state = DispatchState.SENT if dispatch else DispatchState.NOT_SENT
+    elif result.result == "not sent":
+        dispatch_state = DispatchState.NOT_SENT
+    else:
+        dispatch_state = DispatchState.UNKNOWN
+    facts = UiCommandFacts(
+        dispatch=dispatch_state,
+        read_only=command in READ_ONLY_COMMANDS,
+        expects_ui_tree=expects_ui_tree(command),
+        observation_available=observed,
+        error_diagnostic=reasons,
+    )
+    focused_input = result.data.get("effect", {}).get("focusedInput", {})
+    if focused_input:
+        facts.focused_text = "requested text is in focused " + str(focused_input["ref"])
+        if focused_input.get("action") == "ime":
+            facts.focused_editor_ref = str(focused_input["ref"])
     summary = change_summary(
         result.data,
         concise=result.result == "done",
         include_verification_note=result.result != "UNKNOWN",
     )
     if summary:
-        parts.append(summary)
-    if result.data.get("snapshotCached"):
-        parts.append("cached")
-    elif (
-        command == "find"
-        and result.data.get("snapshotCached") is False
-        and "snapshotCompleteness" in result.data
-    ):
-        parts.append("fresh")
-    parts.extend(dispatch_facts(result, command, compound=compound))
-    parts.extend(observation_facts(result))
-    parts.extend(
+        facts.change = summary
+    facts.dispatch_route.extend(dispatch_facts(result, command, compound=compound))
+    facts.observation_timing.extend(
+        observation_facts(result, command, observation_visible=observation_visible)
+    )
+    facts.value_verification.extend(
         value_facts(
             result.data,
             omit_error=displayed_reason if result.result == "UNKNOWN" else None,
         )
     )
-    parts.extend(observed_target_facts(result.data))
-    parts.extend(input_facts(result.data, concise_success=concise_success))
-    parts.extend(action_callback_facts(result.data))
+    facts.selected_objects.extend(target_facts(result, command))
+    facts.input_arguments.extend(
+        input_facts(result.data, concise_success=concise_success)
+    )
+    facts.action_callback.extend(action_callback_facts(result.data))
     if command == "clipboard.get":
-        parts.extend(clipboard_get_facts(result))
+        facts.clipboard_contents.extend(clipboard_get_facts(result))
     elif command in CLIPBOARD_COMMANDS:
-        parts.extend(declared_field_facts(result, command))
+        facts.clipboard_contents.extend(declared_field_facts(result, command))
     if command == "select":
-        parts.extend(declared_field_facts(result, command))
-    parts.extend(launch_facts(result, command))
+        facts.selection_result.extend(declared_field_facts(result, command))
+    facts.launch_result.extend(launch_facts(result, command))
     if command == "type" and result.result != "done" and "textLength" in result.data:
-        parts.append("textLength=" + str(result.data["textLength"]))
+        facts.input_arguments.append("textLength=" + str(result.data["textLength"]))
     if result.data.get("selected", {}).get("action") == "touch":
-        parts.append("channel=touch")
+        facts.dispatch_route.append("channel=touch")
     for step, item, default_action in steps:
         if result.result == "done" and step == "focus" and item["result"] == "done":
             continue
-        parts.append(step_facts(step, item, default_action, result.result))
+        facts.step_outcomes.append(
+            step_facts(
+                step,
+                item,
+                default_action,
+                result.result,
+                heading_reason=displayed_reason,
+            )
+        )
     if result.data.get("predicate"):
         predicate = result.data["predicate"]
         if (
@@ -189,32 +229,32 @@ def result_line(
                 for field in ("complete", "unknown")
                 if field in predicate
             }
-        parts.append(
+        facts.predicate.append(
             "match="
             + compact(predicate_summary(predicate, concise=result.result == "done"))
         )
     if command == "wait":
-        parts.extend(declared_field_facts(result, command))
-    parts.extend(scroll_search_facts(result, command))
-    parts.extend(completeness_facts(result))
-    if (
-        command not in NOTIFICATION_READS | CLIPBOARD_COMMANDS | {"screenshot"}
-        and not observed
-        and (result.result != "not sent" or command in READ_ONLY_COMMANDS)
-        and result.result in {"not sent", "failed", "UNKNOWN"}
-    ):
-        parts.append("Observation: unavailable; run snapshot")
-    for field in ("snapshotPath", "imagePath"):
-        if field in result.data:
-            parts.append(field + "=" + compact(display_path(result.data[field])))
-    parts.extend(image_facts(result))
-    parts.extend(delivery_problem_facts(result, command))
-    parts.extend(unknown_facts(result, command))
+        facts.search_progress.extend(declared_field_facts(result, command))
+    facts.search_progress.extend(scroll_search_facts(result, command))
+    facts.sample_completeness.extend(completeness_facts(result))
+    facts.image_properties.extend(image_facts(result))
+    facts.delivery_problems.extend(delivery_problem_facts(result, command))
     if command in NOTIFICATION_READS:
-        parts.extend(declared_field_facts(result, command))
+        facts.notification_results.extend(declared_field_facts(result, command))
         if result.error is not None and result.error.message != result.reason:
-            parts.append("errorMessage=" + structured_json(result.error.message))
-    output.echo("; ".join(parts) + output.context(result))
+            facts.error_diagnostic.append(
+                "errorMessage=" + structured_json(result.error.message)
+            )
+    heading_reason: HeadingReason = ReasonChoice.USE_RESULT
+    if displayed_reason is not None:
+        heading_reason = OverrideReason(displayed_reason)
+    elif steps:
+        heading_reason = ReasonChoice.OMIT
+    output.heading(
+        result,
+        facts=facts,
+        reason=heading_reason,
+    )
     if command in NOTIFICATION_READS:
         for item in result.data.get("notifications", []):
             output.echo("notification=" + structured_json(item))
@@ -224,11 +264,9 @@ def result_line(
 
 def reason_facts(
     result: Result,
-    command: str,
     steps: list[tuple[str, dict[str, Any], str]],
-    output: Output,
 ) -> tuple[list[str], str | None]:
-    parts = []
+    parts: list[str] = []
     displayed_reason = None
     reason = result.reason
     if reason and steps:
@@ -237,25 +275,16 @@ def reason_facts(
             reason = None
         elif reason.endswith("; " + step_summary):
             reason = reason[: -len("; " + step_summary)]
-    if (
-        reason
-        and (result.result != "done" or result.exit_code() != 0)
-        and command != "clipboard.get"
-        and (not steps or all(reason != item.get("reason") for _, item, _ in steps))
-    ):
-        parts.append(display_name(reason, quoted=False))
+    if result.result != "done" or result.exit_code() != 0:
+        if not reason and result.error is not None:
+            reason = result.error.message
         displayed_reason = reason
-    if result.error is not None:
-        parts.extend(output.error_fields(result))
-        if (
-            steps
-            and result.error.message not in (reason or "")
-            and all(
-                result.error.message not in (item.get("reason") or "")
-                for _, item, _ in steps
-            )
-        ):
-            parts.append("errorMessage=" + compact(result.error.message))
+    if result.error is None or not steps:
+        return parts, displayed_reason
+    if result.error.message not in (reason or "") and all(
+        result.error.message not in (item.get("reason") or "") for _, item, _ in steps
+    ):
+        parts.append("errorMessage=" + compact(result.error.message))
     return parts, displayed_reason
 
 
@@ -277,21 +306,27 @@ def dispatch_facts(result: Result, command: str, *, compound: bool) -> list[str]
             result.data.get("requested", {}), result.data.get("selected", {})
         ):
             parts.append("route=" + route)
-        resolved = result.data.get("resolved", {})
-        if resolved.get("method") == "selector" and (
-            target := resolved.get("target", {})
-        ).get("ref"):
-            parts.append("ref=" + target["ref"])
     return parts
 
 
-def observation_facts(result: Result) -> list[str]:
+def observation_facts(
+    result: Result, command: str, *, observation_visible: bool
+) -> list[str]:
     parts = []
-    if result.data.get("freshRepair") is True:
-        parts.append("timing=ref-repair")
-        parts.append("Rejected REF was not verified for this sample")
-    elif result.data.get("snapshotBeforeAction"):
-        parts.append("timing=before-action")
+    if observation_visible:
+        if result.data.get("snapshotCached"):
+            parts.append("cached")
+        elif (
+            command == "find"
+            and result.data.get("snapshotCached") is False
+            and "snapshotCompleteness" in result.data
+        ):
+            parts.append("fresh")
+        if result.data.get("freshRepair") is True:
+            parts.append("timing=ref-repair")
+            parts.append("Rejected REF was not verified for this sample")
+        elif result.data.get("snapshotBeforeAction"):
+            parts.append("timing=before-action")
     if "matches" in result.data:
         parts.append(f"matches={result.data['matches']}")
         if "offscreenMatches" in result.data:
@@ -314,8 +349,6 @@ def launch_facts(result: Result, command: str) -> list[str]:
     parts = []
     if result.result != "done" and "intent" in result.data.get("requested", {}):
         parts.append("requestedIntent=" + compact(result.data["requested"]["intent"]))
-        if result.data["requested"].get("moveExisting"):
-            parts.append("moveExisting=true")
     parts.extend(declared_field_facts(result, "open"))
     if result.result == "done":
         intent = result.data.get("requested", {}).get("intent", {})
@@ -329,7 +362,6 @@ def launch_facts(result: Result, command: str) -> list[str]:
             parts.append("handler=" + compact(component.split("/", 1)[0]))
         landing = result.data.get("landing", {})
         if matching := landing.get("matchingTasks"):
-            parts.append("display=" + str(matching[0]["displayId"]))
             covered = sorted(
                 {
                     task["activity"]
@@ -342,13 +374,25 @@ def launch_facts(result: Result, command: str) -> list[str]:
     return parts
 
 
-def observed_target_facts(data: dict[str, Any]) -> list[str]:
-    effect = data.get("effect", {})
-    parts = []
-    if field := effect.get("focusedInput"):
-        parts.append("requested text is in focused " + str(field["ref"]))
-        if field.get("action") == "ime":
-            parts.append("next=ime " + str(field["ref"]))
+def target_facts(result: Result, command: str) -> list[str]:
+    data = result.data
+    parts: list[str] = []
+    selected = data.get("selected", {})
+    if not selected:
+        selected = data.get("fill", {}).get("data", {}).get("selected", {})
+    selected_ref = (selected.get("target") or {}).get("ref")
+    resolved_ref = (data.get("resolved", {}).get("target") or {}).get("ref")
+    requested_ref = (data.get("requested", {}).get("target") or {}).get("ref")
+    if selected_ref:
+        parts.append("ref=" + str(selected_ref))
+    elif resolved_ref:
+        parts.append("ref=" + str(resolved_ref))
+    elif requested_ref:
+        parts.append("requestedRef=" + str(requested_ref))
+    if command == "open" and result.result == "done":
+        matching = data.get("landing", {}).get("matchingTasks")
+        if matching:
+            parts.append("display=" + str(matching[0]["displayId"]))
     submit = data.get("submit", {}).get("data", {})
     target = submit.get("selected", {}).get("target", {})
     written = data.get("fill", {}).get("data", {}).get("selected", {}).get("target", {})
@@ -446,34 +490,8 @@ def delivery_problem_facts(result: Result, command: str) -> list[str]:
     return parts
 
 
-def unknown_facts(result: Result, command: str) -> list[str]:
-    parts = []
-    if result.result == "UNKNOWN":
-        parts.append(
-            "The launch already happened. Do not repeat it; tell the user which "
-            "apps were moved to the virtual display"
-            if result.error is not None and result.error.code == "unexpectedTaskMove"
-            else "Read-only reply unavailable; query again"
-            if command in NOTIFICATION_READS | {"clipboard.get"}
-            else "Read-only reply unavailable; query again. "
-            "For a new sample, run snapshot"
-            if command in READ_ONLY_COMMANDS
-            else "Do not repeat automatically; first check the effect "
-            "with read-only observations"
-        )
-    return parts
-
-
 def compact(value: Any) -> str:
     return json.dumps(value, ensure_ascii=False, separators=(",", ":"))
-
-
-def display_path(value: str) -> str:
-    try:
-        return os.path.relpath(value)
-    except ValueError:
-        # Windows paths on another drive have no relative spelling.
-        return value
 
 
 def initial_change_state(data: dict[str, Any]) -> str | None:
@@ -524,24 +542,12 @@ def change_summary(
         )
     notes = []
     no_baseline = change.get("reason") == "No before observation for change comparison"
-    if data.get("noChangeObserved") is True:
-        transition_note = "no change observed within the observation window"
-    elif no_baseline and settle != "loading" and data.get("loading") is not True:
+    if no_baseline and settle != "loading" and data.get("loading") is not True:
         transition_note = "no comparison baseline"
     else:
         transition_note = "page may still be transitioning"
-    locations = [
-        dimension
-        for dimension in ("windows", "selection", "content")
-        if change.get(dimension, {}).get("state") == "changed"
-    ]
-    if effect.get("state") == "changed":
-        if initial_state == "unchanged":
-            notes.append(
-                "original target changed despite unchanged whole-page comparison"
-            )
-        target = effect.get("target", {}).get("ref", "target")
-        locations.append(str(target) + ":" + ",".join(effect.get("fields", {})))
+    if effect.get("state") == "changed" and initial_state == "unchanged":
+        notes.append("original target changed despite unchanged whole-page comparison")
     verification = final_verification(data)
     if verification in {"differs", "unobservable"}:
         if include_verification_note and (
@@ -573,8 +579,6 @@ def change_summary(
     ):
         notes.append("change comparison is incomplete")
     summary = "change=" + str(state)
-    if locations:
-        summary += " at " + ",".join(locations)
     if notes and not concise:
         summary += " (" + display_name("; ".join(notes), quoted=False) + ")"
     elif concise and (
@@ -662,7 +666,12 @@ def value_facts(data: dict[str, Any], *, omit_error: str | None = None) -> list[
 
 
 def step_facts(
-    step: str, item: dict[str, Any], default_action: str, result: str
+    step: str,
+    item: dict[str, Any],
+    default_action: str,
+    result: str,
+    *,
+    heading_reason: str | None = None,
 ) -> str:
     facts = [f"{step}={item['result']}"]
     data = item.get("data", {})
@@ -676,7 +685,11 @@ def step_facts(
     if unsent_submit and reason == "Submit has not been dispatched":
         reason = None
     if reason:
-        facts.append("reason=" + compact(reason))
+        step_reason = reason
+        if reason == heading_reason:
+            # The heading already sends any following lines to the body.
+            step_reason, _, _ = reason.partition("\n")
+        facts.append("reason=" + compact(step_reason))
     keep_sent = result != "done" or item["result"] != "done"
     if keep_sent and isinstance(data.get("sent"), bool) and not unsent_submit:
         facts.append("sent=" + str(data["sent"]).lower())

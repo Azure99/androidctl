@@ -16,7 +16,7 @@ def test_receipt_fields_keep_quoted_semicolons_and_separate_fresh_marker(capsys)
         data={"predicate": {"matchedText": "name; fresh; code=timeout"}},
     )
     ui_output.result_line(result, "find", Output())
-    receipt = parse_result_line(capsys.readouterr().out)
+    receipt = parse_result_line(capsys.readouterr().out, include_details=True)
     assert receipt["result"] == "failed"
     assert receipt["match"] == result.data["predicate"]
     assert "fresh" not in receipt
@@ -31,9 +31,9 @@ def test_repair_rejection_reports_its_sample_timing_without_resolving_a_target(c
         data={"freshRepair": True},
     )
     original = result.wire()
-    ui_output.result_line(result, "click", Output())
+    ui_output.result_line(result, "click", Output(), observation_visible=True)
     text = capsys.readouterr().out
-    assert parse_result_line(text)["timing"] == "ref-repair"
+    assert parse_result_line(text, include_details=True)["timing"] == "ref-repair"
     assert "Rejected REF was not verified for this sample" in text
     assert "before-action" not in text
     assert "Resolved:" not in text
@@ -57,7 +57,9 @@ def test_match_summary_prints_twenty_refs_and_total_without_changing_json(
     )
     original = result.wire()
     ui_output.result_line(result, command, Output())
-    predicate = parse_result_line(capsys.readouterr().out)["match"]
+    predicate = parse_result_line(capsys.readouterr().out, include_details=True)[
+        "match"
+    ]
     assert predicate["refs"] == refs[:20]
     assert predicate["matches"] == 35
     assert result.wire() == original
@@ -101,12 +103,12 @@ def test_problem_qualifiers_survive_host_boundaries_and_default_text(issue, caps
     ):
         render()
         text = capsys.readouterr().out
-        receipt = parse_result_line(text)
+        receipt = parse_result_line(text, include_details=True)
         for field, value in issue.items():
             assert receipt[field] == value
-            assert text.splitlines()[0].count(f"{field}=") == 1
+            assert text.count(f"{field}=") == 1
         assert receipt["stage"] == "preflight"
-        assert text.splitlines()[0].count("stage=") == 1
+        assert text.count("stage=") == 1
         assert result.wire() == original
 
 
@@ -160,7 +162,7 @@ def test_receipt_summaries_keep_known_facts_without_inventing_full_values(
     original = result.wire()
     ui_output.result_line(result, command, Output())
     text = capsys.readouterr().out
-    receipt = parse_result_line(text)
+    receipt = parse_result_line(text, include_details=True)
     if command == "fill":
         assert (
             field + "=" + json.dumps(summary, separators=(",", ":")) in receipt["fill"]

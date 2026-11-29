@@ -7,6 +7,7 @@ from textwrap import dedent
 
 import pytest
 
+from androidctl.output import display_name
 from androidctl.protocol import Result
 
 
@@ -443,7 +444,10 @@ def test_real_non_ui_print_failure_returns_known_facts(
             assert "confirmed=true" in process.stdout
             assert "known cleanup failure" in process.stdout
         else:
-            assert str(tmp_path / "output.bin") in process.stdout
+            assert (
+                display_name(str(tmp_path / "output.bin"), quoted=False)
+                in process.stdout
+            )
     if boundary == "export":
         assert (tmp_path / "output.bin").read_bytes() == b""
     assert json.loads(events_path.read_text(encoding="utf-8")) == [

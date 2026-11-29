@@ -18,8 +18,8 @@ internal class TargetManagement(
         deadline: Long,
     ): JSONObject {
         val budget = UiBudget(deadline)
-        val releaseMode = TaskReleaseMode.requested(args)
-        var disposition: JSONObject? = null
+        if (command != "session.close") ui.retryReturnsRecoverVisibilityAndAwaitCleanupBeforeSession(deadline)
+        var disposition: TaskDisposition? = null
         var previous: Lease? = null
         val release: (Lease?) -> Unit = { held ->
             previous = held
@@ -29,10 +29,18 @@ internal class TargetManagement(
                     sessions.requireAuthorized(owner)
                     sessions.requireCurrent(held)
                 }
+                val handoffToMain = command == "session.open" && args.optBoolean("replace") && args.optString("displayKind") == "main"
                 disposition =
-                    releaseDisplayTasks(managementName(command), held, releaseMode, {
-                        liveActivityTasks(ui.shellContext, current)
-                    }, ::startTaskOnMain, current)
+                    releaseDisplayTasks(
+                        managementName(command),
+                        held,
+                        handoffToMain,
+                        confirmedReturnsPublished = { returned ->
+                            disposition = returned
+                            ui.awaitOlderControllerConfirmationWrites(budget.deadline)
+                        },
+                        current = current,
+                    )
             }
         }
         try {
@@ -42,7 +50,7 @@ internal class TargetManagement(
                     release(held)
                     budget.check()
                 }).also {
-                    attachTaskDisposition(it, disposition, ui.cleanupStatus().complete)
+                    attachTaskDisposition(it, disposition)
                 }
             }
             return execute(owner, command, args, budget, release, { disposition })
@@ -50,12 +58,15 @@ internal class TargetManagement(
             return taskReleaseFailureReceipt(error.receipt, previous, sessions, ui::cleanupStatus)
         } catch (error: Exception) {
             val tasks = disposition ?: throw error
+            val taskData = tasks.toJson()
             val result =
                 outcome(
                     managementName(command),
-                    if (tasks.getJSONArray("returnedTasks").length() > 0) Outcome.FAILED else Outcome.NOT_SENT,
+                    Outcome.FAILED,
                     message(error),
-                    json("taskDisposition" to tasks),
+                    json(
+                        "taskResults" to taskData.getJSONArray("taskResults"),
+                    ),
                 ).put("error", problem(error))
             return taskReleaseFailureReceipt(result, previous, sessions, ui::cleanupStatus)
         }
@@ -67,7 +78,7 @@ internal class TargetManagement(
         args: JSONObject,
         budget: UiBudget,
         release: (Lease?) -> Unit,
-        disposition: () -> JSONObject?,
+        disposition: () -> TaskDisposition?,
     ): JSONObject {
         if (args.has("replace") && args.opt("replace") !is Boolean) throw Rejected("arguments", "replace must be a boolean")
         val mode =
@@ -83,18 +94,19 @@ internal class TargetManagement(
         ) {
             throw Rejected("arguments", "Idle timeout must be 1 to $MAX_IDLE_SECONDS seconds", argument = "idle")
         }
-        val stream = if (kind == DisplayKind.VIRTUAL) WorkDisplay { ui.shellContext } else null
         val target =
             when (kind) {
-                DisplayKind.VIRTUAL -> DisplayTarget(kind, android.view.Display.INVALID_DISPLAY, stream)
+                DisplayKind.VIRTUAL -> DisplayTarget(kind, android.view.Display.INVALID_DISPLAY, WorkDisplay { ui.shellContext })
                 DisplayKind.MAIN -> DisplayTarget.MAIN
                 null -> null
             }
         val change =
             sessions.prepareChange(owner, idle * SECOND_MS, target, mode) { held, lease ->
                 budget.check()
-                stream?.preflight()
-                initializeTaskHistory(owner, held, lease, budget)
+                lease.target.stream?.preflight()
+                if (lease.target.kind == DisplayKind.MAIN) {
+                    requireMainSessionReady(ui.deviceFacts(), WorkDisplay.knownPowerGroupShared)
+                }
                 release(held)
                 budget.check()
             }
@@ -110,22 +122,10 @@ internal class TargetManagement(
         val releasedTasks = disposition()
         executor.execute { changeTarget(run, change) }
         val completed = run.finished.await(run.budget.responseRemaining(), TimeUnit.MILLISECONDS)
-        return run.response(expired = !completed).also { attachTaskDisposition(it, releasedTasks, ui.cleanupStatus().complete) }
-    }
-
-    private fun initializeTaskHistory(
-        owner: SessionOwner,
-        held: Lease?,
-        lease: Lease,
-        budget: UiBudget,
-    ) {
-        if (lease.target.kind != DisplayKind.VIRTUAL) return
-        lease.taskHistory =
-            initialDisplayTaskHistory(ui.shellContext) {
-                budget.check()
-                sessions.requireAuthorized(owner)
-                if (held != null) sessions.requireCurrent(held)
-            }
+        return run.response(expired = !completed).also {
+            attachTaskDisposition(it, releasedTasks)
+            it.getJSONObject("data").put("taskVisibilityWarning", ui.taskVisibilityWarning())
+        }
     }
 
     private fun changeTarget(
@@ -135,10 +135,11 @@ internal class TargetManagement(
         var published = false
         try {
             run.checkActive()
-            if (!change.reused && (change.previous != null || run.lease.target.kind == DisplayKind.VIRTUAL)) {
-                sessions.requireCleanUi()
-            }
+            if (!change.reused) sessions.requireTargetCleanup(run.lease.target.kind, replacing = change.previous != null)
             sessions.requireAuthorized(run.lease.owner)
+            if (run.lease.target.kind == DisplayKind.MAIN) {
+                requireMainSessionReady(ui.deviceFacts(), WorkDisplay.knownPowerGroupShared)
+            }
             if (!change.reused) createTarget(run)
             synchronized(run) {
                 run.checkActive()
@@ -150,8 +151,9 @@ internal class TargetManagement(
             run.remember(targetFailure(run, change, published, error))
         } finally {
             if (!published && !change.reused) {
-                run.lease.target.stream
-                    ?.let { ui.discardTarget(it, run.budget.deadline) }
+                run.lease.mainPower?.release()
+                run.lease.mainPower = null
+                ui.discardTarget(run.lease)
             }
             ui.cleanupFailure?.let(run::recordCleanup)
             sessions.finished(change.resource)
@@ -195,6 +197,14 @@ internal class TargetManagement(
         val target = run.lease.target
         val data = json("target" to target.json(), "previousSession" to change.previous)
         target.stream?.let { data.put("requestedFlags", it.requestedFlags).put("actualFlags", it.actualFlags) }
+        run.lease.taskController?.mainProtectionRegistrationResult()?.let { protection ->
+            data.put(
+                "mainProtection",
+                protection.toJson().apply {
+                    if (!protection.listening) put("message", "Main-screen protection is active only while a command is running.")
+                },
+            )
+        }
         return outcome(
             managementName(run.command),
             reason =
@@ -207,10 +217,30 @@ internal class TargetManagement(
     }
 
     private fun createTarget(run: UiRun) {
-        val stream = run.lease.target.stream ?: return
-        mainReadyForWorkDisplay(ui.deviceFacts())
+        val stream = run.lease.target.stream
+        if (stream == null) {
+            run.checkActive()
+            ui.holdMainDisplayPower(run.lease)
+            return
+        }
+        val taskPlatform = AndroidWorkTasks(ui.shellContext)
+        val initial = taskPlatform.readInitialSnapshot()
+        run.checkActive()
         run.begin(outcome(managementName(run.command), Outcome.UNKNOWN, "Work display creation pending"))
         stream.create(run)
+        stream.requireAdmissionReady(ui.deviceFacts())
+        run.checkActive()
+        run.lease.taskController =
+            WorkTaskController(
+                stream.displayId,
+                taskPlatform,
+                initial,
+                sessions::withCurrentLease,
+                originatingLeaseId = run.lease.id,
+                event = ui::recordTaskReturnEvent,
+                enqueueConfirmedReturnsIntoOlderControllers = ui::enqueueConfirmedReturnsIntoOlderControllers,
+                restorePriorTerminalTaskVisibility = ui::restoreTerminalTaskVisibilityForBorrow,
+            )
     }
 
     private fun managementName(command: String): String =
@@ -295,14 +325,12 @@ internal fun sessionCloseReceipt(
 
 internal fun attachTaskDisposition(
     result: JSONObject,
-    disposition: JSONObject?,
-    cleanupComplete: Boolean,
+    disposition: TaskDisposition?,
 ): JSONObject {
     if (disposition != null) {
-        result.getJSONObject("data").put(
-            "taskDisposition",
-            copy(disposition).put("destroyed", cleanupComplete),
-        )
+        val data = result.getJSONObject("data")
+        val serialized = disposition.toJson()
+        data.put("taskResults", serialized.getJSONArray("taskResults"))
     }
     return result
 }
@@ -320,12 +348,41 @@ internal fun taskReleaseFailureReceipt(
             retained to cleanupStatus()
         }
     result.getJSONObject("data").put("target", if (retained) previous?.target?.json() else JSONObject.NULL)
-    val disposition = result.getJSONObject("data").getJSONObject("taskDisposition")
-    disposition.put("destroyed", !retained && cleanup.complete)
     if (!retained) {
         val detail = if (cleanup.complete) "work-display cleanup confirmed" else "work-display cleanup unconfirmed"
         result.put("reason", "The original session ended during task processing; $detail")
     }
     cleanup.failure?.let { withUiCleanup(result, it) }
     return result
+}
+
+internal class TaskReleaseRefused(
+    val receipt: JSONObject,
+) : RuntimeException(receipt.getString("reason"))
+
+internal fun releaseDisplayTasks(
+    command: String,
+    lease: Lease,
+    handoffToMain: Boolean,
+    confirmedReturnsPublished: (TaskDisposition) -> Unit = {},
+    current: () -> Unit,
+): TaskDisposition {
+    val controller = checkNotNull(lease.taskController) { "A work display must have a task controller" }
+    val disposition = controller.release(handoffToMain = handoffToMain, current = current)
+    confirmedReturnsPublished(disposition)
+    if (!disposition.complete) {
+        val serialized = disposition.toJson()
+        throw TaskReleaseRefused(
+            outcome(
+                command,
+                Outcome.FAILED,
+                "Some tasks were not returned or removed; the work display is retained",
+                json(
+                    "target" to lease.target.json(),
+                    "taskResults" to serialized.getJSONArray("taskResults"),
+                ),
+            ).put("error", problem(Rejected("taskReturn", "Task return is incomplete; inspect status before continuing"))),
+        )
+    }
+    return disposition
 }

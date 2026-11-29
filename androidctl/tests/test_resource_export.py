@@ -1,5 +1,6 @@
 import hashlib
 import json
+import os
 from contextlib import contextmanager
 from pathlib import Path
 
@@ -10,6 +11,7 @@ from androidctl import app as cli
 from androidctl.protocol import (
     VERSION,
 )
+from ui_test_support import parse_result_line
 
 
 def test_help_lists_real_topics_and_reads_exported_bytes_without_workspace(
@@ -34,11 +36,16 @@ def test_help_lists_real_topics_and_reads_exported_bytes_without_workspace(
     arguments = ["--workspace-root", str(workspace)]
     listing = CliRunner().invoke(cli.app, [*arguments, "help"])
     assert listing.exit_code == 0, listing.output
-    assert listing.stdout_bytes == b"SKILL\ntopic\n"
+    assert listing.stdout_bytes.split(b"\n", 6)[6].startswith(b"SKILL\ntopic\nend: ")
     for flags in ([], ["--json"]):
         response = CliRunner().invoke(cli.app, [*arguments, "help", "topic", *flags])
         assert response.exit_code == 0, response.output
-        assert response.stdout_bytes == payload
+        if flags:
+            assert response.stdout_bytes == payload
+        else:
+            assert response.stdout_bytes.split(b"\n", 6)[6].startswith(
+                payload + os.linesep.encode() + b"end: "
+            )
         assert response.stderr_bytes == b""
     destination = tmp_path / "exported"
     exported = CliRunner().invoke(
@@ -100,7 +107,7 @@ def test_help_reports_resource_read_and_binary_stdout_failures(tmp_path, monkeyp
     monkeypatch.setattr(cli.typer, "echo", broken)
     response = CliRunner().invoke(cli.app, ["help", "topic"])
     assert response.exit_code == 1, response.output
-    assert response.stdout_bytes == b""
+    assert response.stdout.splitlines()[0] == "help: done"
     assert "Help pipe is closed" in response.stderr
 
 
@@ -156,7 +163,8 @@ def test_bundled_resource_extracts_without_overwrite_or_daemon(
     text_output = tmp_path / "text-exported"
     text = CliRunner().invoke(cli.app, [command, "--out", text_output.name])
     assert text.exit_code == 0, text.output
-    assert str(text_output) in text.output
+    assert Path(parse_result_line(text.output)["path"]).resolve() == text_output
+    assert text.output.count("path=") == 1
     assert VERSION in text.output
     assert not list(workspace.iterdir())
     second = CliRunner().invoke(cli.app, ["--json", command, "--out", str(output)])

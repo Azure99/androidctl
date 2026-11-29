@@ -63,6 +63,25 @@ class Result(WireModel):
     error: Problem | None = None
     exit: int | None = None
 
+    # ui.read can fail after a successful action. Keep that rejection local to
+    # the receipt without replacing the action's own result or error.
+    _attachment_release: Problem | None = None
+
+    def record_attachment_rejection(self, problem: Problem) -> None:
+        if problem.code == "sessionReleased":
+            self._attachment_release = problem
+
+    @property
+    def session_released(self) -> bool:
+        if self._attachment_release is not None:
+            return True
+        if self.result != "done":
+            return self.error is not None and self.error.code == "sessionReleased"
+        if self.command != "status":
+            return False
+        session = self.data.get("session")
+        return isinstance(session, dict) and session.get("callerState") == "released"
+
     def set_exit(self, code: int) -> None:
         self.exit = code
 

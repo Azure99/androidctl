@@ -18,6 +18,38 @@ class SessionsTest {
 
     private fun code(action: () -> Unit): String = assertThrows(Rejected::class.java, action).code
 
+    @Test fun pendingReturnsAfterExpiryBlockEveryNewTargetIncludingDefaultMainAndTakeover() {
+        var instant = 0L
+        var pending = false
+        val sessions =
+            Sessions(
+                now = { instant },
+                cleanupFailure = { if (pending) "Tasks remain pending return" else null },
+                rejectPendingTaskReturns = {
+                    if (pending) throw Rejected("taskReturnPending", "Fixture still has task returns")
+                },
+                clearLeaseUi = { pending = true },
+            )
+        sessions.openForTest(first, idleMs = 1000, target = virtual)
+        instant = 1000
+        sessions.expire()
+        for (target in listOf(null, DisplayTarget.MAIN, virtual)) {
+            for (mode in listOf(SessionChangeMode.OPEN, SessionChangeMode.TAKEOVER)) {
+                var preflight = false
+                val refusal =
+                    code {
+                        sessions.prepareChange(first, target = target, mode = mode) { _, _ ->
+                            preflight = true
+                        }
+                    }
+                assertEquals("taskReturnPending", refusal)
+                assertFalse(preflight)
+                assertTrue(sessions.localStatus().isNull("leaseId"))
+                assertEquals(0, sessions.localStatus().getInt("ui"))
+            }
+        }
+    }
+
     @Test fun omittedTargetChoosesMainForANewSessionAndFollowsAnExistingVirtualLease() {
         val sessions = Sessions({ 0L }) {}
         val created = sessions.prepareChange(first)
@@ -162,9 +194,17 @@ class SessionsTest {
         val next = sessions.openForTest(first)
         assertEquals("active", sessions.callerStatus(first).getString("callerState"))
         sessions.releaseLocal(next.id)
-        val released = assertThrows(Rejected::class.java) { sessions.acquire(first) }
-        assertEquals("sessionReleased", released.code)
-        assertFalse(released.message.contains("expired"))
+        val acquisition = assertThrows(Rejected::class.java) { sessions.acquire(first) }
+        val takeover =
+            assertThrows(Rejected::class.java) {
+                sessions.prepareChange(first, target = virtual, mode = SessionChangeMode.TAKEOVER)
+            }
+        for (released in listOf(acquisition, takeover)) {
+            assertEquals("sessionReleased", released.code)
+            assertTrue(released.message.contains("the user has since asked to continue"))
+            assertFalse(released.message.contains("session open"))
+            assertFalse(released.message.contains("expired"))
+        }
         assertEquals("released", sessions.callerStatus(first).getString("callerState"))
     }
 

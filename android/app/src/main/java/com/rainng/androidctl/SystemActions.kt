@@ -81,7 +81,7 @@ internal class SystemActions(
         val state = ui.targetFacts(run)
         if (state.optInt("userId", -1) != 0) throw Rejected("userScope", "The current user must be user 0")
         ui.targetInputReady(run)
-        ui.current(run)
+        ui.checkCurrentAndInvalidateReferences(run)
         return state
     }
 
@@ -185,6 +185,7 @@ internal class SystemActions(
     }
 
     private fun open(run: UiRun): JSONObject {
+        ui.rememberDispatchBaseline(run)
         val before = ui.snapshots.defaultBaseline(ui.connectionGeneration, run.lease.target.displayId)
         return ActivityLaunch(run, ui.ownPackage, AndroidActivities(ui, run)) { pending ->
             ready(run)

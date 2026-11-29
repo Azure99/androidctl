@@ -8,7 +8,7 @@ from androidctl import app as cli
 from androidctl.cli_options import CliOptions, CommandFailure
 from androidctl.local_call import BoundDevice
 from androidctl.output import Output
-from androidctl.protocol import Fault, Result, completed
+from androidctl.protocol import Result, completed
 from androidctl.ui_client import UiInvocation, View
 from ui_test_support import parse_result_line
 
@@ -205,7 +205,7 @@ def test_category_previews_report_item_and_value_omissions_without_changing_requ
 def test_successful_open_keeps_display_and_saves_launch_details_for_json(calls):
     response = CliRunner().invoke(cli.app, ["open", "example.app"])
     assert response.exit_code == 0, response.output
-    receipt = parse_result_line(response.stdout)
+    receipt = parse_result_line(response.stdout, include_details=True)
     assert receipt["command"] == "open"
     assert receipt["result"] == "done"
     assert receipt["display"] == 0
@@ -220,77 +220,32 @@ def test_successful_open_keeps_display_and_saves_launch_details_for_json(calls):
     assert data["landing"]["matchingTasks"][0]["displayId"] == 0
 
 
-@pytest.mark.parametrize(
-    "entry",
-    [
-        ["example.app"],
-        ["--url", "https://example.org"],
-        ["--component", "example.app/.Entry"],
-    ],
-)
-def test_move_existing_is_explicit_and_kept_outside_typed_intent(calls, entry):
-    response = CliRunner().invoke(
-        cli.app, ["open", *entry, "--move-existing", "--json"]
-    )
-    assert response.exit_code == 0, response.output
-    assert calls[-1][3]["moveExisting"] is True
-    requested = json.loads(response.stdout)["data"]["requested"]
-    assert requested["moveExisting"] is True
-    assert "moveExisting" not in requested["intent"]
-    calls.clear()
-    response = CliRunner().invoke(cli.app, ["open", *entry, "--json"])
-    assert response.exit_code == 0, response.output
-    assert "moveExisting" not in calls[0][3]
-    assert json.loads(response.stdout)["data"]["requested"]["moveExisting"] is False
-
-
-@pytest.mark.parametrize("value", [1, "true", None])
-def test_move_existing_wire_value_must_be_a_boolean(value):
-    with pytest.raises(Fault, match="moveExisting must be a boolean"):
-        ui_client.prepare_ui(
-            UiInvocation(
-                "open", {"package": "example.app", "moveExisting": value}, View()
-            ),
-            CliOptions(None, "task", False),
-        )
-
-
-@pytest.mark.parametrize("move_existing", [False, True])
-def test_package_option_alone_uses_the_launcher_request(calls, move_existing):
-    arguments = ["--move-existing"] if move_existing else []
-    positional = CliRunner().invoke(cli.app, ["open", "example.app", *arguments])
-    option = CliRunner().invoke(
-        cli.app, ["open", "--package", "example.app", *arguments]
-    )
+def test_package_option_alone_uses_the_launcher_request(calls):
+    positional = CliRunner().invoke(cli.app, ["open", "example.app"])
+    option = CliRunner().invoke(cli.app, ["open", "--package", "example.app"])
     assert positional.exit_code == option.exit_code == 0
     assert calls[0][3] == calls[1][3]
     assert calls[1][3]["package"] == "example.app"
     assert "intent" not in calls[1][3]
 
 
-@pytest.mark.parametrize("unexpected", [False, True])
-def test_open_output_reports_moved_apps_and_does_not_repeat_unexpected_moves(
-    capsys, unexpected
-):
+@pytest.mark.parametrize("confirmed", [False, True])
+def test_open_output_reports_incoming_tasks_without_changing_the_receipt(
+    capsys: pytest.CaptureFixture[str], confirmed: bool
+) -> None:
     tasks = [{"taskId": 9, "package": "browser.app", "displayId": 7}]
-    movement = {
-        "movedTasks": [] if unexpected else tasks,
-        "unexpectedTasks": tasks if unexpected else [],
-    }
+    movement = {"incomingTasks": tasks}
     result = Result(
         command="open",
-        result="UNKNOWN" if unexpected else "done",
+        result="done" if confirmed else "UNKNOWN",
         data={"taskMovement": movement, "dispatchStarted": True},
-        error=Fault("unexpectedTaskMove", "An existing task moved").problem
-        if unexpected
-        else None,
     )
     original = result.wire()
     ui_output.result_line(result, "open", Output())
     text = capsys.readouterr().out
-    printed = parse_result_line(text)["taskMovement"]
-    assert printed == movement
-    assert ("Do not repeat it" in text) is unexpected
-    if unexpected:
-        assert "tell the user which apps were moved" in text
+    heading_and_slots = parse_result_line(text)
+    assert "taskMovement" not in heading_and_slots
+    with_body = parse_result_line(text, include_details=True)
+    assert with_body["taskMovement"] == movement
+    assert ("Do not repeat automatically" in text) is not confirmed
     assert result.wire() == original

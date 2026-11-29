@@ -105,7 +105,7 @@ def test_region_delivers_only_the_fresh_crop_without_requesting_a_complete_scree
         assert result["data"]["image"] == image
         assert "dispatchStarted" not in result["data"]
     else:
-        receipt = parse_result_line(output.output)
+        receipt = parse_result_line(output.output, include_details=True)
         assert receipt["coordinateImageId"] == "i1"
         assert receipt["at"] == 200000
         assert receipt["region"] == [1, 3, 17, 19]
@@ -217,7 +217,7 @@ def test_image_request_combinations_deliver_without_extra_dispatch(
         (destination,) = (tmp_path / ".androidctl/shots").glob("*.jpg")
     if mode != "action":
         assert destination.read_bytes() == image_bytes
-        receipt = parse_result_line(result.output)
+        receipt = parse_result_line(result.output, include_details=True)
         assert receipt["imagePath"] == str(destination.relative_to(tmp_path))
         assert receipt["imageSize"] == "1 x 1 px"
     else:
@@ -268,7 +268,7 @@ def test_published_image_survives_history_failure(
     assert "imageError" not in result.data
     assert "snapshotPath" not in result.data
     output = capsys.readouterr().out
-    receipt = parse_result_line(output)
+    receipt = parse_result_line(output, include_details=True)
     assert receipt["imagePath"] == str(destination.relative_to(tmp_path))
     assert receipt["imageSize"] == "1 x 1 px"
 
@@ -421,10 +421,13 @@ def test_image_delivery_reports_source_and_delivered_dimensions(
         }
         saved = tmp_path / result["data"]["imagePath"]
     else:
-        receipt = parse_result_line(output.output)
+        receipt = parse_result_line(output.output, include_details=True)
         assert receipt["command"] == "snapshot"
         assert receipt["result"] == "done"
-        assert len(output.output.splitlines()) == 1
+        lines = output.output.splitlines()
+        assert lines[5] == "next: -"
+        assert lines[-1].startswith("end: printedBytes=")
+        assert not any("imageSize=" in line for line in lines[:6])
         assert receipt["imageSize"] == f"{image['width']} x {image['height']} px"
         assert receipt["imageSourceSize"] == "1080 x 2400 px"
         assert receipt["imageMime"] == image["mimeType"]
@@ -457,7 +460,7 @@ def test_missing_capture_reports_requested_image_without_changing_action(
     monkeypatch.setattr(UiClient, "call", call)
     output = CliRunner().invoke(cli.app, ["click", "e15", "--screenshot"])
     assert output.exit_code == 1, output.output
-    receipt = parse_result_line(output.output)
+    receipt = parse_result_line(output.output, include_details=True)
     assert receipt["command"] == "click"
     assert receipt["result"] == "done"
     assert receipt["snapshotError"] == "Task window changed during capture"

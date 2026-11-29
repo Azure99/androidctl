@@ -2,6 +2,7 @@ import asyncio
 import base64
 import json
 import time
+from typing import Literal
 
 import pytest
 import typer
@@ -69,7 +70,6 @@ def test_explicit_target_changes_reject_missing_display_before_dispatch(
     assert calls == []
 
 
-@pytest.mark.parametrize("task_option", [None, "discard"])
 @pytest.mark.parametrize(
     ("arguments", "method", "expected"),
     [
@@ -84,6 +84,11 @@ def test_explicit_target_changes_reject_missing_display_before_dispatch(
             {"displayKind": "main", "replace": False, "idleSeconds": 1800},
         ),
         (
+            ["open", "--display", "main", "--replace"],
+            "session.open",
+            {"displayKind": "main", "replace": True, "idleSeconds": 1800},
+        ),
+        (
             ["open", "--display", "virtual", "--replace", "--idle", "2s"],
             "session.open",
             {"displayKind": "virtual", "replace": True, "idleSeconds": 2},
@@ -93,11 +98,16 @@ def test_explicit_target_changes_reject_missing_display_before_dispatch(
             "session.takeover",
             {"displayKind": "virtual"},
         ),
+        (
+            ["takeover", "--display", "main"],
+            "session.takeover",
+            {"displayKind": "main"},
+        ),
         (["close"], "session.close", {}),
     ],
 )
 async def test_management_routes_explicit_kind_without_reading_old_host_state(
-    tmp_path, monkeypatch, arguments, method, expected, task_option
+    tmp_path, monkeypatch, arguments, method, expected
 ):
     path = state_directory() / "display.json"
     path.parent.mkdir(parents=True)
@@ -110,10 +120,7 @@ async def test_management_routes_explicit_kind_without_reading_old_host_state(
 
     async with connections(tmp_path, dispatch) as (_, material, connect):
         monkeypatch.setattr(local_call, "connect_local", connect)
-        task_args = [f"--{task_option}-tasks"] if task_option is not None else []
-        response, result = await invoke(tmp_path, "session", *arguments, *task_args)
-    if task_option is not None:
-        expected = {**expected, f"{task_option}Tasks": True}
+        response, result = await invoke(tmp_path, "session", *arguments)
     assert response.exit_code == 0, response.output
     assert received[0][0] == method
     assert {
@@ -148,197 +155,91 @@ def test_removed_return_tasks_option_is_rejected_before_dispatch(
 @pytest.mark.parametrize(
     "command", ["session close", "session open", "session takeover"]
 )
-@pytest.mark.parametrize(
-    ("state", "result", "destroyed", "guidance"),
-    [
-        ("partial", "failed", False, "some tasks were not returned"),
-        ("inspectionFailed", "not sent", False, "task inspection failed"),
-        ("returned", "done", True, "Disposable tasks were destroyed"),
-        ("discard", "done", True, "Disposable tasks were destroyed"),
-        ("discard", "UNKNOWN", False, "destruction has not been confirmed"),
-    ],
-)
-def test_session_output_keeps_disposition_tasks_and_destroyed_status(
-    capsys, command, state, result, destroyed, guidance
-):
-    disposition = {
-        "state": state,
-        "displayId": 7,
-        "destroyed": destroyed,
-        "rescueTasks": [
-            {
-                "taskId": 10,
-                "baseActivity": "moved.app/.Main",
-                "displayId": 7,
-                "source": "moved",
-            },
-            {
-                "taskId": 11,
-                "baseActivity": "foreign.app/.Main",
-                "displayId": 7,
-                "source": "foreign",
-            },
-        ],
-        "disposableTasks": [
-            {"taskId": 12, "baseActivity": "unknown.app/.Main", "displayId": 7}
-        ],
-        "returnedTasks": [
-            {"taskId": 10, "package": "moved.app", "displayId": 0, "source": "moved"}
-        ],
-        "unreturnedTasks": [
-            {
-                "taskId": 11,
-                "package": "foreign.app",
-                "displayId": 7,
-                "source": "foreign",
-                "returnError": {"code": "launch", "message": "Entry is not exported"},
-            }
-        ],
-    }
-    if state == "inspectionFailed":
-        disposition["inspectionError"] = {"code": "tasks", "message": "Query failed"}
+@pytest.mark.parametrize("outcome", ["done", "failed", "UNKNOWN"])
+def test_session_output_preserves_each_task_outcome(
+    capsys: pytest.CaptureFixture[str],
+    command: str,
+    outcome: Literal["done", "failed", "UNKNOWN"],
+) -> None:
+    tasks = [
+        {
+            "taskId": 10,
+            "userId": 0,
+            "package": "borrowed.app",
+            "origin": "borrowed",
+            "handledAs": "user",
+            "destination": "mainBottom",
+            "returnConfirmed": True,
+            "returnEvidence": "observed",
+        },
+        {
+            "taskId": 11,
+            "userId": 0,
+            "package": "pulled.app",
+            "origin": "pulledIn",
+            "handledAs": "user",
+            "destination": "onMain",
+            "returnConfirmed": False,
+            "returnError": {"code": "taskReturn", "message": "Unhide not confirmed"},
+        },
+        {
+            "taskId": 12,
+            "userId": 0,
+            "package": "created.app",
+            "origin": "created",
+            "handledAs": "agent",
+            "destination": "removed",
+            "returnConfirmed": True,
+            "returnEvidence": "removed",
+        },
+    ]
     receipt = Result(
         command=command,
-        result=result,
-        data={
-            "target": None if destroyed else {"kind": "virtual", "displayId": 7},
-            "taskDisposition": disposition,
-        },
+        result=outcome,
+        data={"target": {"kind": "virtual", "displayId": 7}, "taskResults": tasks},
     )
     original = receipt.wire()
     cli.render_summary(receipt, Output())
     text = capsys.readouterr().out
-    line = next(
-        line for line in text.splitlines() if line.startswith("taskDisposition=")
-    )
-    if result == "done":
-        for fact in (
-            f"state={state}",
-            "displayId=7",
-            "destroyed=true",
-            "rescueTasks=2",
-            'rescuePackages=["moved.app", "foreign.app"]',
-            "rescuePackagesOmitted=0",
-            'disposablePackages=["unknown.app"]',
-        ):
-            assert fact in line
-    else:
-        assert json.loads(line.partition("=")[2]) == disposition
-    if guidance:
-        assert guidance in text
-    if state in {"partial", "inspectionFailed"}:
-        assert "--discard-tasks" in text
-    if not destroyed:
-        assert "Disposable tasks were destroyed" not in text
+    assert parse_result_line(text, include_details=True)["taskResults"] == tasks
+    target = next(line for line in text.splitlines() if line.startswith("target: "))
+    assert ("taskResults=" in target) is (command == "session close")
+    assert "onMain records the task's location; return is unconfirmed" in text
     assert receipt.wire() == original
     with pytest.raises(typer.Exit):
         cli.emit(receipt, as_json=True, render=cli.render_summary)
     assert json.loads(capsys.readouterr().out) == original
 
 
-@pytest.mark.parametrize("exit_code", [0, 3])
-def test_successful_close_keeps_package_omissions_and_cleanup_facts(capsys, exit_code):
-    rescue = [
+@pytest.mark.parametrize(
+    "evidence", ["observed", "callReturned", "movedOutsideProduct"]
+)
+def test_completed_return_output_identifies_confirmation_source(
+    capsys: pytest.CaptureFixture[str], evidence: str
+) -> None:
+    receipt = completed(
+        "session close",
         {
-            "taskId": number,
-            "baseActivity": f"foreign{number}.app/.Main",
-            "source": "foreign",
-        }
-        for number in range(6)
-    ]
-    rescue[0]["topActivity"] = "overlay.app/.Dialog"
-    rescue[-1] = {
-        "taskId": 5,
-        "source": "foreign",
-        "topActivityInfo": {
-            "component": "foreign5.app/.Main",
-            "source": "live.topActivityInfo",
+            "target": None,
+            "taskResults": [
+                {
+                    "taskId": 10,
+                    "origin": "created",
+                    "handledAs": "user",
+                    "destination": "onMain",
+                    "returnConfirmed": True,
+                    "returnEvidence": evidence,
+                }
+            ],
         },
-    }
-    result = Result(
-        command="session close",
-        result="done",
-        exit=exit_code,
-        data={
-            "taskDisposition": {
-                "state": "discard",
-                "displayId": 7,
-                "destroyed": exit_code == 0,
-                "rescueTasks": rescue,
-                "disposableTasks": [
-                    {
-                        "taskId": 12,
-                        "topActivityInfo": {
-                            "component": "unknown.app/.Alias",
-                            "targetActivity": "other.namespace.RealActivity",
-                            "uid": 10042,
-                            "source": "live.topActivityInfo",
-                        },
-                    }
-                ],
-                "returnedTasks": [],
-                "unreturnedTasks": [],
-                "inspectionError": {
-                    "code": "tasks",
-                    "message": "Inspection incomplete",
-                },
-            },
-            **({"cleanupError": "Unregister failed"} if exit_code else {}),
-        },
-    )
-    before = result.wire()
-    cli.render_summary(result, Output())
-    text = capsys.readouterr().out
-    for fact in (
-        "state=discard",
-        "rescueTasks=6",
-        "disposableTasks=1",
-        "returnedTasks=0",
-        "unreturnedTasks=0",
-        "rescuePackagesOmitted=2",
-        'disposablePackages=["unknown.app"]',
-        "disposablePackagesOmitted=0",
-        "Inspection incomplete",
-    ):
-        assert fact in text
-    assert "foreign0.app" in text
-    assert "overlay.app" in text
-    assert "foreign5.app" not in text
-    assert "other.namespace" not in text
-    assert ("destroyed=true" in text) is (exit_code == 0)
-    assert ("Unregister failed" in text) is (exit_code != 0)
-    assert result.wire() == before
-
-
-@pytest.mark.parametrize("state", ["partial", "inspectionFailed"])
-@pytest.mark.parametrize("destroyed", [False, True])
-def test_session_output_does_not_claim_a_released_target_was_kept(
-    capsys, state, destroyed
-):
-    disposition = {
-        "state": state,
-        "displayId": 7,
-        "destroyed": destroyed,
-        "returnedTasks": [{"taskId": 2, "displayId": 0}],
-        "unreturnedTasks": [{"taskId": 3, "displayId": 7}],
-        "disposableTasks": [{"taskId": 4, "displayId": 7}],
-    }
-    receipt = Result(
-        command="session close",
-        result="failed",
-        reason="The original session ended during task processing",
-        data={"target": None, "taskDisposition": disposition},
     )
     cli.render_summary(receipt, Output())
     text = capsys.readouterr().out
-    assert "was kept" not in text
-    assert "--discard-tasks" not in text
-    assert "--return-tasks" not in text
-    line = next(
-        line for line in text.splitlines() if line.startswith("taskDisposition=")
+    assert "return is unconfirmed" not in text
+    assert ("does not provide independent confirmation" in text) is (
+        evidence == "callReturned"
     )
-    assert json.loads(line.partition("=")[2]) == disposition
-    assert ("Disposable tasks were destroyed" in text) is destroyed
+    assert ("This return is complete" in text) is (evidence == "callReturned")
 
 
 @pytest.mark.parametrize("kind", ["main", "virtual"])
@@ -352,9 +253,10 @@ def test_session_open_first_line_identifies_the_actual_display(capsys, kind):
         data={"target": {"kind": kind, "displayId": 7}},
     )
     cli.render_summary(receipt, Output())
-    first_line = parse_result_line(capsys.readouterr().out)
-    assert first_line["target"] == f"{kind}/display7"
-    assert any("use --display virtual" in note for note in first_line["notes"])
+    text = capsys.readouterr().out
+    first_line = parse_result_line(text)
+    assert first_line["target"] == {"kind": kind, "displayId": 7}
+    assert receipt.reason in text.splitlines()[6:]
 
 
 def test_session_close_refusal_prints_remaining_idle_seconds(capsys):

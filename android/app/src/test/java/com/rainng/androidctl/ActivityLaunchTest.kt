@@ -2,7 +2,6 @@ package com.rainng.androidctl
 
 import android.content.ComponentName
 import android.content.Intent
-import android.content.pm.ActivityInfo
 import android.net.Uri
 import org.json.JSONArray
 import org.json.JSONObject
@@ -18,6 +17,98 @@ import java.lang.reflect.InvocationTargetException
 
 class ActivityLaunchTest {
     private val displays = listOf(DisplayTarget.MAIN, DisplayTarget(DisplayKind.VIRTUAL, 7))
+
+    @Test fun successfulUnhideThenRejectedLauncherKeepsTheActualReuseReceipt() {
+        val fixture = ActivityFixture(DisplayTarget(DisplayKind.VIRTUAL, 7))
+        fixture.run.args.put("package", fixture.handler.packageName)
+        fixture.beforeLive = listOf(fixture.live(displayId = 7).copy(visible = false, forcedHidden = true))
+        fixture.afterTaskControllerCreated = { platform ->
+            val taskId = fixture.beforeLive.single().taskId
+            platform.hide(taskId)
+        }
+        fixture.beforeDispatch = { throw Rejected("sessionChanged", "Fixture refuses launcher dispatch after visibility restoration") }
+        try {
+            val error = assertThrows(Rejected::class.java) { fixture.execute() }
+            val receipt = fixture.run.failure(error)
+            assertEquals(Outcome.UNKNOWN, receipt.getString("result"))
+            assertEquals("reuse", receipt.getJSONObject("data").getJSONObject("taskAction").getString("kind"))
+            assertEquals("Task reused; activity launch has not been sent", receipt.getString("reason"))
+            assertEquals(0, fixture.starts)
+        } finally {
+            fixture.run.lease.taskController
+                ?.close()
+        }
+    }
+
+    @Test fun failedRestorationOfAProductHiddenBorrowDoesNotSendALauncherRequest() {
+        val fixture = ActivityFixture(DisplayTarget(DisplayKind.VIRTUAL, 7))
+        fixture.run.args.put("package", fixture.handler.packageName)
+        fixture.beforeLive = listOf(fixture.live(displayId = 0).copy(visible = false, forcedHidden = true))
+        fixture.afterTaskControllerCreated = { platform ->
+            val taskId = fixture.beforeLive.single().taskId
+            platform.hide(taskId)
+            platform.borrowedUnhideError = SecurityException("Fixture prevents borrowed-task unhide")
+        }
+        try {
+            val error = assertThrows(SecurityException::class.java) { fixture.execute() }
+            val receipt = fixture.run.failure(error)
+            assertEquals(Outcome.UNKNOWN, receipt.getString("result"))
+            assertEquals("borrow", receipt.getJSONObject("data").getJSONObject("taskAction").getString("kind"))
+            assertTrue(receipt.has("error"))
+            assertEquals(0, fixture.starts)
+        } finally {
+            fixture.run.lease.taskController
+                ?.close()
+        }
+    }
+
+    @Test fun aDifferentLandingTaskDoesNotReplaceTheBorrowedOrReusedTaskIdentity() {
+        for (sourceDisplay in listOf(0, 7)) {
+            val fixture = ActivityFixture(DisplayTarget(DisplayKind.VIRTUAL, 7))
+            fixture.run.args.put("package", fixture.handler.packageName)
+            fixture.beforeLive = listOf(fixture.live(displayId = sourceDisplay).copy(visible = false))
+            fixture.afterLive = listOf(fixture.live().copy(taskId = 11))
+            try {
+                val result = fixture.execute()
+                assertEquals(Outcome.DONE, result.getString("result"))
+                val data = result.getJSONObject("data")
+                val action = data.getJSONObject("taskAction")
+                assertEquals(if (sourceDisplay == 0) "borrow" else "reuse", action.getString("kind"))
+                assertEquals(9, action.getInt("taskId"))
+                assertEquals(
+                    11,
+                    data
+                        .getJSONObject("landing")
+                        .getJSONArray("matchingTasks")
+                        .getJSONObject(0)
+                        .getInt("taskId"),
+                )
+            } finally {
+                fixture.run.lease.taskController
+                    ?.close()
+            }
+        }
+    }
+
+    @Test fun aCommittedBorrowRemainsReportedWhenAuthorizationStopsTheLauncherDispatch() {
+        val fixture = ActivityFixture(DisplayTarget(DisplayKind.VIRTUAL, 7))
+        fixture.run.args.put("package", fixture.handler.packageName)
+        fixture.beforeLive = listOf(fixture.live(displayId = 0).copy(visible = false))
+        fixture.beforeDispatch = { throw Rejected("sessionChanged", "Session released before activity dispatch") }
+        try {
+            val error = assertThrows(Rejected::class.java) { fixture.execute() }
+            val receipt = fixture.run.failure(error)
+            assertEquals(Outcome.UNKNOWN, receipt.getString("result"))
+            assertTrue(receipt.getJSONObject("data").getBoolean("dispatchStarted"))
+            assertEquals("borrow", receipt.getJSONObject("data").getJSONObject("taskAction").getString("kind"))
+            assertEquals(9, receipt.getJSONObject("data").getJSONObject("taskAction").getInt("taskId"))
+            assertEquals(7, fixture.beforeLive.single().displayId)
+            assertEquals(0, fixture.starts)
+        } finally {
+            fixture.run.lease.taskController
+                ?.close()
+        }
+    }
 
     @Test fun systemPermissionPromptsConfirmOnlyTheTargetsOwnTask() {
         for (display in displays) {
@@ -36,19 +127,6 @@ class ActivityLaunchTest {
             assertEquals(fixture.permissionPrompt.actualComponent, task.getString("activity"))
             assertEquals(fixture.handler.component, task.getString("taskIdentityComponent"))
             assertEquals(1, fixture.starts)
-            if (display.kind == DisplayKind.VIRTUAL) {
-                val disposition =
-                    releaseDisplayTasks(
-                        "session close",
-                        fixture.run.lease,
-                        TaskReleaseMode.RETURN,
-                        { fixture.afterLive },
-                        { error("No move") },
-                        {},
-                    )
-                assertEquals(1, disposition.getJSONArray("disposableTasks").length())
-                assertEquals(0, disposition.getJSONArray("rescueTasks").length())
-            }
         }
     }
 
@@ -161,82 +239,6 @@ class ActivityLaunchTest {
         }
     }
 
-    @Test fun permissionResolutionFailureDoesNotSkipMovementAfterObservation() {
-        for (resolutionFails in listOf(false, true)) {
-            val fixture = ActivityFixture(DisplayTarget(DisplayKind.VIRTUAL, 7))
-            if (resolutionFails) fixture.promptError = IllegalStateException("Permission controller unavailable")
-            val external =
-                fixture.live(displayId = 0).copy(
-                    taskId = 30,
-                    baseActivity = "other.app/Other",
-                    realActivity = null,
-                    origActivity = null,
-                    baseIntentComponent = null,
-                    topActivity = "other.app/other.app.Other",
-                    topActivityInfo = ActivityInfoFact("other.app", "other.app.Other", uid = 10030),
-                )
-            fixture.beforeLive = listOf(external)
-            fixture.afterLive = listOf(fixture.live().copy(topActivityInfo = fixture.permissionPrompt), external)
-            fixture.duringObservation = { fixture.afterLive = listOf(fixture.live(), external.copy(displayId = 7)) }
-            val result = fixture.execute()
-            val data = result.getJSONObject("data")
-            assertEquals(Outcome.UNKNOWN, result.getString("result"))
-            assertEquals("unexpectedTaskMove", result.getJSONObject("error").getString("code"))
-            val unexpected = data.getJSONObject("taskMovement").getJSONArray("unexpectedTasks").getJSONObject(0)
-            assertEquals(30, unexpected.getInt("taskId"))
-            assertEquals(resolutionFails, data.has("permissionPromptError"))
-            assertFalse(data.has("landingError"))
-            val disposition =
-                releaseDisplayTasks(
-                    "session close",
-                    fixture.run.lease,
-                    TaskReleaseMode.DISCARD,
-                    { fixture.afterLive },
-                    { error("Discard must not return a task") },
-                    {},
-                )
-            val rescued = disposition.getJSONArray("rescueTasks").objects()
-            assertEquals(listOf(30), rescued.map { it.getInt("taskId") })
-            assertEquals("foreign", rescued.single().getString("source"))
-            assertTrue(disposition.getJSONArray("disposableTasks").objects().none { it.getInt("taskId") == 30 })
-            assertEquals(1, fixture.starts)
-            assertEquals(1, fixture.observations)
-            assertEquals(1, fixture.promptReads)
-        }
-    }
-
-    @Test fun unexpectedMovementStillTakesPriorityOverAPermissionCoveredLanding() {
-        val fixture = ActivityFixture(DisplayTarget(DisplayKind.VIRTUAL, 7))
-        val external =
-            fixture
-                .live(
-                    displayId = 0,
-                ).copy(taskId = 30, baseActivity = "other.app/Other", realActivity = null, origActivity = null, baseIntentComponent = null)
-        fixture.beforeLive = listOf(external)
-        fixture.afterLive = listOf(fixture.live().copy(topActivityInfo = fixture.permissionPrompt), external.copy(displayId = 7))
-        val result = fixture.execute()
-        assertEquals(Outcome.UNKNOWN, result.getString("result"))
-        assertEquals("unexpectedTaskMove", result.getJSONObject("error").getString("code"))
-        assertEquals(0, fixture.promptReads)
-    }
-
-    @Test fun permissionPromptsPreserveExternalTaskSources() {
-        for (kind in listOf("old", "foreign", "moved")) {
-            val fixture = ActivityFixture(DisplayTarget(DisplayKind.VIRTUAL, 7))
-            val task = fixture.live().copy(topActivityInfo = fixture.permissionPrompt, taskId = if (kind == "old") 3 else 9)
-            if (kind == "old") fixture.beforeLive = listOf(task)
-            if (kind == "foreign") requireNotNull(fixture.run.lease.taskHistory).foreign.add(task.taskId)
-            if (kind == "moved") {
-                fixture.beforeLive = listOf(task.copy(displayId = 0))
-                fixture.run.args.put("moveExisting", true)
-            }
-            fixture.afterLive = listOf(task)
-            assertEquals(Outcome.DONE, fixture.execute().getString("result"))
-            val fact = displayTaskFact(task, requireNotNull(fixture.run.lease.taskHistory))
-            assertEquals(if (kind == "moved") "moved" else "foreign", fact.getString("source"))
-        }
-    }
-
     @Test fun zeroSettleAndShortRequestsStillReachTheFirstObservationWithoutExtendingTheCommand() {
         for (timeout in listOf(1000L, 5000L)) {
             val fixture = ActivityFixture(timeoutMs = timeout)
@@ -288,56 +290,6 @@ class ActivityLaunchTest {
         }
     }
 
-    @Test fun virtualPreflightUsesTaskIdentityIncludingInvisibleTasks() {
-        val fixture = ActivityFixture(DisplayTarget(DisplayKind.VIRTUAL, 7))
-        val unrelated =
-            fixture.live(displayId = 0).copy(
-                baseActivity = null,
-                topActivity = null,
-                realActivity = null,
-                origActivity = null,
-                baseIntentComponent = null,
-                topActivityInfo = null,
-                visible = false,
-            )
-        val cases =
-            listOf(
-                unrelated.copy(baseActivity = fixture.handler.component),
-                unrelated.copy(realActivity = fixture.handler.component),
-                unrelated.copy(origActivity = fixture.handler.component),
-                unrelated.copy(baseIntentComponent = fixture.handler.component),
-            )
-        for (task in cases) {
-            val attempt = ActivityFixture(DisplayTarget(DisplayKind.VIRTUAL, 7)).apply { beforeLive = listOf(task) }
-            val result = attempt.execute()
-            assertEquals(Outcome.NOT_SENT, result.getString("result"))
-            assertEquals("taskOnOtherDisplay", result.getJSONObject("error").getString("code"))
-            assertEquals(0, attempt.starts)
-            assertEquals(0, attempt.observations)
-            assertFalse(
-                result
-                    .getJSONObject("data")
-                    .getJSONObject("preflight")
-                    .getJSONArray("conflicts")
-                    .getJSONObject(0)
-                    .getBoolean("visible"),
-            )
-        }
-        val embedded = ActivityFixture(DisplayTarget(DisplayKind.VIRTUAL, 7))
-        embedded.beforeLive =
-            listOf(unrelated.copy(topActivity = fixture.handler.component, topActivityInfo = fixture.handler, taskId = 21))
-        assertEquals(Outcome.DONE, embedded.execute().getString("result"))
-        val otherUser =
-            ActivityFixture(DisplayTarget(DisplayKind.VIRTUAL, 7)).apply {
-                beforeLive =
-                    listOf(live(displayId = 0).copy(userId = 10))
-            }
-        assertEquals(Outcome.DONE, otherUser.execute().getString("result"))
-        val main = ActivityFixture().apply { beforeLive = listOf(live(displayId = 7)) }
-        assertEquals(Outcome.DONE, main.execute().getString("result"))
-        assertEquals(1, main.liveReads)
-    }
-
     @Test fun launchesObserveAfterLandingWithoutRequiringTheSameTopPackageAgain() {
         for (display in displays) {
             val fixture = ActivityFixture(display)
@@ -351,7 +303,6 @@ class ActivityLaunchTest {
                     ),
                 )
             fixture.duringObservation = {
-                assertEquals(if (display.kind == DisplayKind.VIRTUAL) 2 else 1, fixture.liveReads)
                 assertEquals(Outcome.DONE, fixture.run.failure(IllegalStateException("observer")).getString("result"))
             }
             val result = fixture.execute()
@@ -399,7 +350,6 @@ class ActivityLaunchTest {
             assertEquals(1, fixture.starts)
             assertEquals(1, fixture.observations)
             assertEquals(2, fixture.pauses)
-            assertEquals(if (display.kind == DisplayKind.VIRTUAL) 5 else 4, fixture.liveReads)
         }
     }
 
@@ -416,7 +366,6 @@ class ActivityLaunchTest {
             assertEquals(1, fixture.starts)
             assertEquals(1, fixture.observations)
             assertEquals(1, fixture.pauses)
-            assertEquals(if (display.kind == DisplayKind.VIRTUAL) 3 else 2, fixture.liveReads)
             fixture.run.remember(result)
             assertTrue(
                 fixture.run
@@ -446,7 +395,6 @@ class ActivityLaunchTest {
             assertEquals(1, fixture.starts)
             assertEquals(1, fixture.observations)
             assertEquals(0, fixture.pauses)
-            assertEquals(if (display.kind == DisplayKind.VIRTUAL) 3 else 2, fixture.liveReads)
             assertTrue(fixture.run.budget.remaining() > 0)
         }
     }
@@ -504,7 +452,6 @@ class ActivityLaunchTest {
             val exhausted = ActivityFixture(display).apply { afterStart = { now = 5000 } }
             val result = exhausted.execute()
             assertEquals(Outcome.UNKNOWN, result.getString("result"))
-            assertEquals(if (display.kind == DisplayKind.VIRTUAL) 1 else 0, exhausted.liveReads)
             assertEquals("pending", result.getJSONObject("data").getJSONObject("landing").getString("state"))
             val failed = ActivityFixture(display).apply { afterStart = { taskError = IllegalStateException("Task read failed") } }
             assertEquals(Outcome.UNKNOWN, failed.execute().getString("result"))
@@ -579,90 +526,6 @@ class ActivityLaunchTest {
         }
     }
 
-    @Test fun moveExistingBypassesKnownConflictWithoutChangingLaunchFlags() {
-        for (mode in listOf(0, ActivityInfo.LAUNCH_SINGLE_TASK, ActivityInfo.LAUNCH_SINGLE_INSTANCE)) {
-            val fixture = ActivityFixture(DisplayTarget(DisplayKind.VIRTUAL, 7))
-            fixture.run.args.put("moveExisting", true)
-            val handler = fixture.handler.copy(launchMode = mode)
-            fixture.prepared = fixture.prepared.copy(resolved = handler, candidates = listOf(handler))
-            fixture.beforeLive = listOf(fixture.live(displayId = 0))
-            val result = fixture.execute()
-            assertEquals(Outcome.DONE, result.getString("result"))
-            assertEquals(1, fixture.starts)
-            assertEquals(
-                9,
-                result
-                    .getJSONObject("data")
-                    .getJSONObject("taskMovement")
-                    .getJSONArray("movedTasks")
-                    .getJSONObject(0)
-                    .getInt("taskId"),
-            )
-            assertTrue(9 in requireNotNull(fixture.run.lease.taskHistory).moved)
-        }
-        val permission =
-            ActivityFixture(DisplayTarget(DisplayKind.VIRTUAL, 7)).apply {
-                run.args.put("moveExisting", true)
-                taskError = SecurityException("Complete task permission missing")
-            }
-        assertEquals(Outcome.NOT_SENT, permission.execute().getString("result"))
-        assertEquals(0, permission.starts)
-        val protected = ActivityFixture().apply { run.args.put("moveExisting", true) }
-        assertEquals("protected", protected.execute("contacts.app").getJSONObject("error").getString("code"))
-        assertEquals(0, protected.starts)
-        assertThrows(Rejected::class.java) { ActivityIntent.request(json("package" to "contacts.app", "moveExisting" to "true")) }
-    }
-
-    @Test fun unexpectedIncomingTaskOverridesSuccessfulLandingAndRemainsProtected() {
-        val fixture = ActivityFixture(DisplayTarget(DisplayKind.VIRTUAL, 7))
-        val browser =
-            fixture
-                .live(
-                    displayId = 0,
-                ).copy(
-                    taskId = 30,
-                    baseActivity = "browser.app/Browser",
-                    realActivity = "browser.app/Browser",
-                    origActivity = null,
-                    baseIntentComponent = "browser.app/Browser",
-                    topActivity = "browser.app/Browser",
-                    topActivityInfo = ActivityInfoFact("browser.app", "browser.app.Browser", uid = 10002),
-                )
-        fixture.beforeLive = listOf(browser)
-        fixture.afterLive = fixture.afterLive + browser.copy(displayId = 7)
-        fixture.duringObservation = { fixture.afterLive = listOf(fixture.live()) }
-        val result = fixture.execute()
-        assertEquals(Outcome.UNKNOWN, result.getString("result"))
-        assertEquals("unexpectedTaskMove", result.getJSONObject("error").getString("code"))
-        assertEquals(1, fixture.starts)
-        assertTrue(30 in requireNotNull(fixture.run.lease.taskHistory).foreign)
-        assertEquals(0, fixture.pauses)
-    }
-
-    @Test fun incomingTaskDuringObservationIsCheckedAfterTheTreeWasCollected() {
-        val fixture = ActivityFixture(DisplayTarget(DisplayKind.VIRTUAL, 7))
-        val browser =
-            fixture
-                .live(
-                    displayId = 0,
-                ).copy(
-                    taskId = 30,
-                    baseActivity = "browser.app/Browser",
-                    topActivity = "browser.app/Browser",
-                    realActivity = "browser.app/Browser",
-                    origActivity = null,
-                    baseIntentComponent = "browser.app/Browser",
-                    topActivityInfo = ActivityInfoFact("browser.app", "browser.app.Browser", uid = 10002),
-                )
-        fixture.beforeLive = listOf(browser)
-        fixture.duringObservation = { fixture.afterLive = fixture.afterLive + browser.copy(displayId = 7) }
-        val result = fixture.execute()
-        assertEquals(Outcome.UNKNOWN, result.getString("result"))
-        assertEquals("unexpectedTaskMove", result.getJSONObject("error").getString("code"))
-        assertEquals(1, fixture.starts)
-        assertEquals(1, fixture.observations)
-    }
-
     @Test fun observationFailureRetainsTheAlreadyConfirmedLaunchFact() {
         val fixture = ActivityFixture()
         fixture.duringObservation = { error("Node collection failed") }
@@ -671,29 +534,6 @@ class ActivityLaunchTest {
         assertEquals(Outcome.DONE, preserved.getString("result"))
         assertEquals("observed", preserved.getJSONObject("data").getJSONObject("landing").getString("state"))
         assertEquals(1, fixture.starts)
-    }
-
-    @Test fun restoredRecentTaskKeepsItsOldIdentityAndReturnsByDefault() {
-        val fixture = ActivityFixture(DisplayTarget(DisplayKind.VIRTUAL, 7))
-        fixture.afterLive = listOf(fixture.live().copy(taskId = 3))
-        assertEquals(Outcome.DONE, fixture.execute().getString("result"))
-        val sent = mutableListOf<Int>()
-        val disposition =
-            releaseDisplayTasks(
-                "session close",
-                fixture.run.lease,
-                TaskReleaseMode.requested(json()),
-                { fixture.afterLive },
-                {
-                    sent.add(it.taskId)
-                    fixture.afterLive = listOf(it.copy(displayId = 0))
-                    0
-                },
-                {},
-            )
-        assertEquals(listOf(3), sent)
-        assertEquals(3, disposition.getJSONArray("rescueTasks").getJSONObject(0).getInt("taskId"))
-        assertEquals("foreign", disposition.getJSONArray("returnedTasks").getJSONObject(0).getString("source"))
     }
 
     @Test fun previouslyPresentExternalTasksAreNotReportedAsThisOpensMove() {
@@ -1035,7 +875,7 @@ class ActivityLaunchTest {
             object : ActivityPlatform {
                 override fun prepare(): PreparedActivity = prepared
 
-                override fun liveTasks(): List<LiveTaskFact> = fixture.afterLive
+                override fun readTasksAndProtectMain(): List<LiveTaskFact> = fixture.afterLive
 
                 override fun permissionPrompts(): List<ActivityInfoFact> = error("Direct landing does not need permission resolution")
 

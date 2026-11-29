@@ -19,7 +19,8 @@ internal class Lease(
     val idleMs: Long,
     val target: DisplayTarget = DisplayTarget.MAIN,
 ) {
-    var taskHistory: DisplayTaskHistory? = null
+    var taskController: WorkTaskController? = null
+    var mainPower: DisplayPowerHandle? = null
     var expiry: SessionExpiry? = null
 }
 
@@ -64,16 +65,45 @@ internal class SessionClose(
 internal class Sessions(
     private val now: () -> Long,
     private val cleanupFailure: () -> String? = { null },
+    private val rejectPendingTaskReturns: () -> Unit = {},
     private val clearLeaseUi: (Lease) -> Unit,
 ) {
     private var sequence = 0L
-    private var current: Lease? = null
+
+    @Volatile private var current: Lease? = null
     private val released = mutableSetOf<Pair<String, String>>()
     private val expired = mutableMapOf<Pair<String, String>, SessionExpiry>()
     private val revoked = mutableSetOf<String>()
-    private val resources = mutableSetOf<Resource>()
+    private val resources =
+        java.util.concurrent.ConcurrentHashMap
+            .newKeySet<Resource>()
 
-    @get:Synchronized var stopped = false
+    private val resourceAdmission = Any()
+
+    @Volatile private var exitRequested = false
+    val isExiting: Boolean get() = exitRequested
+
+    val hasActiveResources: Boolean get() = resources.isNotEmpty()
+
+    fun rejectFurtherWorkForExit(): Lease? =
+        synchronized(resourceAdmission) {
+            exitRequested = true
+            current
+        }
+
+    fun reserveIdleExit() =
+        synchronized(resourceAdmission) {
+            if (resources.isNotEmpty()) throw Rejected("busy", "Active commands must finish before stopping the idle worker")
+            exitRequested = true
+        }
+
+    private fun registerResource(resource: Resource) =
+        synchronized(resourceAdmission) {
+            accepting()
+            resources.add(resource)
+        }
+
+    @Volatile var stopped = false
         private set
 
     @Synchronized fun acquire(owner: SessionOwner): Lease {
@@ -88,11 +118,18 @@ internal class Sessions(
 
     private fun admitted(owner: SessionOwner): Lease? {
         val held = beginAdmission(owner)
-        if (owner.sessionKey in released) {
-            throw Rejected("sessionReleased", "Session released on device; run session open --display main|virtual explicitly")
-        }
+        requireNotReleased(owner)
         requireSameSession(held, owner)
         return held
+    }
+
+    private fun requireNotReleased(owner: SessionOwner) {
+        if (owner.sessionKey in released) {
+            throw Rejected(
+                "sessionReleased",
+                "The user released this session on the device. Resume the original task only if the user has since asked to continue.",
+            )
+        }
     }
 
     private fun beginAdmission(owner: SessionOwner): Lease? {
@@ -123,13 +160,13 @@ internal class Sessions(
                 if (mode != SessionChangeMode.TAKEOVER && checked?.target?.kind == selected.kind) {
                     checked.touched = now()
                     val resource = LeaseResource(checked, ResourceKind.UI)
-                    resources.add(resource)
+                    registerResource(resource)
                     return SessionChange(resource, checked.owner.name, reused = true)
                 }
                 checkTargetChange(checked, selected.kind, mode)
                 val lease = Lease(++sequence, owner, now(), idleMs, selected)
                 val resource = LeaseResource(lease, ResourceKind.UI)
-                resources.add(resource)
+                registerResource(resource)
                 checked to
                     SessionChange(
                         resource,
@@ -148,10 +185,8 @@ internal class Sessions(
         mode: SessionChangeMode,
     ): Lease? {
         val held = beginAdmission(owner)
-        if (mode == SessionChangeMode.TAKEOVER && owner.sessionKey in released) {
-            throw Rejected("sessionReleased", "Session released on device; run session open --display main|virtual explicitly")
-        }
         if (mode == SessionChangeMode.TAKEOVER) {
+            requireNotReleased(owner)
             if (held != null && held.owner.pairing != owner.pairing) busy(held)
         } else {
             requireSameSession(held, owner)
@@ -171,7 +206,7 @@ internal class Sessions(
                 "Current target is ${held.target.kind.wire}; run session close first or session open --display ${kind.wire} --replace",
             )
         }
-        if (held != null || kind == DisplayKind.VIRTUAL) requireCleanUi()
+        requireTargetCleanup(kind, replacing = held != null)
     }
 
     fun prepareClose(
@@ -185,7 +220,7 @@ internal class Sessions(
                 requireIdle()
                 expired.remove(owner.sessionKey)
                 val resource = Resource(owner, ResourceKind.UI)
-                resources.add(resource)
+                registerResource(resource)
                 checked to SessionClose(resource, checked?.owner?.name)
             }
         finishPreflight(owner, held, change.resource, "The current session changed during close preflight; inspect status first") {
@@ -225,11 +260,14 @@ internal class Sessions(
             change.lease.touched = now()
             return change.lease
         }
-        check(current == null)
-        if (resources.any { it !== change.resource }) throw Rejected("busy", "Previous target resources have not finished")
         val lease = change.lease
         lease.touched = now()
-        current = lease
+        synchronized(resourceAdmission) {
+            accepting()
+            check(current == null)
+            if (resources.any { it !== change.resource }) throw Rejected("busy", "Previous target resources have not finished")
+            current = lease
+        }
         released.remove(lease.owner.sessionKey)
         expired.remove(lease.owner.sessionKey)
         return lease
@@ -248,7 +286,7 @@ internal class Sessions(
         requireCleanUi()
         val lease = held
         lease.touched = now()
-        return lease to LeaseResource(lease, ResourceKind.UI).also { resources.add(it) }
+        return lease to LeaseResource(lease, ResourceKind.UI).also { registerResource(it) }
     }
 
     @Synchronized fun acquireDeviceUi(owner: SessionOwner): Resource {
@@ -256,11 +294,19 @@ internal class Sessions(
         requireSameSession(held, owner)
         requireIdle()
         requireCleanUi()
-        return Resource(owner, ResourceKind.UI).also { resources.add(it) }
+        return Resource(owner, ResourceKind.UI).also { registerResource(it) }
     }
 
     @Synchronized fun requireCleanUi() {
         cleanupFailure()?.let { throw Rejected("uiCleanup", cleanupGuidance(it)) }
+    }
+
+    @Synchronized fun requireTargetCleanup(
+        kind: DisplayKind,
+        replacing: Boolean,
+    ) {
+        rejectPendingTaskReturns()
+        if (replacing || kind == DisplayKind.VIRTUAL) requireCleanUi()
     }
 
     @Synchronized fun releaseLocal(expected: Long) {
@@ -286,7 +332,7 @@ internal class Sessions(
     ): LeaseResource {
         requireCurrent(lease)
         requireResources(changing)
-        return LeaseResource(lease, kind).also { resources.add(it) }
+        return LeaseResource(lease, kind).also { registerResource(it) }
     }
 
     private fun requireResources(changing: Boolean) {
@@ -307,6 +353,8 @@ internal class Sessions(
 
     @Synchronized fun isCurrent(lease: Lease): Boolean = current === lease
 
+    @Synchronized fun activeLease(): Lease? = current
+
     @Synchronized fun <T> withCurrentLease(
         lease: Lease,
         action: () -> T,
@@ -326,8 +374,18 @@ internal class Sessions(
         stopped = true
     }
 
+    fun invalidateSessionAndStopForExit(reason: WorkerExitReason) =
+        synchronized(resourceAdmission) {
+            if (reason == WorkerExitReason.STOP_IDLE && resources.isNotEmpty()) {
+                throw Rejected("busy", "Active commands must finish before stopping the idle worker")
+            }
+            exitRequested = true
+            stopped = true
+            current = null
+        }
+
     private fun accepting() {
-        if (stopped) throw Rejected("stopping", "Worker is stopping")
+        if (stopped || exitRequested) throw Rejected("stopping", "Worker is stopping")
     }
 
     @Synchronized fun expire() {
@@ -384,8 +442,11 @@ internal class Sessions(
         }
 
     private fun invalidateLease(held: Lease) {
-        current = null
-        clearLeaseUi(held)
+        try {
+            clearLeaseUi(held)
+        } finally {
+            synchronized(resourceAdmission) { if (current === held) current = null }
+        }
     }
 
     private fun sessionRequired(owner: SessionOwner): Rejected {

@@ -75,9 +75,9 @@ internal class VisualInput(
         observation: JSONObject?,
     ): CompleteImage {
         invalidateInput()
-        backend.current(run)
+        backend.checkCurrentAndInvalidateReferences(run)
         val before = captureGeometry(run)
-        backend.current(run)
+        backend.checkCurrentAndInvalidateReferences(run)
         val started = SystemClock.elapsedRealtime()
         val bitmap = captureBitmap(run)
         var deliveredBitmap: Bitmap? = null
@@ -129,7 +129,7 @@ internal class VisualInput(
     }
 
     fun region(run: UiRun): Pair<ByteArray, JSONObject> {
-        backend.current(run)
+        backend.checkCurrentAndInvalidateReferences(run)
         backend.platform(run)
         val source = image?.takeIf { it.lease === run.lease } ?: throw Rejected("stale", "Take a new screenshot first", subject = "image")
         val original = source.meta
@@ -154,7 +154,7 @@ internal class VisualInput(
             } else {
                 ImageRegion.fromCoordinates(run.args, original)
             }
-        backend.current(run)
+        backend.checkCurrentAndInvalidateReferences(run)
         val started = SystemClock.elapsedRealtime()
         val bitmap = captureBitmap(run)
         var crop: Bitmap? = null
@@ -167,7 +167,7 @@ internal class VisualInput(
                 invalidateInput()
                 throw error
             }
-            backend.current(run)
+            backend.checkCurrentAndInvalidateReferences(run)
             crop = Bitmap.createBitmap(bitmap, region.left, region.top, region.width, region.height)
             val bytes = encode(crop, ImageFormat.PNG, null)
             val meta = region.metadata(original, "r${next++}", started, SystemClock.elapsedRealtime())
@@ -199,7 +199,7 @@ internal class VisualInput(
         run: UiRun,
         ref: String,
     ): JSONObject {
-        backend.current(run)
+        backend.checkCurrentAndInvalidateReferences(run)
         val target = backend.snapshots.target(ref)
         val tree = backend.snapshots.cached()
         if (tree.getInt("connection") != backend.connectionGeneration ||
@@ -226,7 +226,7 @@ internal class VisualInput(
     private fun captureGeometry(run: UiRun): CaptureGeometry {
         var layout = JSONObject()
         return try {
-            backend.current(run)
+            backend.checkCurrentAndInvalidateReferences(run)
             val facts = backend.targetFacts(run)
             layout = ImageRegion.layoutFacts(facts)
             CaptureGeometry(geometry(run, facts), layout, null)
@@ -281,7 +281,7 @@ internal class VisualInput(
     fun perform(run: UiRun): JSONObject {
         run.select(run.command)
         val before = backend.snapshots.tree
-        backend.current(run)
+        backend.checkCurrentAndInvalidateReferences(run)
         val current = image ?: throw Rejected("stale", "Take a new screenshot first", subject = "image")
         if (current.lease !== run.lease || !current.inputQualified) {
             throw Rejected("stale", "Take a new screenshot first", subject = "image")
@@ -310,7 +310,7 @@ internal class VisualInput(
                 shape.getBoolean("keyguardShowing") &&
                 !shape.getBoolean("keyguardSecure") &&
                 !shape.getBoolean("deviceLocked")
-        inputReady(if (simpleLockSwipe) copy(shape).put("keyguardShowing", false) else shape)
+        backend.targetInputReady(run, allowSimpleLockSwipe = simpleLockSwipe)
         val plan = PointerPlan.request(run.command, run.args).mapped(original)
         var result = inject(run, plan, shape)
         run.remember(result)
@@ -327,7 +327,7 @@ internal class VisualInput(
         node: JSONObject,
     ): JSONObject {
         val shape = geometry(run)
-        inputReady(shape)
+        backend.targetInputReady(run)
         val point = nodeTouchPoint(node, shape)
         backend.appInput.requireExternalPackage(node.text("packageName"))
         return inject(run, PointerPlan.tap(point), shape)
@@ -340,7 +340,7 @@ internal class VisualInput(
     ): JSONObject {
         val target =
             coordinateTarget(backend.ownPackage, shape.getInt("displayId"), shape.getInt("userId")) {
-                liveActivityTasks(backend.shellContext) { backend.current(run) }
+                liveActivityTasks(backend.shellContext) { backend.checkCurrentAndInvalidateReferences(run) }
             }
         val sender = backend.appInput.sender(target.uid)
         return PointerGesture(
@@ -359,7 +359,7 @@ internal class VisualInput(
         run: UiRun,
         facts: JSONObject? = null,
     ): JSONObject {
-        backend.current(run)
+        backend.checkCurrentAndInvalidateReferences(run)
         val shape = displayShape(facts ?: backend.targetFacts(run))
         val platform = backend.platform(run)
         val mag = platform.magnification()
@@ -401,7 +401,7 @@ internal class VisualInput(
             if (windows.isEmpty()) throw Rejected("mappingUnknown", "Window mapping is incomplete")
             val mapped =
                 windows.sortedBy { it.id }.map { window ->
-                    backend.current(run)
+                    backend.checkCurrentAndInvalidateReferences(run)
                     if (window.type == AccessibilityWindowInfo.TYPE_MAGNIFICATION_OVERLAY) {
                         throw Rejected("magnificationOverlay", "Magnification overlay is still present")
                     }

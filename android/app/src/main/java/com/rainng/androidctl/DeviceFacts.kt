@@ -83,13 +83,6 @@ internal fun inputReady(state: JSONObject) {
     }
 }
 
-internal fun mainReadyForWorkDisplay(state: JSONObject) {
-    inputReady(state)
-    if (state.optInt("displayState", -1) != Display.STATE_ON) {
-        throw Rejected("inputUnavailable", "Main display must be ON for work display creation or input")
-    }
-}
-
 internal fun requireMainSessionReady(
     state: JSONObject,
     knownPowerGroupShared: Boolean?,

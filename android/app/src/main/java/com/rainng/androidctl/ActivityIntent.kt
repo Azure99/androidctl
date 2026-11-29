@@ -28,7 +28,6 @@ internal data class ActivityIntent(
         private val packagePattern = Regex("[a-zA-Z][a-zA-Z0-9_]*(\\.[a-zA-Z0-9_]+)*")
 
         fun request(args: JSONObject): ActivityIntent? {
-            activityMoveExisting(args)
             val value = requestFields(args) ?: return null
             val fromUrl = args.has("url")
             val action = if (fromUrl) Intent.ACTION_VIEW else text(value, "action")

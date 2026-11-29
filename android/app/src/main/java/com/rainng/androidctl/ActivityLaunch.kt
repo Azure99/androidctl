@@ -7,7 +7,6 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.content.pm.ResolveInfo
 import androidx.core.net.toUri
-import org.json.JSONArray
 import org.json.JSONObject
 import java.lang.reflect.InvocationTargetException
 import java.lang.reflect.Method
@@ -47,7 +46,7 @@ internal data class PreparedActivity(
 internal interface ActivityPlatform {
     fun prepare(): PreparedActivity
 
-    fun liveTasks(): List<LiveTaskFact>
+    fun readTasksAndProtectMain(): List<LiveTaskFact>
 
     fun permissionPrompts(): List<ActivityInfoFact>
 
@@ -109,10 +108,12 @@ internal class AndroidActivities(
         return PreparedActivity(intent, resolvedType, resolved?.let(::handler), candidates, intent.component?.flattenToString())
     }
 
-    override fun liveTasks(): List<LiveTaskFact> = liveActivityTasks(ui.shellContext) { ui.current(run) }
+    override fun readTasksAndProtectMain(): List<LiveTaskFact> =
+        run.lease.taskController?.readTasksAndProtectMain(run)
+            ?: liveActivityTasks(ui.shellContext) { ui.checkCurrentAndInvalidateReferences(run) }
 
     override fun permissionPrompts(): List<ActivityInfoFact> {
-        ui.current(run)
+        ui.checkCurrentAndInvalidateReferences(run)
         val packageName =
             HiddenApi.method(PackageManager::class.java, "getPermissionControllerPackageName").invoke(ui.packages) as String
         val service = HiddenApi.packageService.invoke(null)
@@ -124,7 +125,7 @@ internal class AndroidActivities(
                 resolved?.let(::handler)?.takeIf { it.packageName == packageName }
             }
         if (prompts.isEmpty()) throw Rejected("activityUnavailable", "The system permission request activity could not be resolved")
-        ui.current(run)
+        ui.checkCurrentAndInvalidateReferences(run)
         return prompts.distinctBy { it.actualComponent }
     }
 
@@ -202,9 +203,6 @@ internal class ActivityLaunch(
     private val pause: () -> Unit = { run.budget.pause() },
     private val dispatch: (JSONObject) -> Unit,
 ) {
-    private var beforeTasks = emptyList<LiveTaskFact>()
-    private var authorizedMoves = emptySet<Int>()
-
     fun perform(observe: (JSONObject, Long) -> JSONObject): JSONObject {
         val prepared =
             try {
@@ -233,7 +231,7 @@ internal class ActivityLaunch(
             } catch (error: Exception) {
                 return outcome("open", Outcome.NOT_SENT, "Activity launch preparation failed", data).put("error", activityProblem(error))
             }
-        val result = launch(data, start, handler)
+        val result = launch(data, start, handler, prepared.intent)
         run.remember(result)
         if (!run.mayHaveDispatched(result)) return result
         val pending = result.getJSONObject("data").optJSONObject("landing")?.optString("state") == "pending"
@@ -257,7 +255,6 @@ internal class ActivityLaunch(
         val virtual = run.lease.target.kind == DisplayKind.VIRTUAL
         val observationCutoff = if (confirmed && !virtual) run.budget.deadline else run.budget.deadline - UiBudget.SAMPLE_MS
         val observed = observe(landed, observationCutoff)
-        if (landed.optJSONObject("error")?.text("code") == "unexpectedTaskMove") return observed
         val landingData = landed.getJSONObject("data")
         if (landingData.has("landingError") || landingData.optJSONObject("landing")?.text("state") == "elsewhere") return observed
         if (confirmed && !virtual) return observed
@@ -277,13 +274,12 @@ internal class ActivityLaunch(
     ): JSONObject {
         try {
             val live = inspectLandingTasks(result) ?: return result
-            recordMovement(live, result)?.let { return it }
             val landing = inspectTargetLanding(live, handler, result.getJSONObject("data"))
             if (landing.text("state") == "elsewhere") {
                 result.getJSONObject("data").put("landing", landing)
                 result.put("result", Outcome.UNKNOWN).put("reason", "Activity launch was sent; the target is visible on another display")
             } else if (landing.text("state") == "observed") {
-                recordConfirmedLanding(result, landing)
+                recordConfirmedLanding(result, landing, handler)
             }
         } catch (error: Exception) {
             result.getJSONObject("data").put("landingError", activityProblem(error))
@@ -314,8 +310,18 @@ internal class ActivityLaunch(
         data: JSONObject,
         start: () -> Int,
         handler: ActivityInfoFact,
+        intent: Intent,
     ): JSONObject {
-        checkVirtualTasks(handler, data)?.let { return it }
+        checkVirtualTasks(handler, data, intent)?.let { return it }
+        if (run.dispatchStarted) {
+            val reason =
+                if (data.optJSONObject("taskAction")?.optString("kind") == "reuse") {
+                    "Task reused; activity launch has not been sent"
+                } else {
+                    "Task borrowed; activity launch has not been sent"
+                }
+            run.remember(outcome("open", Outcome.UNKNOWN, reason, copy(data)))
+        }
         data.put("landing", json("state" to "pending", "reason" to "Launch landing awaits post-action observation"))
         dispatch(outcome("open", Outcome.UNKNOWN, "Activity launch pending", copy(data)))
         val code =
@@ -349,33 +355,39 @@ internal class ActivityLaunch(
     private fun checkVirtualTasks(
         handler: ActivityInfoFact,
         data: JSONObject,
+        intent: Intent,
     ): JSONObject? {
         if (run.lease.target.kind != DisplayKind.VIRTUAL) return null
         return try {
-            beforeTasks = platform.liveTasks()
-            val checked = virtualActivityPreflight(beforeTasks, handler.packageName, run.lease.target.displayId)
-            data.put("preflight", checked)
-            if (checked.getString("state") == "clear") {
-                null
-            } else if (activityMoveExisting(run.args)) {
-                authorizedMoves =
-                    activityTaskConflicts(beforeTasks, handler.packageName, run.lease.target.displayId).map { it.taskId }.toSet()
-                checked.put("bypassedWithMoveExisting", true)
-                null
-            } else {
-                val issue =
-                    Rejected(
-                        "taskOnOtherDisplay",
-                        "The package has a live task on another display; ask the user, then use --move-existing or close that task",
-                    )
-                outcome("open", Outcome.NOT_SENT, issue.message, data).put("error", problem(issue))
+            val controller = checkNotNull(run.lease.taskController)
+            val borrowed = controller.prepareOpen(run, handler)
+            val action =
+                json(
+                    "kind" to
+                        if (borrowed?.borrowed == true) {
+                            "borrow"
+                        } else if (borrowed != null) {
+                            "reuse"
+                        } else {
+                            "start"
+                        },
+                )
+            borrowed?.let {
+                action.put("taskId", it.taskId).put("reborrowed", it.reborrowed)
+                action.put("origin", it.origin.wire).put("handledAs", it.handledAs.wire)
             }
+            val separate = borrowed == null && controller.inspectProtectAndChooseTaskStart(run, handler) == TaskStartMode.SEPARATE
+            if (separate) intent.addFlags(Intent.FLAG_ACTIVITY_MULTIPLE_TASK)
+            data.put("taskAction", action)
+            null
         } catch (error: Exception) {
-            data.put("preflight", json("state" to "unknown", "error" to activityProblem(error)))
+            // The borrow is itself a dispatched mutation even if no launcher
+            // request followed it. Keep the fact recorded at its move boundary.
+            if (run.dispatchStarted) throw error
             outcome(
                 "open",
                 Outcome.NOT_SENT,
-                "Work-display task preflight could not be completed",
+                message(error),
                 data,
             ).put("error", activityProblem(error))
         }
@@ -392,12 +404,11 @@ internal class ActivityLaunch(
         try {
             do {
                 val live = inspectLandingTasks(result) ?: return result
-                recordMovement(live, result)?.let { return it }
                 if (!pending) return result
                 val landing = inspectTargetLanding(live, handler, data)
                 data.put("landing", landing)
                 if (landing.getString("state") == "observed") {
-                    return recordConfirmedLanding(result, landing)
+                    return recordConfirmedLanding(result, landing, handler)
                 }
                 if (landing.getString("state") == "elsewhere") {
                     return result
@@ -425,7 +436,7 @@ internal class ActivityLaunch(
             if (result.getString("result") == Outcome.DONE) return null
             throw error
         }
-        return platform.liveTasks()
+        return platform.readTasksAndProtectMain()
     }
 
     private fun inspectTargetLanding(
@@ -449,8 +460,18 @@ internal class ActivityLaunch(
     private fun recordConfirmedLanding(
         result: JSONObject,
         landing: JSONObject,
+        handler: ActivityInfoFact,
     ): JSONObject {
         result.getJSONObject("data").put("landing", landing)
+        if (run.lease.target.kind == DisplayKind.VIRTUAL) {
+            val controller = run.lease.taskController
+            if (controller != null) {
+                controller.recordLaunch(run, handler)
+                val task = landing.getJSONArray("matchingTasks").optJSONObject(0)
+                val action = result.getJSONObject("data").getJSONObject("taskAction")
+                if (task != null && action.getString("kind") == "start") action.put("taskId", task.getInt("taskId"))
+            }
+        }
         val covered = landing.getJSONArray("matchingTasks").objects().any { it.text("confirmation") == "permissionPrompt" }
         return result.put("result", Outcome.DONE).put(
             "reason",
@@ -460,56 +481,6 @@ internal class ActivityLaunch(
                 "The target package and UID are visible on the target display; App outcome is not verified"
             },
         )
-    }
-
-    private fun recordMovement(
-        live: List<LiveTaskFact>,
-        result: JSONObject,
-    ): JSONObject? {
-        if (run.lease.target.kind != DisplayKind.VIRTUAL) return null
-        val previous = beforeTasks.filter { it.userId == 0 }.associateBy { it.taskId }
-        val incoming =
-            live.filter {
-                it.userId == 0 &&
-                    it.displayId == run.lease.target.displayId &&
-                    previous[it.taskId]?.let { old -> old.displayId != run.lease.target.displayId } == true
-            }
-        val moved = incoming.filter { it.taskId in authorizedMoves }
-        val unexpected = incoming - moved.toSet()
-        run.lease.taskHistory?.let { history ->
-            moved.forEach {
-                history.moved.add(it.taskId)
-            }
-            unexpected.forEach {
-                history.foreign.add(it.taskId)
-            }
-        }
-        if (incoming.isNotEmpty()) {
-            result.getJSONObject("data").put(
-                "taskMovement",
-                json(
-                    "movedTasks" to JSONArray(moved.map(LiveTaskFact::json)),
-                    "unexpectedTasks" to JSONArray(unexpected.map(LiveTaskFact::json)),
-                ),
-            )
-        }
-        if (unexpected.isEmpty()) return null
-        result.getJSONObject("data").put(
-            "landing",
-            json(
-                "state" to "unknown",
-                "reason" to "External task movement takes priority over landing confirmation",
-            ),
-        )
-        return result
-            .put("result", Outcome.UNKNOWN)
-            .put(
-                "reason",
-                "Activity launch already happened and moved external tasks to the work display; do not repeat it; tell the user which Apps moved",
-            ).put(
-                "error",
-                problem(Rejected("unexpectedTaskMove", "External tasks moved during this open; the launch must not be repeated")),
-            )
     }
 
     private fun launchFailure(
@@ -571,11 +542,4 @@ internal fun concreteActivity(
             candidates.any { it.component == resolved.component }
         }
     return resolved.takeIf { matches }
-}
-
-internal fun activityMoveExisting(args: JSONObject): Boolean {
-    if (args.has("moveExisting") && args.opt("moveExisting") !is Boolean) {
-        throw Rejected("arguments", "moveExisting must be a boolean")
-    }
-    return args.optBoolean("moveExisting")
 }

@@ -615,7 +615,7 @@ def test_invalid_selector_arguments_show_choices_without_connection(
     receipt = parse_result_line(output)
     assert receipt["command"] == args[0]
     assert receipt["result"] == "not sent"
-    assert len(output.splitlines()) == 1
+    assert len(output.splitlines()) == 7
     assert detail in output
 
 
@@ -643,7 +643,7 @@ def test_bare_groups_offer_their_commands_in_one_line(
 ):
     run_main(monkeypatch, [group])
     output = capsys.readouterr().out
-    assert len(output.splitlines()) == 1
+    assert len(output.splitlines()) == 7
     assert "Missing command; choose" in output
     assert "Usage:" not in output
     for command in commands:

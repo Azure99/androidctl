@@ -31,6 +31,7 @@ from ui_test_support import (
     observation,
     one_line,
     parse_result_line,
+    printed_body,
     read_body,
     tree,
 )
@@ -90,7 +91,7 @@ def test_successful_wait_saves_only_actual_matches_and_their_ancestors(
     )
     body = execution.body
     assert body is not None
-    assert capsys.readouterr().out.partition("\n")[2] == body
+    assert printed_body(capsys.readouterr().out) == body
     assert read_body(Path(result.data["snapshotPath"])) == body
     assert [attrs["name"] for _, attrs in body_lines(body) if "name" in attrs] == [
         "Account",
@@ -158,7 +159,7 @@ def test_scroll_contains_partial_success_keeps_matches_and_the_rest_of_the_page(
     )
     body = execution.body
     assert body is not None
-    assert capsys.readouterr().out.partition("\n")[2] == body
+    assert printed_body(capsys.readouterr().out) == "completedSteps=1\n" + body
     assert read_body(Path(result.data["snapshotPath"])) == body
     assert "May 3" in body
     assert comment in body
@@ -182,7 +183,7 @@ def test_non_node_wait_success_has_only_status_and_no_observation_file(
     )
     assert execution.body is None
     output = capsys.readouterr().out
-    assert len(output.splitlines()) == 1
+    assert len(output.splitlines()) == (1 if as_json else 7)
     assert "Pay & finish" not in output
     assert "snapshotPath" not in result.data
     assert "snapshotError" not in result.data
@@ -457,8 +458,7 @@ def test_observation_files_preserve_body_source_and_missing_facts(
         assert "snapshot" not in wire["data"]
         assert "snapshotFacts" not in wire["data"]
     else:
-        printed_body = output.partition("\n")[2]
-        assert printed_body == saved
+        assert printed_body(output) == saved
         assert (
             parse_result_line(output)["observationWarning"]
             == "partial; missingRecords=1; unavailable=1"
@@ -981,7 +981,7 @@ def test_large_explicit_out_requires_its_file_when_stdout_is_a_summary(
     output = capsys.readouterr().out
     assert len(execution.body.encode("utf-8")) > ui_client.DEFAULT_BODY_BYTES
     assert execution.summary is not None
-    assert output.partition("\n")[2] == execution.summary
+    assert printed_body(output) == execution.summary
     assert "Observation exceeds" in output
     assert raw["nodes"][0]["view"]["name"] not in output
     assert result.result == ("failed" if save_fails else "done")
@@ -1026,7 +1026,9 @@ def test_history_warning_keeps_delivered_observation(monkeypatch, tmp_path, caps
     assert result.data["snapshotSequence"] == 7
     assert one_line(saved, "button").get("ref") == "e15"
     assert (
-        parse_result_line(capsys.readouterr().out)["historyCleanupError"]
+        parse_result_line(capsys.readouterr().out, include_details=True)[
+            "historyCleanupError"
+        ]
         == "old history cleanup failed"
     )
 
@@ -1042,9 +1044,76 @@ def test_printed_observation_survives_a_blocked_automatic_file(
     assert result.result == "done"
     assert result.exit_code() == 0
     assert "snapshotPath" not in result.data
-    assert "snapshotError" in parse_result_line(capsys.readouterr().out)
+    assert "snapshotError" in parse_result_line(
+        capsys.readouterr().out, include_details=True
+    )
     assert "Cache path is not a directory" in result.data["snapshotError"]
     assert read_body(blocker) == "owned blocker"
+
+
+@pytest.mark.parametrize("explicit_print", [False, True])
+def test_unsaved_old_tree_requires_explicit_print_for_stdout_delivery(
+    tmp_path, monkeypatch, capsys, explicit_print
+):
+    monkeypatch.setattr(history, "MAX_FILES", 0)
+    result = completed("click", {"dispatchStarted": True, "snapshotBeforeAction": True})
+    execution = deliver_and_print(
+        result,
+        observation(tree()),
+        view=View(print_body=True if explicit_print else None),
+        command="click",
+        context=CliOptions(None, "task", False, workspace_root=tmp_path),
+    )
+    output = capsys.readouterr().out
+    assert result.result == "done"
+    assert result.exit_code() == (0 if explicit_print else 1)
+    assert "snapshotPath" not in result.data
+    assert ("full observation follows in stdout" in output) is explicit_print
+    diagnostic = "snapshotError=" + json.dumps(result.data["snapshotError"]) + "\n"
+    assert printed_body(output) == diagnostic + (
+        execution.body if explicit_print else ""
+    )
+
+
+@pytest.mark.parametrize("command", ["snapshot", "find"])
+@pytest.mark.parametrize(
+    ("label", "omitted"),
+    [
+        ("metadata:tag,release", False),
+        ("data:text/plain;base64,aGVsbG8=", True),
+        ("DATA:text/plain;base64,aGVsbG8=", True),
+    ],
+)
+def test_unsaved_observation_requires_stdout_to_preserve_its_complete_body(
+    tmp_path, monkeypatch, capsys, command, label, omitted
+):
+    monkeypatch.setattr(history, "MAX_FILES", 0)
+    raw = tree()
+    raw["nodes"][0]["view"]["name"] = label
+    result = completed(command)
+    execution = deliver_and_print(
+        result,
+        observation(raw),
+        view=View(query=label if command == "find" else None),
+        command=command,
+        context=CliOptions(None, "task", False, workspace_root=tmp_path),
+    )
+    output = capsys.readouterr().out
+    assert "snapshotPath" not in result.data
+    assert execution.body is not None
+    assert label in execution.body
+    if omitted:
+        assert result.result == "failed"
+        assert result.exit_code() == 1
+        assert "full observation follows in stdout" not in output
+        assert "aGVsbG8=" not in printed_body(output)
+        assert label.partition(",")[0] + ",[omitted]" in printed_body(output)
+    else:
+        assert result.result == "done"
+        assert result.exit_code() == 0
+        assert "full observation follows in stdout" in output
+        diagnostic = "snapshotError=" + json.dumps(result.data["snapshotError"]) + "\n"
+        assert printed_body(output) == diagnostic + execution.body
 
 
 @pytest.mark.parametrize("command", ["snapshot", "find", "click", "wait"])
@@ -1088,9 +1157,9 @@ def test_automatic_observation_save_failure_depends_only_on_delivery_mode(
     if mode == "text":
         assert result.result == "done"
         assert result.exit_code() == 0
-        assert "snapshotError" in parse_result_line(output)
+        assert "snapshotError" in parse_result_line(output, include_details=True)
         assert "full observation follows in stdout" in output
-        assert one_line(output.partition("\n")[2], "button")["ref"] == "e15"
+        assert one_line(printed_body(output), "button")["ref"] == "e15"
     else:
         assert result.result == (
             "failed" if command in {"snapshot", "find"} else "done"
@@ -1196,9 +1265,12 @@ def test_permission_warning_does_not_hide_failed_stdout(tmp_path, monkeypatch):
 
 
 @pytest.mark.parametrize("cache_available", [False, True])
-def test_rejected_before_action_timing_is_reported_without_a_page_file(
-    monkeypatch, tmp_path, capsys, cache_available
-):
+def test_rejected_before_action_timing_is_hidden_without_a_page(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    cache_available: bool,
+) -> None:
     monkeypatch.chdir(tmp_path)
     if not cache_available:
         (tmp_path / ".androidctl").write_text("owned blocker")
@@ -1215,8 +1287,8 @@ def test_rejected_before_action_timing_is_reported_without_a_page_file(
         context=CliOptions(None, "default", False, workspace_root=tmp_path),
     )
     output = capsys.readouterr().out
-    assert len(output.splitlines()) == 1
-    assert parse_result_line(output)["timing"] == "before-action"
+    assert len(output.splitlines()) == 7
+    assert "timing" not in parse_result_line(output)
     assert "snapshotPath" not in result.data
     assert "historyError" not in result.data
     assert "snapshotError" not in result.data
@@ -1283,11 +1355,11 @@ def test_repair_refusal_delivers_its_current_tree_with_normal_file_and_body_rule
     if mode == "large":
         assert len(execution.body.encode("utf-8")) > ui_client.DEFAULT_BODY_BYTES
         assert execution.summary is not None
-        assert output.partition("\n")[2] == execution.summary
+        assert printed_body(output) == execution.summary
     elif mode == "no-print":
-        assert len(output.splitlines()) == 1
+        assert len(output.splitlines()) == 7
     else:
-        assert output.partition("\n")[2] == execution.body
+        assert printed_body(output) == execution.body
 
 
 @pytest.mark.parametrize("failure", ["save", "render", "stdout"])
@@ -1392,7 +1464,7 @@ def test_malformed_observation_preserves_known_action_and_explicit_exit(
         context=CliOptions(None, "default", False, workspace_root=tmp_path),
     )
     output = capsys.readouterr().out
-    receipt = parse_result_line(output)
+    receipt = parse_result_line(output, include_details=True)
     assert receipt["command"] == "click e1"
     assert receipt["result"] == "done"
     assert "dispatchStarted" not in receipt
@@ -1458,7 +1530,7 @@ def test_fill_pi_omits_value_but_preserves_observed_body(
     metadata_line = saved.splitlines()[0]
     assert value not in metadata_line
     assert '"value"' not in metadata_line
-    assert result.output.endswith(saved)
+    assert printed_body(result.output) == "deviceSource=default\n" + saved
     assert one_line(saved, "textbox").get("value") == value
 
 
@@ -1507,7 +1579,6 @@ def test_wait_matches_are_not_projected_from_a_different_cached_sample(
             "snapshotAgeMs": 50,
         },
     )
-    ui_output.result_line(result, "wait", Output())
     deliver_and_print(
         result,
         observation(tree()),
@@ -1517,7 +1588,7 @@ def test_wait_matches_are_not_projected_from_a_different_cached_sample(
     )
     output = capsys.readouterr().out
     summary = parse_result_line(output)
-    assert summary["cached"] is True
+    assert "cached" not in summary
     assert "sequence" not in summary
     assert "sample" not in summary
     assert summary["match"] == {
@@ -1695,7 +1766,7 @@ def test_rejection_keeps_source_status_without_delivering_a_page(
     assert "Observation: unavailable;" not in output
     if kind == "cached":
         receipt = parse_result_line(output)
-        assert receipt["cached"] is True
+        assert "cached" not in receipt
         assert "sequence" not in receipt
         assert value.data["snapshotSequence"] == 7
         assert value.data["snapshotSampleMs"] == 100
@@ -1731,7 +1802,9 @@ def test_unknown_action_with_undeliverable_tree_keeps_known_observation_facts(
         context=CliOptions(None, "default", False, workspace_root=tmp_path),
     )
     output = capsys.readouterr().out
-    assert parse_result_line(output)["snapshotError"] == str(error)
+    assert parse_result_line(output, include_details=True)["snapshotError"] == str(
+        error
+    )
     assert "snapshotPath" not in value.data
     assert value.data["snapshotError"] == str(error)
     assert value.data["snapshotConnection"] == 5
@@ -1769,11 +1842,11 @@ def test_bad_history_keeps_action_done_and_prints_received_body(
         context=CliOptions(None, "default", False, workspace_root=tmp_path),
     )
     output = capsys.readouterr().out
-    receipt = parse_result_line(output)
+    receipt = parse_result_line(output, include_details=True)
     assert receipt["command"] == "click"
     assert receipt["result"] == "done"
     assert receipt["change"] == "unchanged"
-    body = output.partition("\n")[2]
+    body = printed_body(output)
     assert one_line(body, "button").get("ref") == "e15"
     assert str(blocker) in receipt["snapshotError"]
     assert "snapshotPath" not in receipt

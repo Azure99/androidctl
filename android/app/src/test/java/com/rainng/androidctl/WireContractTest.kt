@@ -1069,42 +1069,71 @@ class WireContractTest {
                 rowResult(),
                 refRepairRefusedResult(),
                 scrollResult(),
+                requestedWindowAbsentResult(),
+                emptyWorkDisplayResult(),
             ) + resultContextSamples() + observedTargetResults() + scrollUntilResults() + inputResults(target) +
                 coordinateAdmissionResults() +
                 globalBackResult() +
                 advertisedResults() +
                 rangeResults() + timelineResults() + keyResults() + activityResults() +
-                permissionPromptResults() + permissionPromptFailureResults() + displayReleaseResults(),
+                permissionPromptResults() + permissionPromptFailureResults() + WorkTaskContractSamples.results(),
         )
     }
 
-    private fun displayReleaseResults(): List<JSONObject> =
-        listOf("discard", "returned", "partial", "inspectionFailed").map { state ->
-            val fixture = ActivityFixture(DisplayTarget(DisplayKind.VIRTUAL, 7))
-            val lease = fixture.run.lease
-            requireNotNull(lease.taskHistory).moved.add(9)
-            val external = fixture.live()
-            val unknown = fixture.live().copy(taskId = 12)
-            var returned = false
-            val args = if (state == "discard") json("discardTasks" to true) else JSONObject()
-            val mode = TaskReleaseMode.requested(args)
-            val result =
-                try {
-                    val tasks =
-                        releaseDisplayTasks("session close", lease, mode, {
-                            if (state == "inspectionFailed") error("Task inspection unavailable")
-                            listOf(external.copy(displayId = if (returned) 0 else 7), unknown)
-                        }, {
-                            if (state == "partial") throw SecurityException("Task entry is not exported")
-                            returned = true
-                            0
-                        }, {})
-                    attachTaskDisposition(sessionCloseReceipt("task", UiCleanupStatus(true, null)), tasks, true)
-                } catch (error: TaskReleaseRefused) {
-                    error.receipt
-                }
-            json("name" to "session-close-$state", "request" to json("command" to "session.close", "args" to args), "response" to result)
-        }
+    private fun requestedWindowAbsentResult(): JSONObject {
+        val observation = absentWindowObservation()
+        val scope = observation.getJSONObject("selectionScope")
+        val run = contractRun("snapshot", json("scope" to copy(scope)))
+        run.recordSample(observation)
+        val failure = checkNotNull(UiScope.failure(observation))
+        run.remember(run.failure(failure.rejection(observation)))
+        val response = run.response()
+        UiPublication.attachSnapshotProblem(run, response.getJSONObject("data"))
+        return json(
+            "name" to "snapshot-absent-window",
+            "request" to json("command" to "snapshot", "args" to copy(run.args)),
+            "response" to response,
+        )
+    }
+
+    private fun emptyWorkDisplayResult(): JSONObject {
+        val scope = json()
+        val run = WorkTaskFixture.run("snapshot", json("scope" to scope))
+        val selection =
+            UiScope.select(
+                scope,
+                emptyList(),
+                workDisplayId = run.lease.target.displayId,
+                workDisplayTasks = emptyList(),
+            )
+        val failure =
+            when (selection) {
+                is UiScope.Failure -> selection
+                is UiScope.Selected -> error("Expected a scope failure, selected ${selection.windowIds}")
+            }
+        val observation =
+            json(
+                "target" to run.lease.target.json(),
+                "connection" to 1,
+                "sequence" to 1,
+                "startedMs" to 10,
+                "finishedMs" to 20,
+                "selectionScope" to copy(scope),
+                "windows" to JSONArray(),
+                "treeRequested" to true,
+                "keyboard" to "hidden",
+            )
+        failure.recordInObservation(observation)
+        run.recordSample(observation)
+        run.remember(run.failure(failure.rejection(observation)))
+        val response = run.response()
+        UiPublication.attachSnapshotProblem(run, response.getJSONObject("data"))
+        return json(
+            "name" to "snapshot-empty-work-display",
+            "request" to json("command" to "snapshot", "args" to copy(run.args)),
+            "response" to response,
+        )
+    }
 
     private fun activityResults(): List<JSONObject> =
         listOf(
@@ -1117,13 +1146,11 @@ class WireContractTest {
             "open-multiple-match",
             "open-unmatched",
             "open-pending",
-            "open-move-existing",
-            "open-unexpected-task-move",
         ).map { name ->
             val fixture =
                 ActivityFixture(
                     if (name in
-                        setOf("open-virtual", "open-move-existing", "open-unexpected-task-move")
+                        setOf("open-virtual")
                     ) {
                         DisplayTarget(DisplayKind.VIRTUAL, 7)
                     } else {
@@ -1174,27 +1201,6 @@ class WireContractTest {
                     fixture.afterLive =
                         listOf(fixture.live().copy(topActivityInfo = fixture.handler.copy(packageName = "other.app")))
                 "open-pending" -> fixture.duringLandingRead = { early = fixture.run.response(expired = true) }
-                "open-move-existing" -> {
-                    fixture.run.args.put("moveExisting", true)
-                    fixture.beforeLive = listOf(fixture.live(displayId = 0))
-                }
-                "open-unexpected-task-move" -> {
-                    val browser =
-                        fixture
-                            .live(
-                                displayId = 0,
-                            ).copy(
-                                taskId = 30,
-                                baseActivity = "browser.app/Browser",
-                                realActivity = "browser.app/Browser",
-                                origActivity = null,
-                                baseIntentComponent = "browser.app/Browser",
-                                topActivity = "browser.app/Browser",
-                                topActivityInfo = ActivityInfoFact("browser.app", "browser.app.Browser", uid = 10002),
-                            )
-                    fixture.beforeLive = listOf(browser)
-                    fixture.afterLive = fixture.afterLive + browser.copy(displayId = 7)
-                }
             }
             val parsed = ActivityIntent.request(fixture.run.args)
             assertEquals(fixture.prepared.resolvedType, parsed?.mimeType)
@@ -1598,35 +1604,18 @@ class WireContractTest {
 
     private fun permissionPromptFailureResults(): List<JSONObject> =
         listOf(
-            Triple("open-permission-error-recovered", DisplayTarget.MAIN, false),
-            Triple("open-permission-error-recovered-virtual", DisplayTarget(DisplayKind.VIRTUAL, 7), false),
-            Triple("open-permission-error-unexpected-task-move", DisplayTarget(DisplayKind.VIRTUAL, 7), true),
-        ).map { (name, display, moved) ->
+            "open-permission-error-recovered" to DisplayTarget.MAIN,
+            "open-permission-error-recovered-virtual" to DisplayTarget(DisplayKind.VIRTUAL, 7),
+        ).map { (name, display) ->
             val fixture = ActivityFixture(display)
             fixture.prepared = fixture.prepared.copy(resolvedType = null)
             fixture.run.args.put("package", fixture.handler.packageName)
             fixture.run.select("open")
             fixture.promptError = IllegalStateException("Permission controller unavailable")
             fixture.afterLive = listOf(fixture.live().copy(topActivityInfo = fixture.permissionPrompt))
-            if (moved) {
-                val external =
-                    fixture.live(displayId = 0).copy(
-                        taskId = 30,
-                        baseActivity = "other.app/Other",
-                        realActivity = null,
-                        origActivity = null,
-                        baseIntentComponent = null,
-                        topActivity = "other.app/other.app.Other",
-                        topActivityInfo = ActivityInfoFact("other.app", "other.app.Other", uid = 10030),
-                    )
-                fixture.beforeLive = listOf(external)
-                fixture.afterLive = fixture.afterLive + external
-                fixture.duringObservation = { fixture.afterLive = listOf(fixture.live(), external.copy(displayId = 7)) }
-            } else {
-                val cover = ActivityInfoFact("other.app", "other.app.Cover", uid = 10030)
-                fixture.afterLive = listOf(fixture.live().copy(topActivityInfo = cover))
-                fixture.duringObservation = { fixture.afterLive = listOf(fixture.live()) }
-            }
+            val cover = ActivityInfoFact("other.app", "other.app.Cover", uid = 10030)
+            fixture.afterLive = listOf(fixture.live().copy(topActivityInfo = cover))
+            fixture.duringObservation = { fixture.afterLive = listOf(fixture.live()) }
             fixture.run.remember(fixture.execute())
             json(
                 "name" to name,
@@ -1844,7 +1833,24 @@ class WireContractTest {
             object : ContextWrapper(null) {
                 override fun getPackageName(): String = "androidctl"
             }
-        val backend = UiBackend(context, sessions, "contract-worker")
+        val backend =
+            UiBackend(
+                context,
+                sessions,
+                "contract-worker",
+                readDeviceFacts = {
+                    json(
+                        "userId" to 0,
+                        "displayId" to 0,
+                        "displayState" to 2,
+                        "displayInteractive" to true,
+                        "interactive" to true,
+                        "keyguardShowing" to false,
+                        "deviceLocked" to false,
+                    )
+                },
+                acquireMainPower = {},
+            )
         val targets = TargetManagement(backend, sessions, java.util.concurrent.Executor { it.run() })
 
         fun sample(

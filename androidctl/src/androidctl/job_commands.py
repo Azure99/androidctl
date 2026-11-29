@@ -26,7 +26,14 @@ from .cli_options import (
     wait_duration,
 )
 from .local_call import LocalCall, close_preserving_result
-from .output import Output, display_name, terminal_text
+from .output import (
+    DispatchState,
+    JobCommandFacts,
+    Output,
+    WrittenFile,
+    display_name,
+    terminal_text,
+)
 from .protocol import (
     MAX_RUN_MS,
     OUTPUT_BYTES,
@@ -44,6 +51,9 @@ from .user_files import create, require_new_file
 
 DISPLAY_BYTES = 4096
 SCRIPT_BYTES = 64 * 1024
+QUERY_UNAVAILABLE_MESSAGE = (
+    "Query result unavailable; previously received job details are retained"
+)
 TransferRun = Annotated[
     int,
     typer.Option(
@@ -197,7 +207,7 @@ def query_failed(previous: Result, problem: Problem) -> Result:
     value.data["queryError"] = problem.wire()
     if value.result == "still running":
         value.result = "UNKNOWN"
-        value.reason = "Current job result is unavailable; query the original ID"
+        value.reason = "Query result unavailable; the job may still be running"
         value.error = problem
     return value
 
@@ -210,6 +220,7 @@ def show(
     *,
     device: str | None,
     session: str | None,
+    files: list[WrittenFile] | None = None,
 ) -> NoReturn:
     try:
         delivery.attach(result)
@@ -221,8 +232,40 @@ def show(
                 }
             delivery.json(result.wire())
         else:
-            job = f"; job={result.data['job']}" if result.data.get("job") else ""
-            delivery.heading(result, before_reason=job)
+            guidance = "Do not repeat automatically; inspect the current job or device."
+            identifier = result.data.get("job")
+            if result.data.get("queryError") and identifier is not None:
+                guidance += " Query the original ID."
+            if identifier is not None and not is_local_transfer(identifier):
+                guidance += (
+                    " The original job can be queried only while "
+                    "the same Worker is running."
+                )
+            queries: list[str] = []
+            decoded_streams: dict[str, str | None] = {}
+            for stream, body in streams.items():
+                try:
+                    text = body.decode("utf-8")
+                except UnicodeError:
+                    text = None
+                if text is not None and "\0" in text:
+                    text = None
+                decoded_streams[stream] = text
+                if text is None or len(body) > DISPLAY_BYTES:
+                    queries.append(output_command(result, stream, device, session))
+            output = result.data.get("output", {})
+            if output.get("state") == "pending":
+                queries.append(output_command(result, "stdout", device, session))
+            delivery.heading(
+                result,
+                facts=JobCommandFacts(
+                    dispatch=job_dispatch_state(result),
+                    job_id=identifier,
+                    output_queries=queries,
+                    written_files=files or [],
+                    uncertainty_guidance=guidance,
+                ),
+            )
             if result.data.get("stopRequested"):
                 delivery.echo(
                     "Stop requested"
@@ -248,15 +291,9 @@ def show(
             for stream, body in streams.items():
                 if not body:
                     continue
-                try:
-                    text = body.decode("utf-8")
-                except UnicodeError:
-                    text = None
-                if text is None or "\0" in text:
-                    delivery.echo(
-                        f"{stream}: {len(body)} binary bytes; "
-                        + output_command(result, stream, device, session)
-                    )
+                text = decoded_streams[stream]
+                if text is None:
+                    delivery.echo(f"{stream}: {len(body)} binary bytes")
                     continue
                 delivery.echo(f"{stream}:")
                 delivery.echo(
@@ -272,9 +309,6 @@ def show(
                         if len(body) > DISPLAY_BYTES
                         else "[no final newline]"
                     )
-                    if len(body) > DISPLAY_BYTES:
-                        delivery.echo(output_command(result, stream, device, session))
-            output = result.data.get("output", {})
             for entry in output.get("streams", []):
                 shown = (
                     streams.get(entry["stream"])
@@ -296,13 +330,12 @@ def show(
                     f"Output {output['state']}; the command was not repeated."
                 )
             elif output.get("state") == "pending":
-                delivery.echo(
-                    "Output pending; "
-                    + output_command(result, "stdout", device, session)
-                )
+                delivery.echo("Output pending")
             if result.data.get("queryError"):
                 delivery.echo(
-                    f"Query unavailable: {result.data['queryError']['message']}"
+                    QUERY_UNAVAILABLE_MESSAGE
+                    + ": "
+                    + result.data["queryError"]["message"]
                 )
             for error in result.data.get("signalErrors", []):
                 delivery.echo(
@@ -314,11 +347,7 @@ def show(
                     "Signal submission failed; those processes "
                     "may still modify app data."
                 )
-            delivery.unknown(
-                result,
-                "Do not repeat automatically; inspect the current job or device.",
-            )
-        delivery.finish(result)
+        delivery.finish(result, printed_bytes=delivery.body_printed_bytes)
     except (Exception, KeyboardInterrupt) as error:
         result.delivery_failed(error)
         delivery.attach(result)
@@ -347,6 +376,19 @@ def output_command(
         "'" + arg.replace("'", "''") + "'" if os.name == "nt" else shlex.quote(arg)
         for arg in args
     )
+
+
+def job_dispatch_state(result: Result) -> DispatchState:
+    if result.command not in {"shell", "push", "pull"}:
+        return DispatchState.NOT_APPLICABLE
+    identifier = result.data.get("job")
+    if result.data.get("deviceJob"):
+        return DispatchState.SENT
+    if identifier is not None and not is_local_transfer(identifier):
+        return DispatchState.SENT
+    if result.result == "not sent":
+        return DispatchState.NOT_SENT
+    return DispatchState.UNKNOWN
 
 
 def output_problem(error: Exception) -> Problem:
@@ -378,9 +420,13 @@ def run(
             except Fault as error:
                 result = request_failure(command, error)
             try:
-                if method in ("shell.start", "file.start") and result.data.get("job"):
+                if (
+                    as_json
+                    and method in ("shell.start", "file.start")
+                    and result.data.get("job")
+                ):
                     job = result.data["job"]
-                    delivery.echo(f"Job: {job}", err=as_json)
+                    delivery.echo(f"Job: {job}", err=True)
                 if result.data.get("job") and wait_ms:
                     result = await client.wait(result, wait_ms)
             except (Exception, KeyboardInterrupt, asyncio.CancelledError) as error:
@@ -484,6 +530,9 @@ def export_output(ctx: typer.Context, job: str, out: Path, stream: str) -> NoRet
     result = asyncio.run(request())
     result.command = command
     result.data["context"] = call_context(context, client.local.binding)
+    saved_files = []
+    if result.result == "done":
+        saved_files.append(WrittenFile(name="path", path=str(out)))
     show(
         result,
         {},
@@ -491,6 +540,7 @@ def export_output(ctx: typer.Context, job: str, out: Path, stream: str) -> NoRet
         delivery,
         device=client.local.device_id,
         session=client.local.session,
+        files=saved_files,
     )
 
 

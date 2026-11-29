@@ -13,6 +13,38 @@ import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 
 class TaskReturnCoordinatorTest {
+    @Test fun admissionChecksUseTheSamePendingRuleAndReadableTimeBoundaries() {
+        val fixture = RetainedReturn()
+        val sessions =
+            Sessions(
+                now = { fixture.clock.now },
+                rejectPendingTaskReturns = fixture.coordinator::throwIfReturnPending,
+                clearLeaseUi = {},
+            )
+        try {
+            fixture.start()
+            val expectedGuidance =
+                mapOf(
+                    0L to "Try again in about 5 minutes.",
+                    240000L to "Try again in about 1 minute.",
+                    298000L to "Try again in about 2 seconds.",
+                    299000L to "Try again in about 1 second.",
+                    299500L to "Try again in a few seconds.",
+                    301000L to "Try again in a few seconds.",
+                )
+            for ((instant, guidance) in expectedGuidance) {
+                fixture.clock.now = instant
+                val coordinated = assertThrows(Rejected::class.java) { fixture.coordinator.throwIfReturnPending() }
+                val admission = assertThrows(Rejected::class.java) { sessions.prepareChange(WorkTaskFixture.owner) }
+                assertEquals("taskReturnPending", admission.code)
+                assertEquals(coordinated.message, admission.message)
+                assertTrue(admission.message.endsWith(guidance))
+            }
+        } finally {
+            fixture.close()
+        }
+    }
+
     @Test fun initialCompletionWaitsForTheOwnerAfterItsWaitingCallerTimesOut() {
         val clock = TaskReturnFixture(runImmediateTasks = false)
         val platform = WorkTaskFixture()
@@ -212,6 +244,36 @@ class TaskReturnCoordinatorTest {
             assertEquals(10000L, retry.getLong("plannedAtElapsedMs"))
             assertEquals(20000L, retry.getLong("atElapsedMs"))
             assertTrue(fixture.platform.operations.contains("unhide:12:BOTTOM"))
+        } finally {
+            fixture.close()
+        }
+    }
+
+    @Test fun bothMainAndVirtualSessionRequestsTryPendingTasksBeforeRefusing() {
+        val fixture = RetainedReturn()
+        try {
+            fixture.start()
+            val context =
+                object : android.content.ContextWrapper(null) {
+                    override fun getPackageName(): String = "androidctl"
+                }
+            val sessions = Sessions({ 0L }) {}
+            val ui =
+                UiBackend(context, sessions, "worker", java.util.concurrent.Executor { it.run() }, returnCoordinator = fixture.coordinator)
+            for (kind in listOf("main", "virtual")) {
+                val error =
+                    assertThrows(Rejected::class.java) {
+                        ui.targets.execute(
+                            WorkTaskFixture.owner,
+                            "session.open",
+                            json("displayKind" to kind, "idleSeconds" to 600),
+                            android.os.SystemClock.elapsedRealtime() + 5000,
+                        )
+                    }
+                assertEquals("taskReturnPending", error.code)
+            }
+            assertEquals(3, fixture.events.count { it.name == "taskReturnStarted" })
+            assertEquals(300000L, fixture.coordinator.timing(7)?.getLong("finalHandlingAtElapsedMs"))
         } finally {
             fixture.close()
         }

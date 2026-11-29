@@ -1126,13 +1126,6 @@ def register(app: typer.Typer) -> None:
                 help="Open this package, or restrict other intent fields to it.",
             ),
         ] = None,
-        move_existing: Annotated[
-            bool,
-            typer.Option(
-                "--move-existing",
-                help="Allow existing tasks on other displays to move to this session.",
-            ),
-        ] = False,
         grant_read_uri_permission: Annotated[
             bool,
             typer.Option(
@@ -1159,8 +1152,6 @@ def register(app: typer.Typer) -> None:
             if value is not None
         }
         args: dict[str, Any] = {}
-        if move_existing:
-            args["moveExisting"] = True
         if launcher_package is None and url is None and intent.keys() == {"package"}:
             launcher_package = intent.pop("package")
         if launcher_package is not None:

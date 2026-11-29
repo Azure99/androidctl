@@ -745,6 +745,8 @@ def test_query_failure_retains_original_job_and_known_terminal_fact(state, expec
     value = query_failed(previous, Problem(code="connection", message="offline"))
     assert value.data["job"] == "original"
     assert value.result == expected
+    if state == "still running":
+        assert "may still be running" in value.reason
     assert previous.data == {"job": "original"}
 
 
@@ -804,7 +806,10 @@ async def test_wait_only_uses_short_queries_and_retains_done_when_output_is_lost
         job_commands.show(value, {}, False, Output(), device=None, session=None)
     assert stopped.value.exit_code == 3
     text = capsys.readouterr().out
-    assert "Query unavailable: connection lost\n" in text
+    assert (
+        "Query result unavailable; previously received job details are retained: "
+        "connection lost\n" in text
+    )
     assert "device.query" not in text
 
 

@@ -55,7 +55,7 @@ internal class AndroidUiActionAccess(
         checking: ((UiCheck) -> Unit)?,
     ): JSONObject {
         checking?.invoke(ui.platform(run).beginCheck(original.getInt("windowId")))
-        ui.current(run)
+        ui.checkCurrentAndInvalidateReferences(run)
         run.budget.check(until)
         ui.targetInputReady(run)
         val connected = ui.platform(run)

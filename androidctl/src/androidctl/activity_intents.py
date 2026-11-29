@@ -18,8 +18,6 @@ PACKAGE = re.compile(r"[a-zA-Z][a-zA-Z0-9_]*(\.[a-zA-Z0-9_]+)*")
 
 
 def validate(args: dict[str, Any]) -> None:
-    if "moveExisting" in args and type(args["moveExisting"]) is not bool:
-        raise Fault("arguments", "moveExisting must be a boolean")
     forms = args.keys() & {"package", "url", "intent"}
     if not forms or ("package" in forms and len(forms) != 1):
         raise Fault(

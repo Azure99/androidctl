@@ -650,8 +650,11 @@ def test_real_text_cli_print_failure_exposes_known_prefix_and_saved_files(
         assert json.loads(fields["completedSteps"]) == 2
         assert json.loads(fields["step"])["index"] == 2
         assert json.loads(fields["step"])["data"]["dispatchStarted"] is True
-    assert "button e15" in Path(fields["snapshotPath"]).read_text(encoding="utf-8")
-    assert Path(fields["imagePath"]).read_bytes() == b"delivered image"
+    receipt = parse_result_line(process.stdout)
+    snapshot_path = tmp_path / receipt["snapshotPath"]
+    image_path = tmp_path / receipt["imagePath"]
+    assert "button e15" in snapshot_path.read_text(encoding="utf-8")
+    assert image_path.read_bytes() == b"delivered image"
     assert json.loads(events_path.read_text(encoding="utf-8")) == [
         command,
         "ui.read",
@@ -846,7 +849,9 @@ def test_reading_options_are_built_by_the_real_callback(command, options):
 
 
 @pytest.mark.parametrize("state", ["changed", "unchanged", "unknown"])
-def test_action_text_keeps_cached_age_and_json_keeps_comparison_baseline(capsys, state):
+def test_action_without_a_page_keeps_cache_and_baseline_facts_in_json(
+    capsys: pytest.CaptureFixture[str], state: str
+) -> None:
     baseline = {
         "baselineSequence": 2,
         "baselineFinishedMs": 1000,
@@ -871,7 +876,7 @@ def test_action_text_keeps_cached_age_and_json_keeps_comparison_baseline(capsys,
     assert not hidden_baseline & facts.keys()
     assert not any(field in facts["change"] for field in hidden_baseline)
     assert facts["change"] == state
-    assert facts["cached"] is True
+    assert "cached" not in facts
     assert not any(
         "AgeMs" in field or field in {"sequence", "sample"} for field in facts
     )

@@ -272,3 +272,18 @@ internal fun WorkTaskController.returnExitPhaseAndCloseAtEnd(
 }
 
 internal fun WorkerExitPlan.taskResults(): List<ControlledTaskResult> = participants.flatMap { it.taskResults() }
+
+internal fun UiBackend.returnTasksAndCleanForTest(deadline: Long): WorkerExitPlan {
+    val plan = stopAdmissionAndBeginTaskExit(deadline)
+    interruptTaskInspectionsForExit(plan)
+    try {
+        returnTasksBeforeExit(plan)
+    } finally {
+        closeUiResourcesBeforeExit(plan)
+    }
+    return plan
+}
+
+internal fun UiBackend.returnTasksBeforeExit(plan: WorkerExitPlan) {
+    for (phase in TaskExitPhase.entries) returnTaskOwnersBeforeExitPhase(plan, phase)
+}

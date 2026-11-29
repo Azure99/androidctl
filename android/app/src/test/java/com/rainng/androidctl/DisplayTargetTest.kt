@@ -20,14 +20,87 @@ import java.util.concurrent.TimeUnit
 class DisplayTargetTest {
     private val owner = SessionOwner("pair", "task", "host")
 
-    private fun backend(sessions: Sessions): UiBackend =
+    private fun backend(
+        sessions: Sessions,
+        acquireMainPower: (Lease) -> Unit = {},
+    ): UiBackend =
         UiBackend(
             object : ContextWrapper(null) {
                 override fun getPackageName(): String = "androidctl"
             },
             sessions,
             "worker",
+            readDeviceFacts = {
+                json(
+                    "userId" to 0,
+                    "displayId" to Display.DEFAULT_DISPLAY,
+                    "displayState" to Display.STATE_ON,
+                    "interactive" to true,
+                    "displayInteractive" to true,
+                    "keyguardShowing" to false,
+                    "deviceLocked" to false,
+                )
+            },
+            acquireMainPower = acquireMainPower,
         )
+
+    @Test fun aNewMainTargetCannotPassTaskReturnsThatBecamePendingAfterPreparation() {
+        var blocked = false
+        val sessions =
+            Sessions(
+                now = { 0L },
+                cleanupFailure = { if (blocked) "Tasks remain pending return" else null },
+                rejectPendingTaskReturns = {
+                    if (blocked) throw Rejected("taskReturnPending", "Fixture tasks became pending before target publication")
+                },
+                clearLeaseUi = {},
+            )
+        var acquiredPower = false
+        val targets =
+            TargetManagement(
+                backend(sessions) { acquiredPower = true },
+                sessions,
+                Executor {
+                    blocked = true
+                    it.run()
+                },
+            )
+        val result = targets.execute(owner, "session.open", json("idleSeconds" to 600), SystemClock.elapsedRealtime() + 5000)
+        assertEquals(Outcome.FAILED, result.getString("result"))
+        assertEquals("taskReturnPending", result.getJSONObject("error").getString("code"))
+        assertFalse(acquiredPower)
+        assertTrue(sessions.localStatus().isNull("leaseId"))
+    }
+
+    @Test fun anUnpublishedTargetReleasesItsControllerAfterRevocationOrExpiry() {
+        for (expireRequest in listOf(false, true)) {
+            val sessions = Sessions({ 0L }) {}
+            val platform = WorkTaskFixture()
+            val controller = platform.controller()
+            val budgetMs = if (expireRequest) 500L else 5000L
+            val requestDeadline = SystemClock.elapsedRealtime() + budgetMs
+            val ui =
+                backend(sessions) { lease ->
+                    lease.taskController = controller
+                    if (expireRequest) {
+                        Thread.sleep((requestDeadline - SystemClock.elapsedRealtime()).coerceAtLeast(0L) + 1)
+                    } else {
+                        sessions.revoke(owner.pairing)
+                    }
+                }
+            val targets = TargetManagement(ui, sessions, Executor { it.run() })
+            try {
+                val result = targets.execute(owner, "session.open", json("idleSeconds" to 600), requestDeadline)
+                assertEquals(if (expireRequest) Outcome.UNKNOWN else Outcome.FAILED, result.getString("result"))
+                assertTrue(sessions.localStatus().isNull("leaseId"))
+                assertFalse(platform.listenerRegistered)
+                assertEquals(null, controller.readStatusAndProtectMainIfOpen())
+                assertTrue(ui.cleanupStatus().complete)
+            } finally {
+                if (platform.listenerRegistered) controller.close()
+            }
+        }
+    }
 
     @Test fun omittedDisplayReusesVirtualAndExpiredVirtualReopensMainWithGuidance() {
         var now = 0L
@@ -248,24 +321,5 @@ class DisplayTargetTest {
             executor.shutdownNow()
             caller.shutdownNow()
         }
-    }
-
-    @Test fun workDisplayRequiresActualOnMainEvenWhenGloballyInteractive() {
-        val main =
-            json(
-                "userId" to 0,
-                "interactive" to true,
-                "keyguardShowing" to false,
-                "deviceLocked" to false,
-                "displayState" to Display.STATE_ON,
-            )
-        mainReadyForWorkDisplay(main)
-        for (state in listOf(Display.STATE_OFF, Display.STATE_DOZE, Display.STATE_UNKNOWN, null)) {
-            main.put("displayState", state ?: JSONObject.NULL)
-            inputReady(main)
-            assertEquals("inputUnavailable", assertThrows(Rejected::class.java) { mainReadyForWorkDisplay(main) }.code)
-        }
-        main.remove("displayState")
-        assertEquals("inputUnavailable", assertThrows(Rejected::class.java) { mainReadyForWorkDisplay(main) }.code)
     }
 }

@@ -29,7 +29,7 @@ from .cli_options import (
     load_workspace_options,
 )
 from .local_call import LocalCall, close_preserving_result
-from .output import Output
+from .output import Output, omit_inline_data
 from .protocol import (
     IMAGE_BYTES,
     READ_ONLY_COMMANDS,
@@ -68,7 +68,6 @@ def requested_action(command: str, args: dict[str, Any]) -> dict[str, Any]:
         requested["textLength"] = len(args["value"].encode("utf-16-le")) // 2
     if command == "open":
         requested["intent"] = activity_intents.request_facts(args)
-        requested["moveExisting"] = args.get("moveExisting", False)
     if command == "action":
         requested.update(
             {
@@ -257,6 +256,10 @@ class UiClient:
                 except (Fault, OSError, ValueError, KeyError, TypeError) as error:
                     result.data[errors[kind]] = str(error)
                     states.setdefault(kind, {}).update(deliveryError=str(error))
+                    if isinstance(error, Fault):
+                        result.record_attachment_rejection(error.problem)
+                        if result.session_released:
+                            break
             result.data["deliveryMs"] = int((time.monotonic() - started) * 1000)
         elif wants_image:
             result.data.setdefault(
@@ -275,6 +278,8 @@ class UiClient:
             )
             chunk = response.data
             if response.result != "done":
+                if response.error is not None and response.session_released:
+                    raise Fault.from_problem(response.error)
                 raise Fault("captureUnavailable", response.reason or response.result)
             if chunk["state"] == "pending":
                 await asyncio.sleep(
@@ -637,6 +642,13 @@ def execute(request: UiInvocation, context: CliOptions) -> UiExecution:
                     first.reason = str(error)
                     first.data["snapshotError"] = str(error)
             if refresh_args is not None:
+                if first.session_released:
+                    first.result = "failed"
+                    first.reason = (
+                        "Cached sample had zero matches. The user released the "
+                        "session before a fresh search."
+                    )
+                    return received
                 received = await client.execute("find", refresh_args)
                 fresh, fresh_observation, _ = received
                 fresh.data["findRefreshed"] = True
@@ -744,6 +756,7 @@ def deliver(
                 },
                 image=result.data.get("image"),
                 wait_predicate=predicate if node_wait else None,
+                session_released=result.session_released,
             )
             for field, value in rendered.facts.items():
                 if field == "snapshotError":
@@ -804,6 +817,7 @@ def render_observation(
     source: dict[str, Any],
     image: dict[str, Any] | None,
     wait_predicate: dict[str, Any] | None = None,
+    session_released: bool = False,
 ) -> RenderedObservation:
     facts: dict[str, Any] = {}
     summary = None
@@ -919,6 +933,8 @@ def render_observation(
                 f"({body_bytes} bytes, {body_lines} lines); "
                 "full text requires a saved file.\n"
             )
+            if session_released:
+                return RenderedObservation(body=body, facts=facts, summary=summary)
             if view.query is not None:
                 quoted_query = (
                     "'" + view.query.replace("'", "''") + "'"
@@ -1038,6 +1054,18 @@ def save_delivery(
         )
 
 
+def should_print_observation(result: Result, *, print_body: bool | None) -> bool:
+    if print_body is False:
+        return False
+    if print_body is True:
+        return True
+    old_tree = (
+        result.data.get("snapshotBeforeAction") is True
+        and result.data.get("dispatchStarted") is True
+    )
+    return not old_tree
+
+
 def finish_delivery_result(
     result: Result,
     *,
@@ -1063,7 +1091,14 @@ def finish_delivery_result(
     )
     image_delivered = "imagePath" in result.data and not result.data.get("imageError")
     observation_file_missing = "snapshotPath" not in result.data
-    body_file_required = view.out is not None or view.raw or not print_body
+    stdout_preserves_body = False
+    if (
+        print_body
+        and body is not None
+        and should_print_observation(result, print_body=view.print_body)
+    ):
+        stdout_preserves_body = omit_inline_data(body) == body
+    body_file_required = view.out is not None or view.raw or not stdout_preserves_body
     missing_body_file = body is not None and observation_file_missing
     printed_body_fallback = (
         not body_file_required and observation_delivered and missing_body_file
@@ -1128,19 +1163,32 @@ def print_delivery(
 ) -> None:
     result = execution.result
     body_printed = False
+    observation_printed_bytes = 0
     try:
         try:
             if as_json:
                 output.json(result_wire(result))
             else:
-                ui_output.result_line(
-                    result, command, output, observed=execution.observed
+                printed_observation = None
+                if should_print_observation(result, print_body=print_body):
+                    printed_observation = execution.summary or execution.body
+                observation_visible = bool(
+                    printed_observation or result.data.get("snapshotPath")
                 )
-                if print_body is not False and execution.body is not None:
-                    output.echo(execution.summary or execution.body, nl=False)
-                    body_printed = (
-                        execution.summary is None and "stdout" not in output.errors
+                ui_output.result_line(
+                    result,
+                    command,
+                    output,
+                    observed=execution.observed,
+                    observation_visible=observation_visible,
+                )
+                if printed_observation is not None:
+                    bytes_before_observation = output.body_printed_bytes
+                    printed_fully = output.print_body(printed_observation)
+                    observation_printed_bytes = (
+                        output.body_printed_bytes - bytes_before_observation
                     )
+                    body_printed = execution.summary is None and printed_fully
         finally:
             if (
                 not body_printed
@@ -1150,7 +1198,23 @@ def print_delivery(
             ):
                 result.result = "failed"
                 result.reason = "Observation was neither saved nor fully printed"
-        output.finish(result)
+        full_bytes = None
+        snapshot_path = None
+        if execution.body is not None:
+            full_bytes = len(execution.body.encode("utf-8"))
+            snapshot_path = result.data.get("snapshotPath")
+        count_observation = ui_output.counts_observation_text(command)
+        output.finish(
+            result,
+            printed_bytes=(
+                observation_printed_bytes
+                if count_observation
+                else output.body_printed_bytes
+            ),
+            full_bytes=full_bytes,
+            full_observation_printed=body_printed if count_observation else None,
+            path=snapshot_path,
+        )
     except (Exception, KeyboardInterrupt) as error:
         result.delivery_failed(error)
         output.attach(result)

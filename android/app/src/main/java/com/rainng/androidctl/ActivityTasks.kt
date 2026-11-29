@@ -32,20 +32,6 @@ internal data class LiveTaskFact(
 ) {
     val rootAffinityKnown: Boolean get() = rootAffinitySource != null
 
-    fun json(): JSONObject =
-        json(
-            "taskId" to taskId,
-            "userId" to userId,
-            "displayId" to displayId,
-            "visible" to visible,
-            "baseActivity" to baseActivity?.let(::activityText),
-            "topActivity" to topActivity?.let(::activityText),
-            "realActivity" to realActivity?.let(::activityText),
-            "origActivity" to origActivity?.let(::activityText),
-            "baseIntentComponent" to baseIntentComponent?.let(::activityText),
-            "topActivityInfo" to topActivityInfo?.json("live.topActivityInfo"),
-        )
-
     fun containsPackage(name: String): Boolean =
         listOf(baseActivity, topActivity, realActivity, origActivity, baseIntentComponent).any { componentPackage(it) == name } ||
             topActivityInfo?.packageName == name
@@ -95,28 +81,6 @@ internal fun liveActivityTasks(
 }
 
 internal fun componentPackage(component: String?): String? = component?.takeIf { '/' in it }?.substringBefore('/')
-
-internal fun virtualActivityPreflight(
-    live: List<LiveTaskFact>,
-    name: String,
-    displayId: Int,
-): JSONObject {
-    val conflicts = activityTaskConflicts(live, name, displayId)
-    val shown = boundedActivityFacts(conflicts.map(LiveTaskFact::json))
-    return json(
-        "state" to if (conflicts.isEmpty()) "clear" else "conflict",
-        "source" to "getTasks",
-        "liveCount" to live.size,
-        "conflicts" to shown,
-        "conflictsOmitted" to conflicts.size - shown.length(),
-    )
-}
-
-internal fun activityTaskConflicts(
-    live: List<LiveTaskFact>,
-    name: String,
-    displayId: Int,
-): List<LiveTaskFact> = live.filter { it.userId == 0 && it.displayId != displayId && it.hasTaskIdentity(name) }
 
 internal fun activityLanding(
     live: List<LiveTaskFact>,

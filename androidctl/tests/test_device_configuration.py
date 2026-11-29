@@ -174,7 +174,7 @@ def test_device_selection_keeps_its_publication_fact(
                     if failure != "before":
                         assert value["reason"] == "new"
                 else:
-                    receipt = parse_result_line(response.stdout)
+                    receipt = parse_result_line(response.stdout, include_details=True)
                     assert receipt["command"] == "device select"
                     assert receipt["result"] == outcome
                     if failure != "before":

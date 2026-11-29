@@ -86,7 +86,7 @@ def test_topic_help_and_export_match_resource_bytes_in_real_process(
     )
     listing = invoke("help")
     assert listing.returncode == 0, listing.stderr
-    assert listing.stdout.decode().splitlines() == [
+    assert listing.stdout.decode().splitlines()[6:-1] == [
         entry.name.removesuffix(".md") for entry in resources
     ]
     destination = tmp_path / "exported"
@@ -97,8 +97,9 @@ def test_topic_help_and_export_match_resource_bytes_in_real_process(
     for entry in resources:
         response = invoke("help", entry.name.removesuffix(".md"))
         assert response.returncode == 0, response.stderr
-        assert response.stdout == entry.read_bytes()
-        assert response.stdout == (destination / entry.name).read_bytes()
+        body = response.stdout.split(b"\n", 6)[6].rsplit(b"end: ", 1)[0]
+        assert body == entry.read_bytes()
+        assert body == (destination / entry.name).read_bytes()
         assert response.stderr == b""
     unknown = invoke("--json", "help", "not-a-topic")
     assert unknown.returncode == 2
@@ -211,7 +212,7 @@ def test_real_entry_errors_and_daemon_use_trusted_cwd(tmp_path, isolated_state):
         assert result.returncode == 2
         command = "arguments" if args[0] == "unknown-command" else "fill"
         assert result.stdout.startswith(f"{command}: not sent;".encode())
-        assert len(result.stdout.splitlines()) == 1
+        assert len(result.stdout.splitlines()) == 7
         assert b"Traceback" not in result.stderr
     assert invoke("--help").returncode == 0
     try:

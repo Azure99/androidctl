@@ -31,6 +31,9 @@ from .user_files import open_read
 
 DIAGNOSTIC_BYTES = 16384
 DAEMON_START_SECONDS = 10
+LEGACY_RELEASE_MESSAGE = (
+    "Session released on device; run session open --display main|virtual explicitly"
+)
 
 
 async def close_preserving_result(
@@ -345,6 +348,19 @@ class LocalCall:
             context = result.data.get("context", {})
             if context.get("deviceId") is not None:
                 self.binding = BoundDevice(context["deviceId"], context["deviceSource"])
+        problem = result.error
+        if result.result == "done" or problem is None:
+            return result
+        if (
+            problem.code == "sessionReleased"
+            and problem.message == LEGACY_RELEASE_MESSAGE
+        ):
+            # Older devices suggested reopening. Keep any surrounding transfer facts.
+            problem.message = "Session released on device"
+            if result.reason:
+                result.reason = result.reason.replace(
+                    LEGACY_RELEASE_MESSAGE, problem.message, 1
+                )
         return result
 
     async def close(self, *, deadline: float | None = None) -> None:
