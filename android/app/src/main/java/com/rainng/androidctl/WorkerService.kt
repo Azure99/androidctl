@@ -1,5 +1,6 @@
 package com.rainng.androidctl
 
+import android.annotation.SuppressLint
 import android.content.Context
 import android.os.Binder
 import android.os.IBinder
@@ -11,7 +12,6 @@ import org.json.JSONObject
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
-import kotlin.system.exitProcess
 
 @Keep
 class WorkerService(
@@ -20,25 +20,41 @@ class WorkerService(
     private val systemServer =
         requireNotNull(HiddenApi.serviceBinder.invoke(null, "activity") as IBinder?) { "System activity service is unavailable" }
 
-    init {
-        // Register before creating resources whose platform connections cannot survive system_server.
-        systemServer.linkToDeath({ exitProcess(0) }, 0)
-    }
-
     private val appUid = context.applicationInfo.uid
     private val workerLock = WorkerLock()
     private val workerId = token()
+    private val taskEvents = TaskReturnEvents(java.io.File(workerLock.directory, "task-return.log"), workerId)
     private val sessions: Sessions =
-        Sessions(SystemClock::elapsedRealtime, { ui.cleanupFailure }) { lease -> ui.clear(lease) }
-    private val ui: UiBackend = UiBackend(context, sessions, workerId)
+        Sessions(
+            now = SystemClock::elapsedRealtime,
+            cleanupFailure = { ui.cleanupFailure },
+            rejectPendingTaskReturns = { ui.throwIfTaskReturnPending() },
+            clearLeaseUi = { lease -> ui.clear(lease) },
+        )
+    private val ui: UiBackend = UiBackend(context, sessions, workerId, taskReturnEvent = taskEvents::record)
+    private val exit = WorkerExit(ui, taskEvents::record, Runtime.getRuntime()::halt, sessions::invalidateSessionAndStopForExit)
+    private val processLifetime = WorkerProcessLifetime(::requestExit)
     private val shell = ShellJobs(context, sessions, workerLock.directory, workerLock::check)
     private val files = FileJobs(sessions)
     private val timer = Executors.newSingleThreadScheduledExecutor { Thread(it, "androidctl-idle") }
     private val maintenanceFailures = ConcurrentHashMap<String, String>()
 
     init {
+        systemServer.linkToDeath({ requestExit(WorkerExitReason.SYSTEM_SERVICE_DIED) }, 0)
+        processLifetime.installShutdownHook()
+        installBoundedFailureExit()
         maintenance("sessionExpiry", sessions::expire)
         maintenance("fileExpiry", files::expire)
+    }
+
+    // RuntimeInit's default handler kills this shell process immediately. The
+    // Worker must first return tasks within its exit deadline, then terminate.
+    @SuppressLint("DefaultUncaughtExceptionDelegation")
+    private fun installBoundedFailureExit() {
+        Thread.setDefaultUncaughtExceptionHandler { _, error ->
+            taskEvents.record("uncaughtWorkerError", json("error" to problem(error)))
+            requestExit(WorkerExitReason.UNCAUGHT_ERROR)
+        }
     }
 
     // Unexpected failure ends only this periodic responsibility and remains visible.
@@ -57,6 +73,13 @@ class WorkerService(
     }
 
     override fun status(): String = guarded { status(sessions.localStatus()) }
+
+    override fun observeShizukuServer(serverBinder: IBinder): String =
+        guarded {
+            processLifetime.observeShizukuServer(serverBinder)
+            accepting()
+            json("observing" to true)
+        }
 
     override fun call(request: String): String =
         guarded {
@@ -127,14 +150,43 @@ class WorkerService(
         }
 
     override fun prepareStop(): String =
-        managed {
-            shell.prepareStop {
-                files.prepareStop {
-                    sessions.stop()
-                    timer.shutdown()
-                }
-            }
+        guarded {
+            val receivedAt = SystemClock.elapsedRealtime()
+            val until =
+                requestIdleWorkerExit(
+                    sessions = sessions,
+                    receivedAt = receivedAt,
+                    prepareShellStop = shell::prepareStop,
+                    prepareFileStop = files::prepareStop,
+                    requestExit = ::requestExit,
+                )
+            json("accepted" to true, "workerId" to workerId, "deadlineElapsedMs" to until)
         }
+
+    override fun acknowledgeTaskReturnTerminal(
+        expectedWorkerId: String,
+        terminalId: Long,
+    ): String =
+        guarded {
+            if (expectedWorkerId != workerId) throw Rejected("sessionChanged", "Worker changed before task return acknowledgement")
+            ui.taskReturns.acknowledgeTerminal(terminalId)
+            json("acknowledged" to true, "workerId" to workerId, "terminalId" to terminalId)
+        }
+
+    override fun recoverTaskVisibility(): String =
+        guarded {
+            ui.taskReturns.recoverVisibility(SystemClock.elapsedRealtime() + RECOVERY_MS)
+            status(sessions.localStatus())
+        }
+
+    private fun requestExit(
+        reason: WorkerExitReason,
+        receivedAt: Long = SystemClock.elapsedRealtime(),
+    ): Long {
+        val until = exit.request(reason, receivedAt)
+        timer.shutdownNow()
+        return until
+    }
 
     private fun managed(action: () -> Unit): String =
         guarded {
@@ -143,25 +195,36 @@ class WorkerService(
         }
 
     override fun destroy() {
+        val receivedAt = SystemClock.elapsedRealtime()
         if (Binder.getCallingUid() != appUid && Binder.getCallingUid() != Process.SHELL_UID) throw SecurityException("caller")
-        exitProcess(0)
+        requestExit(WorkerExitReason.FORCE, receivedAt)
     }
 
     private fun accepting() {
         if (sessions.stopped) throw Rejected("stopping", "Worker is stopping")
+        processLifetime.requireObservedShizukuServer()
         workerLock.check()
     }
 
     private fun status(
         session: JSONObject,
         owner: SessionOwner? = null,
-    ): JSONObject =
-        json(
+    ): JSONObject {
+        val displays = ui.workDisplayStatus()
+        return json(
             "version" to BuildConfig.VERSION_NAME,
+            "buildIdentity" to BuildConfig.BUILD_IDENTITY,
             "uid" to Process.myUid(),
             "workerId" to workerId,
             "worker" to if (sessions.stopped) "stopping" else "ready",
             "session" to session,
+            "mainDisplay" to ui.deviceFacts(),
+            "mainProtection" to displays.getJSONObject("mainProtection"),
+            "workDisplays" to displays.getJSONArray("workDisplays"),
+            "sampledAtElapsedMs" to SystemClock.elapsedRealtime(),
+            "sampledAtEpochMs" to System.currentTimeMillis(),
+            "finalHandlings" to ui.taskReturns.terminalStatus(),
+            "taskVisibilityWarning" to ui.taskVisibilityWarning(),
             "helpers" to shell.snapshot(owner),
             "capabilities" to ui.capabilities(owner),
             "diagnostics" to
@@ -171,6 +234,11 @@ class WorkerService(
                     "maintenance" to JSONObject(maintenanceFailures),
                 ),
         )
+    }
+
+    private companion object {
+        const val RECOVERY_MS = 2000L
+    }
 
     // Binder returns structured platform failures to the gateway.
     private fun guarded(action: () -> JSONObject): String =
@@ -180,4 +248,23 @@ class WorkerService(
         } catch (error: Exception) {
             json("error" to problem(error), "uncertain" to uncertain(error)).toString()
         }
+}
+
+/** Both job registries remain guarded until session admission is atomically closed. */
+internal fun requestIdleWorkerExit(
+    sessions: Sessions,
+    receivedAt: Long,
+    prepareShellStop: (action: () -> Unit) -> Unit,
+    prepareFileStop: (action: () -> Unit) -> Unit,
+    requestExit: (reason: WorkerExitReason, receivedAt: Long) -> Long,
+): Long {
+    if (sessions.hasActiveResources) throw Rejected("busy", "Active commands must finish before stopping the idle worker")
+    var until = 0L
+    prepareShellStop {
+        prepareFileStop {
+            sessions.reserveIdleExit()
+            until = requestExit(WorkerExitReason.STOP_IDLE, receivedAt)
+        }
+    }
+    return until
 }

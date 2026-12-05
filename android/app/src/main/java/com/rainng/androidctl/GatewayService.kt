@@ -5,6 +5,8 @@ import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
+import android.content.BroadcastReceiver
+import android.content.Context
 import android.content.Intent
 import android.os.Handler
 import android.os.IBinder
@@ -30,6 +32,21 @@ class GatewayService : Service() {
     private val management = NetworkGateway.pool("management", 1)
     private val statusHandler = Handler(Looper.getMainLooper())
     private val controllerNotification = ControllerNotification()
+    private val taskReturnNotifications = TaskReturnNotifications(this)
+    private val workerManagement by lazy { WorkerManagement.get(this) }
+    private var pendingVisibilityRecovery: (() -> Unit)? = null
+
+    @Volatile private var stoppedSession: SessionStopAction? = null
+    private val sessionStopReceiver =
+        object : BroadcastReceiver() {
+            override fun onReceive(
+                context: Context,
+                intent: Intent,
+            ) {
+                val action = SessionStopAction.fromIntent(intent) ?: return
+                releaseSession(action.workerId, action.leaseId) { stoppedSession = action }
+            }
+        }
     private val observeWorker =
         Runnable {
             if (current !== this || stopping) return@Runnable
@@ -38,6 +55,8 @@ class GatewayService : Service() {
                 if (connection?.isAttachedWorkerAlive() == true) {
                     connection.refreshStatus()
                     workerObservationError = null
+                    publishManagementStatus()
+                    publishTaskReturnTerminalsAndAcknowledgeRead(connection)
                 }
             }
         }
@@ -47,17 +66,18 @@ class GatewayService : Service() {
 
     @Volatile private var stopping = false
 
-    @Volatile private var error: String? = null
+    @Volatile private var error: LocalManagementFailure? = null
 
-    @Volatile private var workerObservationError: String? = null
+    @Volatile private var workerObservationError: LocalManagementFailure? = null
 
-    @Volatile private var stopFailure: String? = null
+    @Volatile private var stopFailure: LocalManagementFailure? = null
     private var stopOwner: Thread? = null
     private var pendingDetach: FutureTask<Unit>? = null
 
     override fun onCreate() {
         super.onCreate()
         showForegroundNotification()
+        registerReceiver(sessionStopReceiver, SessionStopAction.createIntentFilter(), RECEIVER_NOT_EXPORTED)
         synchronized(lifecycleGate) {
             if (current != null) {
                 stopSelf()
@@ -66,39 +86,37 @@ class GatewayService : Service() {
             current = this
         }
         publishStatus()
-        enqueueManagementCommand(::initializeManagedResources)
+        enqueueManagementCommand(action = ::initializeManagedResources)
         statusHandler.post(observeWorker)
     }
 
     private fun showForegroundNotification() {
+        deleteLegacyDeviceConnectionChannel(this)
         val notifications = getSystemService(NotificationManager::class.java)
-        notifications.createNotificationChannel(
-            NotificationChannel(CHANNEL, getString(R.string.gateway_channel), NotificationManager.IMPORTANCE_LOW),
-        )
+        val channel = NotificationChannel(CHANNEL, getString(R.string.gateway_channel), NotificationManager.IMPORTANCE_DEFAULT)
+        channel.setSound(null, null)
+        channel.enableVibration(false)
+        notifications.createNotificationChannel(channel)
         val content = controllerNotificationContent()
         controllerNotification.publish(content) { startForeground(NOTIFICATION, foregroundNotification(content)) }
     }
 
     private fun controllerNotificationContent(): ControllerNotificationContent {
-        val session = worker?.readAttachedWorker()?.status?.session
-        val text =
-            if (session == null) {
-                getString(R.string.controller_unavailable)
-            } else {
-                val lease =
-                    if (session.leaseId == null) {
-                        getString(R.string.controller_idle)
-                    } else {
-                        getString(
-                            R.string.controller_lease,
-                            displayName(session.pairingName.orEmpty()),
-                            displayName(session.name.orEmpty()),
-                        )
-                    }
-                val target = session.targetKind?.let { "\n" + getString(R.string.session_target, it, session.targetDisplayId) }.orEmpty()
-                lease + target
-            }
-        return ControllerNotificationContent(getString(R.string.app_name), text)
+        val executor = workerManagement.attachedWorker
+        if (executor?.status?.session?.leaseId != null) stoppedSession = null
+        val returns =
+            executor
+                ?.status
+                ?.taskReturns
+                ?.let(taskReturnNotifications::managementMessages)
+                .orEmpty()
+        return controllerNotificationContent(
+            executor = executor,
+            stoppedSession = stoppedSession,
+            taskReturnMessages = returns,
+            getString = ::getString,
+            executorNotRunning = workerManagement.executorNotRunning,
+        )
     }
 
     private fun foregroundNotification(content: ControllerNotificationContent): Notification =
@@ -110,7 +128,18 @@ class GatewayService : Service() {
             .setOnlyAlertOnce(true)
             .setSmallIcon(R.drawable.ic_launcher_foreground)
             .setContentIntent(notificationIntent)
-            .build()
+            .setVisibility(Notification.VISIBILITY_PUBLIC)
+            .apply {
+                content.sessionStop?.let { action ->
+                    val stop = action.createPendingIntent(this@GatewayService)
+                    addAction(
+                        Notification.Action
+                            .Builder(null, getString(R.string.controller_stop), stop)
+                            .setAuthenticationRequired(false)
+                            .build(),
+                    )
+                }
+            }.build()
 
     private fun publishNotification() {
         if (current !== this || stopping) return
@@ -122,7 +151,7 @@ class GatewayService : Service() {
                     getSystemService(NotificationManager::class.java).notify(NOTIFICATION, foregroundNotification(content))
                 }
             } catch (failure: Exception) {
-                error = "Notification update failed: ${message(failure)}"
+                error = LocalManagementFailure(details = "Notification update failed: ${message(failure)}")
                 publishManagementStatus()
             }
         }
@@ -139,21 +168,20 @@ class GatewayService : Service() {
             WorkerConnection(
                 ShizukuWorkerBinding(this),
                 { newPairings.list().map { it.id } },
-                { enqueueManagement(action = ::replayRevocations) },
+                {
+                    enqueueManagement {
+                        runAllManagementActions(::recoverRequestedTaskVisibility, ::replayRevocations)
+                    }
+                },
                 ::publishStatus,
+                workerManagement = workerManagement,
             )
-        val accepted =
-            synchronized(lifecycleGate) {
-                if (stopping) {
-                    false
-                } else {
-                    identity = newIdentity
-                    pairings = newPairings
-                    worker = newWorker
-                    true
-                }
-            }
-        if (!accepted) return
+        synchronized(lifecycleGate) {
+            if (stopping) return
+            identity = newIdentity
+            pairings = newPairings
+            worker = newWorker
+        }
         newWorker.start()
         if (!stopping) startNetwork()
     }
@@ -172,18 +200,24 @@ class GatewayService : Service() {
             return
         }
         enqueueManagementCommand {
-            val failures = mutableListOf<String>()
+            runAllManagementActions(::recoverNetwork, ::refreshWorker)
+        }
+    }
+
+    private fun runAllManagementActions(vararg actionsInOrder: () -> Unit) {
+        val failures = mutableListOf<Exception>()
+        for (action in actionsInOrder) {
             try {
-                recoverNetwork()
+                action()
             } catch (failure: Exception) {
-                failures.add(message(failure))
+                failures.add(failure)
             }
-            try {
-                refreshWorker()
-            } catch (failure: Exception) {
-                failures.add(message(failure))
-            }
-            if (failures.isNotEmpty()) throw IllegalStateException(failures.joinToString("; "))
+        }
+        if (failures.size == 1) throw failures.single()
+        if (failures.isNotEmpty()) {
+            throw LocalManagementException(
+                combinedManagementFailure(failures.map { localManagementFailure(it) }),
+            )
         }
     }
 
@@ -214,40 +248,29 @@ class GatewayService : Service() {
             finished()
         }
 
-    fun forceExecutor(
-        workerId: String,
-        finished: () -> Unit,
-    ) = enqueueManagementCommand {
-        requireNotNull(worker).forceExecutor(workerId)
-        finished()
-    }
-
     fun revoke(id: String) {
         Pairings.get(this).revoke(id)
         synchronized(pendingRevocations) { pendingRevocations.add(id) }
         publishStatus()
-        enqueueManagementCommand(::replayRevocations)
+        enqueueManagementCommand(action = ::replayRevocations)
     }
 
     // Each explicit event attempts every pending UUID once, retaining failures.
     private fun replayRevocations() {
         val pending = synchronized(pendingRevocations) { pendingRevocations.toList() }
-        val failures = mutableListOf<String>()
+        val failuresByPairing = linkedMapOf<String, LocalManagementFailure>()
         for (id in pending) {
             try {
                 network?.disconnectPairing(id)
-                val connection = worker ?: throw Rejected("workerUnavailable", "Worker is unavailable")
+                val connection = worker ?: throw Rejected("workerUnavailable", "Executor is unavailable")
                 connection.manage { it.revoke(id) }
                 synchronized(pendingRevocations) { pendingRevocations.remove(id) }
             } catch (failure: Exception) {
-                failures.add("$id: ${message(failure)}")
+                failuresByPairing[id] = localManagementFailure(failure)
             }
         }
-        if (failures.isNotEmpty()) {
-            throw Rejected(
-                "revokeUnconfirmed",
-                "Credentials revoked; worker confirmation pending: ${failures.joinToString()}",
-            )
+        if (failuresByPairing.isNotEmpty()) {
+            throw LocalManagementException(revocationConfirmationFailure(failuresByPairing))
         }
     }
 
@@ -281,42 +304,75 @@ class GatewayService : Service() {
     fun releaseSession(
         workerId: String,
         leaseId: Long,
+        released: () -> Unit = {},
     ) = enqueueManagementCommand {
         requireNotNull(worker).manage { it.release(workerId, leaseId) }
+        released()
     }
 
-    fun stopExecutor() =
-        enqueueManagementCommand {
-            requireNotNull(worker).stopExecutor()
+    fun recoverTaskVisibility(afterGatewayDetached: () -> Unit) {
+        synchronized(lifecycleGate) {
+            if (current === this) {
+                pendingVisibilityRecovery = afterGatewayDetached
+                enqueueManagementCommand(action = ::recoverRequestedTaskVisibility)
+                return
+            }
         }
+        mainExecutor.execute(afterGatewayDetached)
+    }
+
+    private fun recoverRequestedTaskVisibility() {
+        val connection = worker ?: return
+        if (!connection.isAttachedWorkerAlive()) return
+        synchronized(lifecycleGate) {
+            if (stopping || pendingVisibilityRecovery == null) return
+            pendingVisibilityRecovery = null
+        }
+        connection.manage { it.recoverTaskVisibility() }
+        publishManagementStatus()
+        publishTaskReturnTerminalsAndAcknowledgeRead(connection)
+    }
+
+    private fun publishTaskReturnTerminalsAndAcknowledgeRead(connection: WorkerConnection) {
+        val observed = connection.readAttachedWorker()?.status ?: return
+        val publication = FutureTask { taskReturnNotifications.publishTerminals(observed) }
+        mainExecutor.execute(publication)
+        val terminalIds = publication.get()
+        for (terminalId in terminalIds) {
+            connection.acknowledgeTaskReturnTerminal(observed.workerId, terminalId)
+        }
+    }
 
     // Successful commands clear management errors; plain enqueueManagement calls retain them.
-    private fun enqueueManagementCommand(action: () -> Unit) =
-        enqueueManagement {
-            action()
-            error = null
-        }
+    private fun enqueueManagementCommand(
+        executor: java.util.concurrent.ThreadPoolExecutor = management,
+        action: () -> Unit,
+    ) = enqueueManagement(executor = executor) {
+        action()
+        error = null
+    }
 
     // Local management reports platform and persistence failures to the UI.
     private fun enqueueManagement(
+        executor: java.util.concurrent.ThreadPoolExecutor = management,
         completed: () -> Unit = {},
-        failed: (String) -> Unit = { error = it },
+        failed: (LocalManagementFailure) -> Unit = { error = it },
         action: () -> Unit,
     ) {
         if (stopping) return
         try {
-            management.execute {
+            executor.execute {
                 synchronized(lifecycleGate) { if (stopping) return@execute }
                 try {
                     action()
                 } catch (failure: Exception) {
-                    failed(message(failure))
+                    failed(localManagementFailure(failure))
                 }
                 publishStatus()
                 completed()
             }
         } catch (_: java.util.concurrent.RejectedExecutionException) {
-            failed("Management is busy")
+            failed(LocalManagementFailure(details = "Management is busy"))
             publishStatus()
             completed()
         }
@@ -332,7 +388,7 @@ class GatewayService : Service() {
         val managementError = error ?: workerObservationError
         val gateway = network?.snapshot()
         val executor = worker?.readAttachedWorker()
-        val workerError = worker?.readFailure()
+        val workerError = worker?.readManagementFailure()
         val deviceId = identity?.id
         val revocations = synchronized(pendingRevocations) { pendingRevocations.toList() }
         synchronized(lifecycleGate) {
@@ -349,7 +405,7 @@ class GatewayService : Service() {
                 ManagementState(
                     gateway = gatewayStatus,
                     executor = executor,
-                    error = stopError ?: managementError ?: gatewayStatus.error ?: workerError,
+                    failure = stopError ?: managementError ?: gatewayStatus.failure ?: workerError,
                     deviceId = deviceId,
                     pendingRevocations = revocations,
                 )
@@ -358,6 +414,7 @@ class GatewayService : Service() {
 
     // Failure cannot publish a false stopped state.
     override fun onDestroy() {
+        unregisterReceiver(sessionStopReceiver)
         if (current === this) {
             beginStopping()
             stopAsync()
@@ -387,12 +444,17 @@ class GatewayService : Service() {
                         publishStatus()
                         awaitManagedResources(deadline)
                         detachWorker(deadline)
-                        synchronized(lifecycleGate) {
-                            current = null
-                            status.value = ManagementState()
-                        }
+                        val recoveryAfterDetach =
+                            synchronized(lifecycleGate) {
+                                current = null
+                                status.value = ManagementState()
+                                val requested = pendingVisibilityRecovery
+                                pendingVisibilityRecovery = null
+                                requested
+                            }
+                        if (recoveryAfterDetach != null) mainExecutor.execute { recoveryAfterDetach() }
                     } catch (failure: Exception) {
-                        stopFailure = message(failure)
+                        stopFailure = localManagementFailure(failure)
                         publishStatus()
                     }
                 }, "androidctl-gateway-stop").also { it.start() }
@@ -424,7 +486,7 @@ class GatewayService : Service() {
         } catch (_: TimeoutException) {
             throw Rejected(
                 "gatewayStopping",
-                "Stop incomplete: worker detach is still active; use Refresh status after work ends",
+                "Stop incomplete: executor detach is still active; use Refresh status after work ends",
             )
         } catch (failure: ExecutionException) {
             pendingDetach = null
@@ -446,7 +508,7 @@ class GatewayService : Service() {
         @Volatile var current: GatewayService? = null
             private set
         internal val status = MutableStateFlow(ManagementState())
-        private const val CHANNEL = "androidctl-connection"
+        private const val CHANNEL = "androidctl-controller"
         private const val NOTIFICATION = 1
         private const val WORKER_STATUS_MS = 2000L
     }

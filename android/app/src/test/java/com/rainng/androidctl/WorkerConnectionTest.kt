@@ -8,6 +8,7 @@ import org.json.JSONArray
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -21,10 +22,26 @@ class WorkerConnectionTest {
         var failure: Exception? = null
         var bindFailure: Exception? = null
         var ready: () -> Unit = {}
+        var existingVersion = BuildConfig.VERSION_CODE
+        var peekFailure: Exception? = null
+        var peekCalls = 0
+        var bindCalls = 0
+        var duringBind: () -> Unit = {}
+        var serverFailure: Exception? = null
+        var shizukuServerBinder: IBinder? =
+            Proxy.newProxyInstance(IBinder::class.java.classLoader, arrayOf(IBinder::class.java)) { _, method, _ ->
+                error("Unexpected Shizuku server Binder call: ${method.name}")
+            } as IBinder
+        val unbound = mutableListOf<ServiceConnection>()
         override val mainExecutor = Executor { queued.add(it) }
 
         override fun requireAvailable(forBinding: Boolean) {
             failure?.let { throw it }
+        }
+
+        override fun requireShizukuServerBinder(): IBinder {
+            serverFailure?.let { throw it }
+            return checkNotNull(shizukuServerBinder) { "Shizuku server Binder is unavailable" }
         }
 
         override fun start(ready: () -> Unit) {
@@ -34,10 +51,21 @@ class WorkerConnectionTest {
 
         override fun bind(connection: ServiceConnection) {
             calls.add(connection)
+            bindCalls++
+            duringBind()
             bindFailure?.let { throw it }
         }
 
-        override fun unbind(connection: ServiceConnection) = Unit
+        override fun peekExisting(connection: ServiceConnection): Int {
+            peekCalls++
+            if (existingVersion >= 0) calls.add(connection)
+            peekFailure?.let { throw it }
+            return existingVersion
+        }
+
+        override fun unbind(connection: ServiceConnection) {
+            unbound.add(connection)
+        }
 
         override fun stop(connection: ServiceConnection?) = Unit
 
@@ -46,15 +74,30 @@ class WorkerConnectionTest {
         }
     }
 
-    private class Worker(
+    internal class Worker(
         id: String,
+        version: String = BuildConfig.VERSION_NAME,
+        uid: Int = android.os.Process.SHELL_UID,
+        buildIdentity: String? = null,
     ) {
-        var alive = true
+        @Volatile var alive = true
         var calls = 0
         var prepareFailure = false
+        var prepareCalls = 0
+        var destroyCalls = 0
+        var recoveryCalls = 0
+        var statusFailure: Exception? = null
+        val connectionCalls = mutableListOf<String>()
+        var observedServer: IBinder? = null
+        var serverObservationFailure: Exception? = null
+        var serverObservationReply = json("result" to json("observing" to true)).toString()
+        val acknowledgedTerminals = mutableListOf<Long>()
+        var acknowledgedWorkerId: String? = null
         var duringPrepareStop: () -> Unit = {}
         var duringCall: () -> Unit = {}
         var duringDestroy: () -> Unit = {}
+        var duringDeath: () -> Unit = {}
+        var afterDeathRegistration: () -> Unit = {}
         var reply =
             json(
                 "error" to problem(Rejected("sessionRequired", "No current session; run session open --display main|virtual explicitly")),
@@ -62,9 +105,16 @@ class WorkerConnectionTest {
         private val observers = mutableListOf<IBinder.DeathRecipient>()
         private val status =
             json(
-                "version" to BuildConfig.VERSION_NAME,
-                "uid" to 2000,
+                "version" to version,
+                "uid" to uid,
                 "workerId" to id,
+                "buildIdentity" to buildIdentity,
+                "sampledAtElapsedMs" to 0,
+                "sampledAtEpochMs" to 0,
+                "workDisplays" to JSONArray(),
+                "mainProtection" to json("returned" to JSONArray()),
+                "finalHandlings" to JSONArray(),
+                "taskVisibilityWarning" to null,
                 "session" to
                     json(
                         "name" to null,
@@ -86,6 +136,7 @@ class WorkerConnectionTest {
                     "linkToDeath" -> {
                         if (!alive) throw RemoteException("Worker already died")
                         observers.add(args!![0] as IBinder.DeathRecipient)
+                        afterDeathRegistration()
                         null
                     }
                     "unlinkToDeath" -> observers.remove(args!![0] as IBinder.DeathRecipient)
@@ -93,11 +144,32 @@ class WorkerConnectionTest {
                 }
             } as IBinder
         val executor: IExecutor =
-            Proxy.newProxyInstance(IExecutor::class.java.classLoader, arrayOf(IExecutor::class.java)) { _, method, _ ->
+            Proxy.newProxyInstance(IExecutor::class.java.classLoader, arrayOf(IExecutor::class.java)) { _, method, arguments ->
                 when (method.name) {
                     "asBinder" -> binder
-                    "status", "reconcile" -> json("result" to status).toString()
+                    "observeShizukuServer" -> {
+                        connectionCalls.add(method.name)
+                        observedServer = arguments!![0] as IBinder
+                        serverObservationFailure?.let { throw it }
+                        serverObservationReply
+                    }
+                    "status", "reconcile" -> {
+                        connectionCalls.add(method.name)
+                        statusFailure?.let { throw it }
+                        json("result" to status).toString()
+                    }
+                    "recoverTaskVisibility" -> {
+                        connectionCalls.add(method.name)
+                        recoveryCalls++
+                        json("result" to status).toString()
+                    }
+                    "acknowledgeTaskReturnTerminal" -> {
+                        acknowledgedWorkerId = arguments!![0] as String
+                        acknowledgedTerminals.add(arguments[1] as Long)
+                        json("result" to json("acknowledged" to true)).toString()
+                    }
                     "prepareStop" -> {
+                        prepareCalls++
                         val response =
                             if (prepareFailure) {
                                 json("error" to problem(Rejected("busy", "Active work must finish")))
@@ -105,6 +177,7 @@ class WorkerConnectionTest {
                                 json("result" to status)
                             }
                         duringPrepareStop()
+                        if (!prepareFailure) die()
                         response.toString()
                     }
                     "call" -> {
@@ -114,6 +187,7 @@ class WorkerConnectionTest {
                         response
                     }
                     "destroy" -> {
+                        destroyCalls++
                         die()
                         duringDestroy()
                         null
@@ -124,14 +198,17 @@ class WorkerConnectionTest {
 
         fun die() {
             alive = false
+            duringDeath()
             observers.toList().forEach { it.binderDied() }
         }
     }
 
-    private class Fixture {
+    private class Fixture(
+        val binding: Binding = Binding(),
+    ) {
         var now = 0L
-        val binding = Binding()
         var changed: () -> Unit = {}
+        var attachments = 0
 
         private data class Scheduled(
             val deadline: Long,
@@ -139,10 +216,27 @@ class WorkerConnectionTest {
         )
 
         private val scheduled = mutableListOf<Scheduled>()
+        val workerManagement =
+            WorkerManagement(
+                getString = managementTestStrings(),
+                scheduleTimeout = { delayMs, action ->
+                    scheduled.add(Scheduled(deadline = now + delayMs, action = action))
+                },
+                stopRequests = Executor(Runnable::run),
+                forceRequests = Executor(Runnable::run),
+            )
         val connection =
-            WorkerConnection(binding, { emptyList() }, {}, { changed() }, { now }) { delayMs, action ->
-                scheduled.add(Scheduled(now + delayMs, action))
-            }
+            WorkerConnection(
+                binding = binding,
+                allowedPairings = { emptyList() },
+                attached = { attachments++ },
+                changed = { changed() },
+                now = { now },
+                scheduleBindingRetry = { delayMs, action ->
+                    scheduled.add(Scheduled(deadline = now + delayMs, action = action))
+                },
+                workerManagement = workerManagement,
+            )
         val component = ComponentName("androidctl", "WorkerService")
 
         fun runTimersAt(time: Long) {
@@ -164,12 +258,356 @@ class WorkerConnectionTest {
             binding.drain()
             return connect(worker)
         }
+
+        fun unavailableAgentMessage(): String {
+            val failure = assertThrows(Rejected::class.java) { connection.call(json()) }
+            assertEquals("workerUnavailable", failure.code)
+            return failure.message
+        }
+
+        fun assertUnavailable(
+            agent: String,
+            management: String,
+        ) {
+            assertEquals(agent, unavailableAgentMessage())
+            val failure = assertThrows(Rejected::class.java) { connection.refreshStatus() }
+            assertEquals("workerUnavailable", failure.code)
+            assertEquals(management, failure.message)
+        }
+    }
+
+    private data class ShizukuHandoffFailure(
+        val binding: Binding = Binding(),
+        val worker: Worker,
+    )
+
+    private fun failedShizukuHandoffs(): List<ShizukuHandoffFailure> =
+        listOf(
+            ShizukuHandoffFailure(
+                binding = Binding().apply { shizukuServerBinder = null },
+                worker = Worker("missing-server"),
+            ),
+            ShizukuHandoffFailure(
+                binding = Binding().apply { serverFailure = IllegalStateException("SDK server lookup failed") },
+                worker = Worker("lookup-failed"),
+            ),
+            ShizukuHandoffFailure(
+                worker = Worker("old-worker").apply { serverObservationFailure = RemoteException("Unknown Binder transaction") },
+            ),
+            ShizukuHandoffFailure(
+                worker =
+                    Worker("server-rejected").apply {
+                        serverObservationReply =
+                            json("error" to problem(Rejected("shizukuUnavailable", "Shizuku server is dead"))).toString()
+                    },
+            ),
+            ShizukuHandoffFailure(
+                worker =
+                    Worker("unconfirmed-server").apply {
+                        serverObservationReply =
+                            json("result" to json("observing" to false)).toString()
+                    },
+            ),
+            ShizukuHandoffFailure(
+                worker = Worker("missing-receipt").apply { serverObservationReply = json("result" to json()).toString() },
+            ),
+        )
+
+    @Test fun aDifferentVersionCodeDetachesThePeekBeforeRequestingOnlyThatWorkersReplacement() {
+        val binding = Binding().apply { existingVersion = BuildConfig.VERSION_CODE - 1 }
+        val fixture = Fixture(binding)
+        val original = Worker("before-update")
+        fixture.connection.start()
+        binding.drain()
+        val peek = binding.calls.single()
+        binding.duringBind = {
+            assertEquals(listOf(peek), binding.unbound)
+            assertEquals("before-update", fixture.workerManagement.attachedWorker?.workerId)
+        }
+        peek.onServiceConnected(fixture.component, original.binder)
+        assertEquals(1, binding.bindCalls)
+        assertFalse(peek === binding.calls.last())
+        val replacement = Worker("after-update")
+        fixture.connect(replacement)
+        original.die()
+        assertEquals("after-update", fixture.workerManagement.attachedWorker?.workerId)
+        assertNull(fixture.workerManagement.operation)
+        replacement.die()
+        assertEquals(ExecutorExitOrigin.UNEXPECTED, fixture.workerManagement.operation?.origin)
+    }
+
+    @Test fun theSameVersionCodeKeepsTheOldBuildAndItsDeathIsNotAnUpdateReplacement() {
+        val fixture = Fixture()
+        val original = Worker("covered-install", buildIdentity = "earlier-build-with-the-same-version-code")
+        fixture.start(original)
+        assertEquals(0, fixture.binding.bindCalls)
+        assertEquals("earlier-build-with-the-same-version-code", fixture.connection.readAttachedWorker()?.buildIdentity)
+        original.die()
+        assertEquals(ExecutorExitOrigin.UNEXPECTED, fixture.workerManagement.operation?.origin)
+    }
+
+    @Test fun aFailedReplacementBindingLeavesItsSourceUnconfirmed() {
+        val binding =
+            Binding().apply {
+                existingVersion = BuildConfig.VERSION_CODE - 1
+                bindFailure = RemoteException("Replacement binding reply was lost")
+            }
+        val fixture = Fixture(binding)
+        val original = Worker("before-failed-update")
+        fixture.connection.start()
+        binding.drain()
+        binding.calls.single().onServiceConnected(fixture.component, original.binder)
+        assertTrue(fixture.unavailableAgentMessage().isNotEmpty())
+        original.die()
+        assertEquals(ExecutorExitOrigin.UNEXPECTED, fixture.workerManagement.operation?.origin)
+    }
+
+    @Test fun anUnknownServiceVersionDoesNotClaimAnUpdateReplacement() {
+        val binding = Binding().apply { existingVersion = 0 }
+        val fixture = Fixture(binding)
+        val original = Worker("unknown-service-version")
+        fixture.connection.start()
+        binding.drain()
+        assertEquals(1, binding.bindCalls)
+        fixture.connect(original)
+        original.die()
+        assertEquals(ExecutorExitOrigin.UNEXPECTED, fixture.workerManagement.operation?.origin)
+    }
+
+    @Test fun attachmentRegistersTheActualShizukuServerBeforeStatusAndReconciliation() {
+        val fixture = Fixture()
+        val worker = Worker("observed-server")
+        fixture.start(worker)
+        assertSame(fixture.binding.shizukuServerBinder, worker.observedServer)
+        assertEquals(listOf("observeShizukuServer", "status", "reconcile"), worker.connectionCalls)
+        assertEquals(1, fixture.attachments)
+    }
+
+    @Test fun unavailableAndIncompatibleTargetsReportTheOriginalCodeToEachCaller() {
+        val fixture = Fixture()
+        fixture.assertUnavailable(
+            agent = "Worker is unavailable; check the device App",
+            management = "Executor is unavailable; check the device App",
+        )
+        fixture.start(Worker("old-version", version = "earlier-release"))
+        val agent = assertThrows(Rejected::class.java) { fixture.connection.call(json()) }
+        val management = assertThrows(Rejected::class.java) { fixture.connection.refreshStatus() }
+        assertEquals("protocolMismatch", agent.code)
+        assertEquals("Worker release or identity differs; stop the old worker first", agent.message)
+        assertEquals("protocolMismatch", management.code)
+        assertEquals("Executor release or identity differs; stop the old executor first", management.message)
+    }
+
+    @Test fun aFailedAttachmentIncludesTheExactLocalReasonOrUnmodifiedPlatformMessage() {
+        fun checkAttachment(
+            worker: Worker,
+            agent: String,
+            management: String,
+        ) {
+            val fixture = Fixture()
+            fixture.connection.start()
+            fixture.binding.drain()
+            fixture.binding.calls
+                .single()
+                .onServiceConnected(fixture.component, worker.binder)
+            fixture.assertUnavailable(
+                agent = "Worker attachment rejected: $agent; ask the user to use Refresh status on the device",
+                management = "Executor attachment rejected: $management; ask the user to use Refresh status on the device",
+            )
+        }
+        checkAttachment(
+            worker = Worker("root-mode", uid = 0),
+            agent = "Worker release or identity differs; stop the old worker first",
+            management = "Executor release or identity differs; stop the old executor first",
+        )
+        checkAttachment(
+            worker = Worker("died-during-attachment").apply { alive = false },
+            agent = "Worker died during attachment",
+            management = "Executor died during attachment",
+        )
+        checkAttachment(
+            worker = Worker("died-before-publication").apply { afterDeathRegistration = ::die },
+            agent = "Worker died before its attachment was published",
+            management = "Executor died before its attachment was published",
+        )
+        val platformReason = "Worker lookup failed for the worker process"
+        checkAttachment(
+            worker = Worker("failed-lookup").apply { statusFailure = IllegalStateException(platformReason) },
+            agent = platformReason,
+            management = platformReason,
+        )
+    }
+
+    @Test fun replacementOfADeadWorkerRetainsBothConnectionMessages() {
+        val binding = Binding().apply { existingVersion = BuildConfig.VERSION_CODE - 1 }
+        val fixture = Fixture(binding)
+        val worker = Worker("dead-before-update").apply { alive = false }
+        fixture.connection.start()
+        binding.drain()
+        binding.calls.single().onServiceConnected(fixture.component, worker.binder)
+        fixture.assertUnavailable(
+            agent = "Worker died before the update replacement was requested",
+            management = "Executor died before the update replacement was requested",
+        )
+    }
+
+    @Test fun aRevocationBeforeTheQueuedRebindUsesTheLastBindingMessageWithTheUnavailableCode() {
+        val reason = "Start Shizuku using ADB or wireless debugging on the device"
+        val shizuku = Rejected("shizukuUnavailable", reason)
+        val fixture = Fixture()
+        fixture.binding.failure = shizuku
+        fixture.connection.start()
+        fixture.binding.drain()
+        fixture.binding.failure = null
+        fixture.connection.bind()
+
+        val rejection = assertThrows(Rejected::class.java) { fixture.connection.manage { it.revoke("first") } }
+        assertEquals("workerUnavailable", rejection.code)
+        assertEquals(reason, rejection.message)
+        assertEquals(reason, fixture.unavailableAgentMessage())
+        val unconfirmed = localManagementFailure(rejection)
+        val revocation = revocationConfirmationFailure(mapOf("first" to unconfirmed))
+
+        fun visibleDetails(
+            failure: LocalManagementFailure,
+            pending: List<String>,
+        ): List<String> {
+            val page =
+                managementPageFailures(
+                    facts = ManagementState(failure = failure, pendingRevocations = pending),
+                    shizukuState = Result.failure(shizuku),
+                    authorizationFailure = null,
+                    workerRecoveryFailure = null,
+                )
+            return page.status.mapNotNull { it.details }
+        }
+
+        val numbered = "Credentials revoked; executor confirmation pending: first: $reason"
+        assertEquals(listOf(numbered), visibleDetails(revocation, listOf("first")))
+        assertEquals(listOf(reason, numbered), visibleDetails(revocation, listOf("first", "new")))
+        val mixed =
+            revocationConfirmationFailure(
+                linkedMapOf("first" to unconfirmed, "second" to LocalManagementFailure(details = "Executor is unavailable")),
+            )
+        assertEquals(
+            listOf(reason, "$numbered, second: Executor is unavailable"),
+            visibleDetails(mixed, listOf("first", "second")),
+        )
+        val network = LocalManagementFailure(details = "Network recovery failed")
+        val combined = combinedManagementFailure(listOf(network, revocation))
+        assertEquals(listOf(reason, "Network recovery failed; $numbered"), visibleDetails(combined, listOf("first")))
+    }
+
+    @Test fun failedShizukuHandoffNeverPublishesAnAttachmentOrReadsWorkerStatus() {
+        for (failure in failedShizukuHandoffs()) {
+            val fixture = Fixture(failure.binding)
+            fixture.connection.start()
+            fixture.binding.drain()
+            fixture.binding.calls
+                .single()
+                .onServiceConnected(fixture.component, failure.worker.binder)
+            assertEquals(0, fixture.attachments)
+            assertFalse(fixture.connection.isAttachedWorkerAlive())
+            assertNull(fixture.connection.readAttachedWorker())
+            assertTrue(fixture.unavailableAgentMessage().startsWith("Worker attachment rejected:"))
+            assertTrue(failure.worker.connectionCalls.all { it == "observeShizukuServer" })
+        }
+    }
+
+    @Test fun managementFailuresKeepTheirExplanationThroughBindingAndAttachmentContext() {
+        for (code in listOf("shizukuUnavailable", "shizukuPermission")) {
+            val bindingFailure = Rejected(code, "Local Shizuku state rejected binding")
+            val bindingFixture = Fixture()
+            bindingFixture.binding.failure = bindingFailure
+            bindingFixture.connection.start()
+            bindingFixture.binding.drain()
+            val observedBinding = requireNotNull(bindingFixture.connection.readManagementFailure())
+            assertEquals(R.string.management_shizuku_unavailable, observedBinding.messageResource)
+            assertEquals(bindingFailure.message, observedBinding.details)
+
+            val attachmentFailure = Rejected(code, "Local Shizuku state rejected server handoff")
+            val attachmentFixture = Fixture()
+            attachmentFixture.binding.serverFailure = attachmentFailure
+            attachmentFixture.connection.start()
+            attachmentFixture.binding.drain()
+            val worker = Worker("rejected-handoff")
+            attachmentFixture.binding.calls
+                .single()
+                .onServiceConnected(attachmentFixture.component, worker.binder)
+            val observedAttachment = requireNotNull(attachmentFixture.connection.readManagementFailure())
+            assertEquals(R.string.management_shizuku_unavailable, observedAttachment.messageResource)
+            assertEquals(
+                "Worker attachment rejected: ${attachmentFailure.message}; ask the user to use Refresh status on the device",
+                attachmentFixture.unavailableAgentMessage(),
+            )
+            assertEquals(
+                "Executor attachment rejected: ${attachmentFailure.message}; ask the user to use Refresh status on the device",
+                observedAttachment.details,
+            )
+        }
+    }
+
+    @Test fun attachmentRejectionNamesTheExecutorOnlyInAppAuthoredMessages() {
+        val agentReason = "Worker did not confirm observing the Shizuku server"
+        val localCheck =
+            Worker("unconfirmed-server").apply {
+                serverObservationReply = json("result" to json("observing" to false)).toString()
+            }
+        val remoteFailure =
+            Worker("rejected-server").apply {
+                serverObservationReply = json("error" to problem(Rejected("shizukuUnavailable", agentReason))).toString()
+            }
+        val appReason = "Executor did not confirm observing the Shizuku server"
+        for ((worker, expectedReason) in mapOf(localCheck to appReason, remoteFailure to agentReason)) {
+            val fixture = Fixture()
+            fixture.connection.start()
+            fixture.binding.drain()
+            fixture.binding.calls
+                .single()
+                .onServiceConnected(fixture.component, worker.binder)
+            val failure = requireNotNull(fixture.connection.readManagementFailure())
+            assertEquals(R.string.management_shizuku_unavailable, failure.messageResource)
+            assertEquals(
+                "Executor attachment rejected: $expectedReason; ask the user to use Refresh status on the device",
+                failure.details,
+            )
+            val rejected = assertThrows(Rejected::class.java) { fixture.connection.call(json()) }
+            assertEquals("workerUnavailable", rejected.code)
+            assertEquals("Worker attachment rejected: $agentReason; ask the user to use Refresh status on the device", rejected.message)
+        }
+    }
+
+    @Test fun failedExistingWorkerHandoffCannotBeBypassedByStatusObservation() {
+        for (failure in failedShizukuHandoffs()) {
+            val failures = mutableListOf<String>()
+            val observation =
+                ExistingWorkerObservation(
+                    failure.binding,
+                    Executor { error("A rejected Shizuku handoff dispatched Worker operations") },
+                    { _, _ -> error("A rejected Shizuku handoff published management state") },
+                    { _, observedFailure -> failures.add(requireNotNull(observedFailure.details)) },
+                    {},
+                )
+            observation.queryExistingWorker()
+            observation.onServiceConnected(ComponentName("androidctl", "WorkerService"), failure.worker.binder)
+            assertFalse(observation.connected)
+            observation.readStatus()
+            assertEquals(1, failures.size)
+            assertTrue(failure.worker.connectionCalls.all { it == "observeShizukuServer" })
+            assertEquals(0, failure.worker.recoveryCalls)
+            assertEquals(listOf(observation), failure.binding.unbound)
+            observation.close()
+            assertEquals(listOf(observation), failure.binding.unbound)
+        }
     }
 
     @Test fun pendingBindNotifiesOnceOutsideTheConnectionLockWithoutAnotherBind() {
         val fixture = Fixture()
         fixture.connection.start()
         fixture.binding.drain()
+        assertEquals("Executor is connecting; retry in a few seconds", fixture.connection.readManagementFailure()?.details)
+        val notAttached = assertThrows(Rejected::class.java) { fixture.connection.call(json()) }
+        assertEquals("Worker is connecting; retry in a few seconds", notAttached.message)
         var notifications = 0
         fixture.changed = {
             assertFalse(Thread.holdsLock(fixture.connection))
@@ -193,7 +631,10 @@ class WorkerConnectionTest {
         assertEquals(2, fixture.binding.calls.size)
         fixture.runTimersAt(205000L)
         assertEquals(2, fixture.binding.calls.size)
-        assertTrue(requireNotNull(fixture.connection.readFailure()).contains("after one automatic retry"))
+        fixture.assertUnavailable(
+            agent = "Worker binding timed out after one automatic retry; ask the user to use Refresh status on the device",
+            management = "Executor binding timed out after one automatic retry; ask the user to use Refresh status on the device",
+        )
     }
 
     @Test fun staleBindingCallbacksCannotAttachAfterTheTimeoutRetry() {
@@ -242,12 +683,13 @@ class WorkerConnectionTest {
 
     @Test fun failedBindingRequestDoesNotAutomaticallyRepeat() {
         val fixture = Fixture()
+        fixture.binding.existingVersion = -1
         fixture.binding.bindFailure = IllegalStateException("Bind request failed")
         fixture.connection.start()
         fixture.binding.drain()
         fixture.runTimersAt(35000L)
         assertEquals(1, fixture.binding.calls.size)
-        assertEquals("Bind request failed", fixture.connection.readFailure())
+        assertEquals("Bind request failed", fixture.unavailableAgentMessage())
     }
 
     @Test fun everyEligibleUnexpectedDeathQueuesOneBindAndNeverReplaysARequest() {
@@ -284,7 +726,10 @@ class WorkerConnectionTest {
             attempt.onServiceDisconnected(fixture.component)
             fixture.binding.drain()
             assertEquals(1, fixture.binding.calls.size)
-            assertTrue(requireNotNull(fixture.connection.readFailure()).contains("disconnected"))
+            fixture.assertUnavailable(
+                agent = "Worker disconnected; ask the user to use Refresh status on the device",
+                management = "Executor disconnected; ask the user to use Refresh status on the device",
+            )
         }
         val fixture = Fixture()
         val worker = Worker("mature")
@@ -295,7 +740,7 @@ class WorkerConnectionTest {
         attempt.onServiceDisconnected(fixture.component)
         fixture.binding.drain()
         assertEquals(1, fixture.binding.calls.size)
-        assertEquals("Start Shizuku", fixture.connection.readFailure())
+        assertEquals("Start Shizuku", fixture.connection.readManagementFailure()?.details)
         assertTrue(fixture.binding.queued.isEmpty())
     }
 
@@ -307,11 +752,15 @@ class WorkerConnectionTest {
                 val oldAttempt = fixture.start(worker)
                 fixture.now = 10000
                 if (disconnectDuringDestroy) worker.duringDestroy = { oldAttempt.onServiceDisconnected(fixture.component) }
-                if (force) fixture.connection.forceExecutor("old") else fixture.connection.stopExecutor()
-                val stopped = assertThrows(Rejected::class.java) { fixture.connection.call(json()) }
-                assertEquals("workerUnavailable", stopped.code)
-                assertTrue(stopped.message.contains("stopped on the device"))
+                val action = if (force) ExecutorExitAction.FORCE else ExecutorExitAction.STOP_IDLE
+                fixture.workerManagement.requestExit("old", action)
+                fixture.assertUnavailable(
+                    agent = "Worker stopped on the device; ask the user to use Refresh status on the device",
+                    management = "Executor stopped on the device; ask the user to use Refresh status on the device",
+                )
+                assertNull(fixture.connection.readManagementFailure())
                 oldAttempt.onServiceDisconnected(fixture.component)
+                assertNull(fixture.connection.readManagementFailure())
                 fixture.binding.drain()
                 assertEquals(1, fixture.binding.calls.size)
                 assertFalse(fixture.connection.isAttachedWorkerAlive())
@@ -337,7 +786,8 @@ class WorkerConnectionTest {
         val attempt = fixture.start(worker)
         fixture.now = 5001
         worker.prepareFailure = true
-        assertEquals("busy", assertThrows(Rejected::class.java) { fixture.connection.stopExecutor() }.code)
+        fixture.workerManagement.requestExit("busy", ExecutorExitAction.STOP_IDLE)
+        assertEquals(ExecutorExitState.BUSY, fixture.workerManagement.operation?.state)
         worker.die()
         attempt.onServiceDisconnected(fixture.component)
         assertEquals(1, fixture.binding.queued.size)
@@ -347,7 +797,7 @@ class WorkerConnectionTest {
         assertNull(fixture.connection.readAttachedWorker())
     }
 
-    @Test fun oldStopConfirmationPreservesANewerBindingsFailureAndRecoveryNotice() {
+    @Test fun oldStopConfirmationPreservesANewerExplicitBindingsFailure() {
         for (bindFails in listOf(false, true)) {
             val fixture = Fixture()
             val old = Worker("old")
@@ -356,38 +806,627 @@ class WorkerConnectionTest {
             old.duringPrepareStop = {
                 old.die()
                 initial.onServiceDisconnected(fixture.component)
-                if (bindFails) fixture.binding.bindFailure = IllegalStateException("New worker binding failed")
+                if (bindFails) {
+                    fixture.binding.existingVersion = -1
+                    fixture.binding.bindFailure = IllegalStateException("New worker binding failed")
+                }
+                fixture.connection.bind()
                 fixture.binding.drain()
                 assertEquals(2, fixture.binding.calls.size)
             }
 
-            fixture.connection.stopExecutor()
+            fixture.workerManagement.requestExit("old", ExecutorExitAction.STOP_IDLE)
 
             if (bindFails) {
-                assertEquals("New worker binding failed", fixture.connection.readFailure())
+                assertEquals("New worker binding failed", fixture.unavailableAgentMessage())
                 fixture.binding.bindFailure = null
                 fixture.connection.bind()
                 fixture.binding.drain()
             } else {
-                assertEquals("Worker is connecting; retry in a few seconds", fixture.connection.readFailure())
+                assertEquals("Worker is connecting; retry in a few seconds", fixture.unavailableAgentMessage())
             }
             fixture.connect(Worker("replacement"))
             val first = assertThrows(Rejected::class.java) { fixture.connection.call(json()) }
-            assertTrue(first.message.contains("old sessions, work displays and their tasks are invalidated"))
+            assertFalse(first.message.contains("exited unexpectedly"))
             assertFalse(assertThrows(Rejected::class.java) { fixture.connection.call(json()) }.message.contains("exited unexpectedly"))
         }
     }
 
-    @Test fun forceCanConfirmAnAlreadyDeadTargetWithoutStartingItAgain() {
+    @Test fun aNewGatewayAttachmentPublishesTheReplacementAfterThePreviousWorkerStopped() {
+        val fixture = Fixture()
+        val original = Worker("old")
+        fixture.start(original)
+        fixture.workerManagement.requestExit("old", ExecutorExitAction.FORCE)
+        assertEquals(ExecutorExitState.STOPPED, fixture.workerManagement.operation?.state)
+        fixture.connection.bind()
+        fixture.binding.drain()
+        fixture.connect(Worker("replacement"))
+        assertEquals("replacement", fixture.connection.readAttachedWorker()?.workerId)
+        assertEquals("replacement", fixture.workerManagement.attachedWorker?.workerId)
+        assertNull(fixture.workerManagement.operation)
+    }
+
+    @Test fun observedDeathConfirmsTheExitWithoutDispatchingAnotherExitRequest() {
         val fixture = Fixture()
         val worker = Worker("old")
         val attempt = fixture.start(worker)
-        fixture.now = 5001
         worker.die()
-        fixture.connection.forceExecutor("old")
+        assertEquals(ExecutorExitState.STOPPED, fixture.workerManagement.operation?.state)
+        assertNull(fixture.workerManagement.attachedWorker)
+        assertEquals(0, worker.prepareCalls)
+        assertEquals(0, worker.destroyCalls)
         attempt.onServiceDisconnected(fixture.component)
         fixture.binding.drain()
         assertEquals(1, fixture.binding.calls.size)
+    }
+
+    @Test fun stopAndForceEachDispatchOnlyTheirOwnExitEntry() {
+        val stopped = Fixture()
+        val stopWorker = Worker("stopped")
+        stopped.start(stopWorker)
+        stopped.workerManagement.requestExit("stopped", ExecutorExitAction.STOP_IDLE)
+        assertEquals(1, stopWorker.prepareCalls)
+        assertEquals(0, stopWorker.destroyCalls)
+
+        val forced = Fixture()
+        val forceWorker = Worker("forced")
+        forced.start(forceWorker)
+        forced.workerManagement.requestExit("forced", ExecutorExitAction.FORCE)
+        assertEquals(0, forceWorker.prepareCalls)
+        assertEquals(1, forceWorker.destroyCalls)
+    }
+
+    @Test fun aPendingExitDoesNotDispatchASecondActionAndABusyResultAllowsANewExplicitRequest() {
+        val fixture = Fixture()
+        val worker = Worker("overlap")
+        val attempt = fixture.start(worker)
+        fixture.now = 10000
+        worker.prepareFailure = true
+        worker.duringPrepareStop = { fixture.workerManagement.requestExit("overlap", ExecutorExitAction.FORCE) }
+        fixture.workerManagement.requestExit("overlap", ExecutorExitAction.STOP_IDLE)
+        assertEquals(ExecutorExitState.BUSY, fixture.workerManagement.operation?.state)
+        assertEquals(1, worker.prepareCalls)
+        assertEquals(0, worker.destroyCalls)
+        fixture.workerManagement.requestExit("overlap", ExecutorExitAction.FORCE)
+        assertEquals(1, worker.destroyCalls)
+        attempt.onServiceDisconnected(fixture.component)
+        fixture.binding.drain()
+        assertEquals(1, fixture.binding.calls.size)
+        assertFalse(fixture.connection.isAttachedWorkerAlive())
+    }
+
+    @Test fun existingWorkerObservationUnbindsBeforeRecoveryAndNeverStartsAWorker() {
+        val binding = Binding()
+        val operations = ArrayDeque<Runnable>()
+        val observations = mutableListOf<WorkerStatus?>()
+        val worker = Worker("existing")
+        val observation =
+            ExistingWorkerObservation(
+                binding,
+                Executor { operations.add(it) },
+                { _, status ->
+                    observations.add(status)
+                    emptyList()
+                },
+                { _, failure -> error(failure) },
+                {},
+            )
+        binding.mainExecutor.execute(observation::queryExistingWorker)
+        assertEquals(0, binding.peekCalls)
+        binding.drain()
+        assertEquals(1, binding.peekCalls)
+        observation.onServiceConnected(ComponentName("androidctl", "WorkerService"), worker.binder)
+        assertEquals(listOf(observation), binding.unbound)
+        assertSame(binding.shizukuServerBinder, worker.observedServer)
+        assertEquals(listOf("observeShizukuServer"), worker.connectionCalls)
+        assertEquals(0, worker.recoveryCalls)
+        operations.removeFirst().run()
+        binding.drain()
+        operations.removeFirst().run()
+        binding.drain()
+        assertEquals("existing", observations.single()?.workerId)
+        assertEquals(1, worker.recoveryCalls)
+        assertEquals(listOf("observeShizukuServer", "status", "recoverTaskVisibility"), worker.connectionCalls)
+
+        observation.readStatus()
+        operations.removeFirst().run()
+        binding.drain()
+        operations.removeFirst().run()
+        binding.drain()
+        assertEquals(1, worker.recoveryCalls)
+        assertEquals(2, observations.size)
+        observation.close()
+        assertEquals(listOf(observation), binding.unbound)
+    }
+
+    @Test fun missingAndClosedExistingQueriesDoNotCreateOrRecoverWorkers() {
+        val binding = Binding().apply { existingVersion = -1 }
+        val management =
+            WorkerManagement(
+                getString = managementTestStrings(),
+                scheduleTimeout = { _, _ -> },
+            )
+        val observations = mutableListOf<WorkerStatus?>()
+        val observation =
+            ExistingWorkerObservation(
+                binding,
+                Executor { error("No Worker operation should have been dispatched") },
+                { _, status ->
+                    observations.add(status)
+                    emptyList()
+                },
+                { _, failure -> error(failure) },
+                {},
+                workerManagement = management,
+            )
+        observation.queryExistingWorker()
+        assertTrue(management.executorNotRunning)
+        assertEquals(listOf<WorkerStatus?>(null), observations)
+        assertEquals(1, binding.peekCalls)
+        assertEquals(listOf(observation), binding.unbound)
+        observation.close()
+        val late = Worker("late")
+        observation.onServiceConnected(ComponentName("androidctl", "WorkerService"), late.binder)
+        assertEquals(0, late.recoveryCalls)
+        assertEquals(listOf(observation), binding.unbound)
+    }
+
+    @Test fun aSuccessfulLocalReadPublishedAfterObservedDeathCannotReattachOrNotifyAgain() {
+        val binding = Binding()
+        val operations = ArrayDeque<Runnable>()
+        val notifications = mutableListOf<ControllerNotificationContent>()
+        val management =
+            WorkerManagement(
+                getString = managementTestStrings(),
+                scheduleTimeout = { _, _ -> },
+                stopRequests = Executor(Runnable::run),
+                forceRequests = Executor(Runnable::run),
+                notifyExit = notifications::add,
+            )
+        val worker = Worker("old-local", version = "earlier-release")
+        var publications = 0
+        val observation =
+            ExistingWorkerObservation(
+                binding = binding,
+                operations = Executor { operations.add(it) },
+                received = { _, _ ->
+                    publications++
+                    emptyList()
+                },
+                failed = { _, failure -> error(failure) },
+                completed = {},
+                workerManagement = management,
+            )
+        observation.queryExistingWorker()
+        observation.onServiceConnected(ComponentName("androidctl", "WorkerService"), worker.binder)
+        operations.removeFirst().run()
+        binding.drain()
+        observation.readStatus()
+        operations.removeFirst().run()
+        management.requestExit("old-local", ExecutorExitAction.FORCE)
+        assertEquals(1, notifications.size)
+        binding.drain()
+        assertEquals(1, publications)
+        assertEquals(1, notifications.size)
+        assertEquals("AndroidCtl executor stopped", notifications.single().title)
+        assertEquals(ExecutorExitOrigin.REQUESTED, management.operation?.origin)
+        assertEquals(ExecutorExitState.STOPPED, management.operation?.state)
+        assertNull(management.attachedWorker)
+        observation.close()
+    }
+
+    @Test fun aSuccessfulOldLocalReadCannotReplaceTheNewWorkersAttachmentOrPendingExit() {
+        val binding = Binding()
+        val operations = ArrayDeque<Runnable>()
+        val exitRequests = ArrayDeque<Runnable>()
+        val management =
+            WorkerManagement(
+                getString = managementTestStrings(),
+                scheduleTimeout = { _, _ -> },
+                stopRequests = Executor { exitRequests.add(it) },
+            )
+        val original = Worker("old-local", version = "earlier-release")
+        var publications = 0
+        val observation =
+            ExistingWorkerObservation(
+                binding = binding,
+                operations = Executor { operations.add(it) },
+                received = { _, _ ->
+                    publications++
+                    emptyList()
+                },
+                failed = { _, failure -> error(failure) },
+                completed = {},
+                workerManagement = management,
+            )
+        observation.queryExistingWorker()
+        observation.onServiceConnected(ComponentName("androidctl", "WorkerService"), original.binder)
+        operations.removeFirst().run()
+        binding.drain()
+        val replacement = Worker("new-local")
+        management.acceptBoundWorker(
+            replacement.executor,
+            readWorkerObservation(replacement.executor),
+        ) { dispatchWorkerExit(replacement.executor, it) }
+        management.requestExit("new-local", ExecutorExitAction.STOP_IDLE)
+        val expectedOperation = management.operation
+        observation.readStatus()
+        operations.removeFirst().run()
+        binding.drain()
+        assertEquals(1, publications)
+        assertEquals("new-local", management.attachedWorker?.workerId)
+        assertSame(expectedOperation, management.operation)
+        assertEquals(ExecutorExitState.REQUESTED, management.operation?.state)
+        exitRequests.removeFirst().run()
+        observation.close()
+    }
+
+    @Test fun aFirstDiscoveryCanAttachTheNewWorkerAfterThePreviousWorkerDiedDuringItsRead() {
+        val binding = Binding()
+        val operations = ArrayDeque<Runnable>()
+        val management =
+            WorkerManagement(
+                getString = managementTestStrings(),
+                scheduleTimeout = { _, _ -> },
+            )
+        val original = Worker("old-local")
+        management.acceptBoundWorker(
+            original.executor,
+            readWorkerObservation(original.executor),
+        ) { dispatchWorkerExit(original.executor, it) }
+        val replacement = Worker("new-local", version = "earlier-release")
+        var publications = 0
+        val observation =
+            ExistingWorkerObservation(
+                binding = binding,
+                operations = Executor { operations.add(it) },
+                received = { _, _ ->
+                    publications++
+                    emptyList()
+                },
+                failed = { _, failure -> error(failure) },
+                completed = {},
+                workerManagement = management,
+            )
+        observation.queryExistingWorker()
+        observation.onServiceConnected(ComponentName("androidctl", "WorkerService"), replacement.binder)
+        operations.removeFirst().run()
+        original.die()
+        binding.drain()
+        assertEquals(1, publications)
+        assertEquals("new-local", management.attachedWorker?.workerId)
+        assertNull(management.operation)
+        observation.close()
+    }
+
+    @Test fun reopeningManagementWithAnUnreadableWorkerClearsCurrentFactsButKeepsTheLastSuccessfulExitFacts() {
+        val binding = Binding()
+        val notifications = mutableListOf<ControllerNotificationContent>()
+        val management =
+            WorkerManagement(
+                getString = managementTestStrings(),
+                scheduleTimeout = { _, _ -> },
+                notifyExit = notifications::add,
+            )
+        val worker = Worker("reopened-management")
+        val firstObservation =
+            ExistingWorkerObservation(
+                binding = binding,
+                operations = Executor(Runnable::run),
+                received = { _, _ -> emptyList() },
+                failed = { _, failure -> error(failure) },
+                completed = {},
+                workerManagement = management,
+            )
+        firstObservation.queryExistingWorker()
+        firstObservation.onServiceConnected(ComponentName("androidctl", "WorkerService"), worker.binder)
+        binding.drain()
+        assertFalse(requiresExecutorStopConfirmation(checkNotNull(management.attachedWorker?.status)))
+        firstObservation.close()
+
+        val failures = mutableListOf<String>()
+        val reopenedObservation =
+            ExistingWorkerObservation(
+                binding = binding,
+                operations = Executor(Runnable::run),
+                received = { _, _ -> error("An unreadable Worker must not publish a successful status") },
+                failed = { _, failure -> failures.add(requireNotNull(failure.details)) },
+                completed = {},
+                workerManagement = management,
+            )
+        worker.statusFailure = RemoteException()
+        reopenedObservation.queryExistingWorker()
+        reopenedObservation.onServiceConnected(ComponentName("androidctl", "WorkerService"), worker.binder)
+        binding.drain()
+
+        assertEquals(1, failures.size)
+        assertEquals("reopened-management", management.attachedWorker?.workerId)
+        assertNull(management.attachedWorker?.status)
+        assertFalse(management.executorNotRunning)
+        assertTrue(requiresExecutorStopConfirmation(management.attachedWorker?.status))
+        val strings = managementTestStrings()
+        val notification =
+            controllerNotificationContent(
+                executor = management.attachedWorker,
+                stoppedSession = null,
+                taskReturnMessages = emptyList(),
+                getString = strings,
+                executorNotRunning = management.executorNotRunning,
+            )
+        assertEquals(strings(R.string.controller_unavailable), notification.text)
+
+        worker.die()
+        // The last successful observation was known empty; clearing that history would emit an unknown-app reminder.
+        assertTrue(notifications.isEmpty())
+        reopenedObservation.close()
+    }
+
+    @Test fun aLateFailedReadFromReopenedManagementCannotClearAnotherWorkersCurrentStatus() {
+        val binding = Binding()
+        val management =
+            WorkerManagement(
+                getString = managementTestStrings(),
+                scheduleTimeout = { _, _ -> },
+            )
+        val original = Worker("previous-management-worker")
+        val firstObservation =
+            ExistingWorkerObservation(
+                binding = binding,
+                operations = Executor(Runnable::run),
+                received = { _, _ -> emptyList() },
+                failed = { _, failure -> error(failure) },
+                completed = {},
+                workerManagement = management,
+            )
+        firstObservation.queryExistingWorker()
+        firstObservation.onServiceConnected(ComponentName("androidctl", "WorkerService"), original.binder)
+        binding.drain()
+        firstObservation.close()
+
+        val failures = mutableListOf<String>()
+        val reopenedObservation =
+            ExistingWorkerObservation(
+                binding = binding,
+                operations = Executor(Runnable::run),
+                received = { _, _ -> error("An unreadable Worker must not publish a successful status") },
+                failed = { _, failure -> failures.add(requireNotNull(failure.details)) },
+                completed = {},
+                workerManagement = management,
+            )
+        original.statusFailure = RemoteException()
+        reopenedObservation.queryExistingWorker()
+        reopenedObservation.onServiceConnected(ComponentName("androidctl", "WorkerService"), original.binder)
+        val replacement = Worker("current-management-worker")
+        management.acceptBoundWorker(
+            replacement.executor,
+            readWorkerObservation(replacement.executor),
+        ) { dispatchWorkerExit(replacement.executor, it) }
+        val current = checkNotNull(management.attachedWorker)
+        binding.drain()
+
+        assertEquals(1, failures.size)
+        assertEquals(current, management.attachedWorker)
+        assertEquals("current-management-worker", management.attachedWorker?.workerId)
+        assertFalse(management.executorNotRunning)
+        reopenedObservation.close()
+    }
+
+    @Test fun existingWorkerAcknowledgementFollowsSuccessfulManagementPublication() {
+        val binding = Binding()
+        val operations = ArrayDeque<Runnable>()
+        val worker = Worker("existing")
+        var published = false
+        val observation =
+            ExistingWorkerObservation(
+                binding,
+                Executor { operations.add(it) },
+                { _, _ ->
+                    published = true
+                    listOf(17L)
+                },
+                { _, failure -> error(failure) },
+                {},
+            )
+        observation.queryExistingWorker()
+        observation.onServiceConnected(ComponentName("androidctl", "WorkerService"), worker.binder)
+        operations.removeFirst().run()
+        assertFalse(published)
+        assertTrue(worker.acknowledgedTerminals.isEmpty())
+        binding.drain()
+        assertTrue(published)
+        assertTrue(worker.acknowledgedTerminals.isEmpty())
+        operations.removeFirst().run()
+        binding.drain()
+        assertEquals("existing", worker.acknowledgedWorkerId)
+        assertEquals(listOf(17L), worker.acknowledgedTerminals)
+        observation.close()
+    }
+
+    @Test fun staleWorkerCannotReceiveATerminalAcknowledgement() {
+        val fixture = Fixture()
+        val worker = Worker("current")
+        fixture.start(worker)
+        val failure =
+            assertThrows(Rejected::class.java) {
+                fixture.connection.acknowledgeTaskReturnTerminal("old-worker", 17)
+            }
+        assertEquals("staleWorker", failure.code)
+        assertTrue(worker.acknowledgedTerminals.isEmpty())
+        fixture.connection.acknowledgeTaskReturnTerminal("current", 17)
+        assertEquals(listOf(17L), worker.acknowledgedTerminals)
+    }
+
+    @Test fun closingAnExistingObservationDropsAReadThatAlreadyReturned() {
+        val binding = Binding()
+        val operations = ArrayDeque<Runnable>()
+        val worker = Worker("existing")
+        val observation =
+            ExistingWorkerObservation(
+                binding,
+                Executor { operations.add(it) },
+                { _, _ -> error("An old Activity observation published state") },
+                { _, failure -> error(failure) },
+                {},
+            )
+        observation.queryExistingWorker()
+        observation.onServiceConnected(ComponentName("androidctl", "WorkerService"), worker.binder)
+        operations.removeFirst().run()
+        observation.close()
+        binding.drain()
+        assertTrue(operations.isEmpty())
+        assertTrue(worker.acknowledgedTerminals.isEmpty())
+        assertEquals(listOf(observation), binding.unbound)
+    }
+
+    @Test fun closingAnObservationBeforeItsDeferredGatewayHandoffDoesNotBind() {
+        val binding = Binding()
+        val observation =
+            ExistingWorkerObservation(
+                binding,
+                Executor { error("A closed Gateway handoff dispatched Worker operations") },
+                { _, _ -> error("A closed Gateway handoff published management state") },
+                { _, failure -> error(failure) },
+                {},
+            )
+        binding.mainExecutor.execute(observation::queryExistingWorker)
+        observation.close()
+        binding.drain()
+        assertEquals(0, binding.peekCalls)
+        assertTrue(binding.calls.isEmpty())
+        assertTrue(binding.unbound.isEmpty())
+    }
+
+    @Test fun aDeferredGatewayHandoffReportsQueryFailureAndRemovesItsBinding() {
+        val binding = Binding().apply { peekFailure = IllegalStateException("Existing Worker query failed") }
+        val failures = mutableListOf<String>()
+        val observation =
+            ExistingWorkerObservation(
+                binding,
+                Executor { error("A failed Gateway handoff dispatched Worker operations") },
+                { _, _ -> error("A failed Gateway handoff published management state") },
+                { _, failure -> failures.add(requireNotNull(failure.details)) },
+                {},
+            )
+        binding.mainExecutor.execute(observation::queryExistingWorker)
+        binding.drain()
+        assertEquals(listOf("Existing Worker query failed"), failures)
+        assertEquals(1, binding.peekCalls)
+        assertEquals(listOf(observation), binding.unbound)
+        observation.onServiceConnected(ComponentName("androidctl", "WorkerService"), Worker("late").binder)
+        assertEquals(listOf(observation), binding.unbound)
+    }
+
+    @Test fun existingObservationKeepsRejectingAnUntrustedUid() {
+        val rejectedWorkers =
+            listOf(
+                Worker("root-mode", uid = 0),
+            )
+        for (worker in rejectedWorkers) {
+            val binding = Binding()
+            val operations = ArrayDeque<Runnable>()
+            val failures = mutableListOf<String>()
+            val observation =
+                ExistingWorkerObservation(
+                    binding,
+                    Executor { operations.add(it) },
+                    { _, _ -> error("An unverified worker published management state") },
+                    { _, failure -> failures.add(requireNotNull(failure.details)) },
+                    {},
+                )
+            observation.queryExistingWorker()
+            observation.onServiceConnected(ComponentName("androidctl", "WorkerService"), worker.binder)
+            operations.removeFirst().run()
+            binding.drain()
+            observation.readStatus()
+            operations.removeFirst().run()
+            binding.drain()
+            assertEquals(2, failures.size)
+            assertTrue(failures.all { it == "Executor release or identity differs; stop the old executor first" })
+            assertEquals(0, worker.recoveryCalls)
+            assertTrue(worker.acknowledgedTerminals.isEmpty())
+            observation.close()
+        }
+    }
+
+    @Test fun anOlderReleaseCanBeObservedAndStoppedWithoutRecoveringOrAcknowledgingIt() {
+        for (action in ExecutorExitAction.entries) {
+            val worker = Worker("old-release", version = "earlier-release")
+            val binding = Binding()
+            val operations = ArrayDeque<Runnable>()
+            val management =
+                WorkerManagement(
+                    getString = managementTestStrings(),
+                    scheduleTimeout = { _, _ -> },
+                    stopRequests = Executor(Runnable::run),
+                    forceRequests = Executor(Runnable::run),
+                )
+            val observations = mutableListOf<WorkerStatus?>()
+            val observation =
+                ExistingWorkerObservation(
+                    binding = binding,
+                    operations = Executor { operations.add(it) },
+                    received = { _, status ->
+                        observations.add(status)
+                        emptyList()
+                    },
+                    failed = { _, failure -> error(failure) },
+                    completed = {},
+                    workerManagement = management,
+                )
+            observation.queryExistingWorker()
+            observation.onServiceConnected(ComponentName("androidctl", "WorkerService"), worker.binder)
+            operations.removeFirst().run()
+            binding.drain()
+            assertEquals(listOf<WorkerStatus?>(null), observations)
+            assertEquals("old-release", management.attachedWorker?.workerId)
+            assertEquals("earlier-release", management.attachedWorker?.version)
+            management.requestExit("old-release", action)
+            assertEquals(ExecutorExitState.STOPPED, management.operation?.state)
+            assertEquals(0, worker.recoveryCalls)
+            assertTrue(worker.acknowledgedTerminals.isEmpty())
+            assertEquals(if (action == ExecutorExitAction.STOP_IDLE) 1 else 0, worker.prepareCalls)
+            assertEquals(if (action == ExecutorExitAction.FORCE) 1 else 0, worker.destroyCalls)
+            observation.close()
+        }
+    }
+
+    @Test fun failedManagementPublicationDoesNotAcknowledgeTheTerminal() {
+        val binding = Binding()
+        val operations = ArrayDeque<Runnable>()
+        val failures = mutableListOf<String>()
+        val worker = Worker("existing")
+        val observation =
+            ExistingWorkerObservation(
+                binding,
+                Executor { operations.add(it) },
+                { _, _ -> error("Terminal notification could not be published") },
+                { _, failure -> failures.add(requireNotNull(failure.details)) },
+                {},
+            )
+        observation.queryExistingWorker()
+        observation.onServiceConnected(ComponentName("androidctl", "WorkerService"), worker.binder)
+        operations.removeFirst().run()
+        binding.drain()
+        assertEquals(listOf("Terminal notification could not be published"), failures)
+        assertTrue(operations.isEmpty())
+        assertTrue(worker.acknowledgedTerminals.isEmpty())
+        observation.close()
+    }
+
+    @Test fun closingAnExistingQueryDropsItsLateBinderWithoutAnotherUnbind() {
+        val binding = Binding()
+        val observation =
+            ExistingWorkerObservation(
+                binding,
+                Executor { error("Closed observation dispatched work") },
+                { _, _ -> error("Closed observation published state") },
+                { _, failure -> error(failure) },
+                {},
+            )
+        observation.queryExistingWorker()
+        observation.close()
+        observation.onServiceConnected(ComponentName("androidctl", "WorkerService"), Worker("late").binder)
+        assertEquals(listOf(observation), binding.unbound)
     }
 
     @Test fun eitherNeedsSessionShapeReceivesOneRecoveryNoticeWithoutAnEmptyReasonPrefix() {
@@ -457,10 +1496,14 @@ class WorkerConnectionTest {
                 fixture.binding.drain()
                 assertEquals(expectedBinds, fixture.binding.calls.size)
                 if (expectedBinds == 2) {
-                    val error = assertThrows(Rejected::class.java) { fixture.connection.call(json()) }
-                    assertEquals("workerUnavailable", error.code)
-                    assertTrue(error.message.contains("within 60 seconds"))
-                    assertTrue(error.message.contains("Refresh status"))
+                    fixture.assertUnavailable(
+                        agent =
+                            "Worker exited again within 60 seconds of an automatic reconnection; " +
+                                "it will not reconnect automatically; ask the user to use Refresh status on the device",
+                        management =
+                            "Executor exited again within 60 seconds of an automatic reconnection; " +
+                                "it will not reconnect automatically; ask the user to use Refresh status on the device",
+                    )
                 }
             }
         }
@@ -516,7 +1559,7 @@ class WorkerConnectionTest {
                 fixture.binding.drain()
                 assertEquals(2, fixture.binding.calls.size)
                 fixture.now = 10002
-                assertTrue(requireNotNull(fixture.connection.readFailure()).contains("timed out"))
+                assertTrue(fixture.unavailableAgentMessage().contains("timed out"))
                 val manual = Worker("manual")
                 val attempt = fixture.connect(manual)
                 fixture.now += 5001
@@ -537,7 +1580,10 @@ class WorkerConnectionTest {
         assertTrue(initial.message.contains("retry in a few seconds"))
         assertFalse(initial.message.contains("Refresh"))
         fixture.now = 5001
-        assertTrue(assertThrows(Rejected::class.java) { fixture.connection.call(json()) }.message.contains("timed out"))
+        fixture.assertUnavailable(
+            agent = "Worker binding timed out; one automatic retry is scheduled 35 seconds after the binding request",
+            management = "Executor binding timed out; one automatic retry is scheduled 35 seconds after the binding request",
+        )
         val first = Worker("first")
         val attempt = fixture.connect(first)
         fixture.now += 5001
@@ -560,7 +1606,7 @@ class WorkerConnectionTest {
             fixture.binding.failure = Rejected("shizukuUnavailable", "Start Shizuku")
             initial.onServiceDisconnected(fixture.component)
             fixture.binding.drain()
-            assertEquals("Start Shizuku", fixture.connection.readFailure())
+            assertEquals("Start Shizuku", fixture.connection.readManagementFailure()?.details)
             fixture.binding.failure = null
             if (ready) fixture.binding.ready() else fixture.connection.bind()
             fixture.binding.drain()
@@ -595,7 +1641,7 @@ class WorkerConnectionTest {
         initial.onServiceDisconnected(fixture.component)
         fixture.binding.drain()
         fixture.connect(Worker("recovered"))
-        fixture.connection.stopExecutor()
+        fixture.workerManagement.requestExit("recovered", ExecutorExitAction.STOP_IDLE)
         fixture.connection.bind()
         fixture.binding.drain()
         fixture.connect(Worker("manual"))

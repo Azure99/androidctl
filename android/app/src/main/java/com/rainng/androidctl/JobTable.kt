@@ -27,7 +27,11 @@ internal class JobTable<T : Job>(
         owner: SessionOwner,
         id: String,
     ): T {
-        val job: T = items[id] ?: throw Rejected("jobUnavailable", "$label is not retained in this worker")
+        val job: T =
+            items[id] ?: throw Rejected(
+                "jobUnavailable",
+                "$label is unavailable in this Worker; the Worker may have been replaced.",
+            )
         if (!job.owner.sameSession(owner)) throw Rejected("jobOwner", "$label belongs to another pairing/session")
         return job
     }

@@ -44,7 +44,7 @@ internal class NetworkGateway(
     @Volatile var state = GatewayState.STARTING
         private set
 
-    @Volatile var failure: String? = null
+    @Volatile var failure: LocalManagementFailure? = null
         private set
     private var closingFailure: String? = null
     private val server =
@@ -165,7 +165,7 @@ internal class NetworkGateway(
                 if (socket == null) {
                     synchronized(channelGate) {
                         if (stopping) return
-                        failure = message(error)
+                        failure = gatewayListenerFailure(error, stateBeforeFailure = state)
                         state = GatewayState.FAILED
                     }
                     changed()
@@ -216,7 +216,14 @@ internal class NetworkGateway(
 
     fun start() {
         synchronized(channelGate) {
-            if (!stopping) selectorThread.start()
+            if (stopping) return
+            try {
+                selectorThread.start()
+            } catch (error: Exception) {
+                failure = gatewayListenerFailure(error, stateBeforeFailure = GatewayState.STARTING)
+                state = GatewayState.FAILED
+                throw error
+            }
         }
     }
 
@@ -422,13 +429,13 @@ internal class NetworkGateway(
                     failure = null
                     state = GatewayState.STOPPED
                 } else {
-                    failure = "${errors.joinToString("; ")}; use Refresh status after work ends"
+                    failure = LocalManagementFailure(details = "${errors.joinToString("; ")}; use Refresh status after work ends")
                     state = GatewayState.FAILED
                 }
                 failure
             }
         changed()
-        if (stopError != null) throw Rejected("gatewayStopping", stopError)
+        if (stopError != null) throw Rejected("gatewayStopping", requireNotNull(stopError.details))
     }
 
     companion object {

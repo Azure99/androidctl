@@ -146,7 +146,6 @@
   {"code": "workDisplayEmpty", "category": "openApp"},
   {"code": "workerBusy", "category": "internal"},
   {"code": "workerDirectory", "category": "internal"},
-  {"code": "workerExitUnconfirmed", "category": "internal"},
   {"code": "workerFailure", "category": "report"},
   {"code": "workerLockChanged", "category": "user"},
   {"code": "workerUnavailable", "category": "user"},

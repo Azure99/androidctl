@@ -27,15 +27,22 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import rikka.shizuku.Shizuku
 import java.io.IOException
+import java.lang.ref.WeakReference
 import java.net.Inet6Address
 import java.net.InetAddress
 import java.net.NetworkInterface
 
 class MainActivity : ComponentActivity() {
     private val statusHandler = Handler(Looper.getMainLooper())
+    private val existingWorkerOperations = NetworkGateway.pool("activity-worker", 1)
+    private val taskReturnNotifications by lazy { TaskReturnNotifications(this) }
+    private val workerManagement by lazy { WorkerManagement.get(this) }
+    private var existingWorkerObservation: ExistingWorkerObservation? = null
+    private var workerRecoveryError by mutableStateOf<LocalManagementFailure?>(null)
+    private val observeExistingWorker = Runnable { existingWorkerObservation?.readStatus() }
     private var batteryExempt by mutableStateOf<Boolean?>(null)
     private var browserSupportEnabled by mutableStateOf<Result<Boolean>?>(null)
-    private var shizukuState by mutableStateOf("")
+    private var shizukuState by mutableStateOf<Result<String>>(Result.success(""))
     private var pairingDisplay by mutableStateOf<PairingDisplay?>(null)
     private var localPairs: Result<List<PairingSummary>> by mutableStateOf(Result.success(emptyList()))
     private var candidateAddresses by mutableStateOf<List<String>>(emptyList())
@@ -51,11 +58,80 @@ class MainActivity : ComponentActivity() {
         super.onResume()
         batteryExempt = getSystemService(PowerManager::class.java).isIgnoringBatteryOptimizations(packageName)
         statusHandler.post(pollStatus)
+        observeOpenedManagement()
     }
 
     override fun onPause() {
         statusHandler.removeCallbacks(pollStatus)
+        try {
+            closeExistingWorkerObservation()
+        } catch (failure: Exception) {
+            workerRecoveryError = LocalManagementFailure(details = message(failure))
+        }
         super.onPause()
+    }
+
+    override fun onDestroy() {
+        existingWorkerOperations.queue.clear()
+        existingWorkerOperations.shutdown()
+        super.onDestroy()
+    }
+
+    private fun observeOpenedManagement(request: ExistingWorkerRequest = ExistingWorkerRequest.OBSERVE) {
+        try {
+            closeExistingWorkerObservation()
+            workerRecoveryError = null
+            val observation =
+                ExistingWorkerObservation(
+                    binding = ShizukuWorkerBinding(this),
+                    operations = existingWorkerOperations,
+                    received = { source, status ->
+                        if (existingWorkerObservation !== source) {
+                            emptyList()
+                        } else {
+                            workerRecoveryError = null
+                            status?.let(taskReturnNotifications::publishTerminals).orEmpty()
+                        }
+                    },
+                    failed = { source, failure ->
+                        if (existingWorkerObservation === source) workerRecoveryError = failure
+                    },
+                    completed = { source ->
+                        if (existingWorkerObservation === source && source.connected) {
+                            statusHandler.postDelayed(observeExistingWorker, STATUS_REFRESH_MS)
+                        }
+                    },
+                    workerManagement = workerManagement,
+                )
+            existingWorkerObservation = observation
+            val gateway = GatewayService.current
+            if (gateway == null) {
+                observation.queryExistingWorker(request)
+            } else {
+                val observerReference = WeakReference(observation)
+                gateway.recoverTaskVisibility(afterGatewayDetached = { observerReference.get()?.queryExistingWorker(request) })
+            }
+        } catch (failure: Exception) {
+            workerRecoveryError = localManagementFailure(failure)
+            try {
+                closeExistingWorkerObservation()
+            } catch (cleanup: Exception) {
+                workerRecoveryError = localManagementFailure(failure, details = "${message(failure)}; ${message(cleanup)}")
+            }
+        }
+    }
+
+    private fun closeExistingWorkerObservation() {
+        statusHandler.removeCallbacks(observeExistingWorker)
+        val observation = existingWorkerObservation ?: return
+        existingWorkerObservation = null
+        try {
+            observation.close()
+        } catch (failure: Exception) {
+            // Keep the inactive resource handle so a later explicit action can finish removing its binding.
+            existingWorkerObservation = observation
+            throw failure
+        }
     }
 
     // Local management remains visible when the Gateway service is absent.
@@ -64,17 +140,12 @@ class MainActivity : ComponentActivity() {
         pairingDisplay = runCatching { Pairings.get(this).display() }.getOrNull()
         localPairs = runCatching { Pairings.get(this).list() }
         shizukuState =
-            try {
+            runCatching {
                 requireShellShizuku()
-                getString(
-                    if (Shizuku.checkSelfPermission() == PackageManager.PERMISSION_GRANTED) {
-                        R.string.shizuku_authorized
-                    } else {
-                        R.string.shizuku_unauthorized
-                    },
-                )
-            } catch (failure: Exception) {
-                "Shizuku: ${message(failure)}"
+                if (Shizuku.checkSelfPermission() != PackageManager.PERMISSION_GRANTED) {
+                    throw Rejected("shizukuPermission", "Authorize AndroidCtl in Shizuku")
+                }
+                getString(R.string.shizuku_authorized)
             }
         candidateAddresses = readCandidateEndpoints()
     }
@@ -90,6 +161,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        deleteLegacyDeviceConnectionChannel(this)
         window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
         val bars = SystemBarStyle.light(android.graphics.Color.TRANSPARENT, android.graphics.Color.TRANSPARENT)
         enableEdgeToEdge(statusBarStyle = bars, navigationBarStyle = bars)
@@ -102,7 +174,7 @@ class MainActivity : ComponentActivity() {
         val facts by GatewayService.status.collectAsState()
         val notification = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { }
         var material by rememberSaveable { mutableStateOf("") }
-        var exportMessage by remember { mutableStateOf<String?>(null) }
+        var exportMessage by remember { mutableStateOf<Result<String>?>(null) }
         val save =
             rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/x-pem-file")) { uri ->
                 try {
@@ -112,7 +184,8 @@ class MainActivity : ComponentActivity() {
                 }
             }
         ManagementScreen(
-            facts = facts,
+            facts = facts.withObservedWorker(workerManagement.attachedWorker),
+            workerManagement = workerManagement,
             readings =
                 LocalManagementReadings(
                     batteryExempt = batteryExempt,
@@ -121,6 +194,8 @@ class MainActivity : ComponentActivity() {
                     pairingDisplay = pairingDisplay,
                     pairs = localPairs,
                     candidateAddresses = candidateAddresses,
+                    workerRecoveryError =
+                        workerRecoveryError.takeUnless { workerManagement.executorNotRunning },
                 ),
             exportMessage = exportMessage,
             onGatewayEnabled = { enabled ->
@@ -130,9 +205,9 @@ class MainActivity : ComponentActivity() {
             onRefresh = ::refreshManagement,
             onBatterySettings = ::openBatterySettings,
             onBrowserSettings = ::openBrowserSettings,
-            onReleaseSession = { workerId, leaseId -> GatewayService.current?.releaseSession(workerId, leaseId) },
-            onStopExecutor = { GatewayService.current?.stopExecutor() },
-            onForceExecutor = ::forceExecutor,
+            onReleaseSession = ::releaseGatewaySession,
+            onStopExecutor = { requestExecutorExit(it, ExecutorExitAction.STOP_IDLE) },
+            onForceExecutor = { requestExecutorExit(it, ExecutorExitAction.FORCE) },
             onOpenPairingWindow = ::openPairingWindow,
             onClosePairingWindow = ::closePairingWindow,
             onRevokePairing = ::revokePairing,
@@ -152,6 +227,12 @@ class MainActivity : ComponentActivity() {
         requestNotifications: () -> Unit,
     ) {
         if (enabled) {
+            try {
+                closeExistingWorkerObservation()
+            } catch (failure: Exception) {
+                workerRecoveryError = LocalManagementFailure(details = message(failure))
+                return
+            }
             requestNotifications()
             startForegroundService(Intent(this, GatewayService::class.java))
         } else {
@@ -159,18 +240,19 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    private fun requestAuthorization(): String? =
+    private fun requestAuthorization(): LocalManagementFailure? =
         try {
             requireShellShizuku()
             Shizuku.requestPermission(0)
             null
         } catch (error: Exception) {
-            message(error)
+            localManagementFailure(error)
         }
 
     private fun refreshManagement() {
         refreshLocalManagementState()
-        GatewayService.current?.refreshAndRecover()
+        val gateway = GatewayService.current
+        if (gateway == null) observeOpenedManagement(ExistingWorkerRequest.START_IF_MISSING) else gateway.refreshAndRecover()
     }
 
     private fun openBatterySettings(): String? =
@@ -186,15 +268,33 @@ class MainActivity : ComponentActivity() {
             startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
             null
         } catch (error: Exception) {
-            getString(R.string.browser_settings_failed, message(error))
+            message(error)
         }
 
-    private fun forceExecutor(
+    private fun requestExecutorExit(
         workerId: String,
-        report: (String) -> Unit,
+        action: ExecutorExitAction,
     ) {
-        GatewayService.current?.forceExecutor(workerId) {
-            runOnUiThread { report(getString(R.string.force_executor_done)) }
+        try {
+            workerManagement.requestExit(workerId, action)
+        } catch (failure: Exception) {
+            workerRecoveryError = executorExitRequestFailure(failure)
+        }
+    }
+
+    private fun releaseGatewaySession(
+        workerId: String,
+        leaseId: Long,
+    ) {
+        val gateway = GatewayService.current
+        if (gateway == null) {
+            workerRecoveryError = LocalManagementFailure(messageResource = R.string.session_release_gateway_unavailable)
+            return
+        }
+        try {
+            gateway.releaseSession(workerId, leaseId)
+        } catch (failure: Exception) {
+            workerRecoveryError = LocalManagementFailure(details = message(failure))
         }
     }
 
@@ -203,8 +303,8 @@ class MainActivity : ComponentActivity() {
     }
 
     // A failed local credential write must not claim revocation.
-    private fun revokePairing(id: String): String =
-        try {
+    private fun revokePairing(id: String): Result<Unit> =
+        runCatching {
             val service = GatewayService.current
             if (service != null) {
                 service.revoke(id)
@@ -212,9 +312,6 @@ class MainActivity : ComponentActivity() {
                 Pairings.get(this).revoke(id)
             }
             refreshLocalManagementState()
-            getString(R.string.pairing_revoked)
-        } catch (error: Exception) {
-            rootCause(error).toString()
         }
 
     private fun closePairingWindow() {
@@ -232,8 +329,8 @@ class MainActivity : ComponentActivity() {
     private fun writeCertificate(
         uri: Uri?,
         material: String,
-    ): String =
-        try {
+    ): Result<String> =
+        runCatching {
             if (uri == null) {
                 getString(R.string.certificate_export_cancelled)
             } else {
@@ -241,8 +338,6 @@ class MainActivity : ComponentActivity() {
                     ?: throw IOException(getString(R.string.certificate_export_unavailable))
                 getString(R.string.certificate_export_saved)
             }
-        } catch (error: Exception) {
-            getString(R.string.certificate_export_failed, rootCause(error).toString())
         }
 
     private companion object {
@@ -253,10 +348,11 @@ class MainActivity : ComponentActivity() {
 internal data class LocalManagementReadings(
     val batteryExempt: Boolean?,
     val browserSupportEnabled: Result<Boolean>?,
-    val shizukuState: String,
+    val shizukuState: Result<String>,
     val pairingDisplay: PairingDisplay?,
     val pairs: Result<List<PairingSummary>>,
     val candidateAddresses: List<String>,
+    val workerRecoveryError: LocalManagementFailure? = null,
 )
 
 internal fun candidateEndpoints(addresses: List<InetAddress>): List<String> =

@@ -38,7 +38,12 @@ class JobTableTest {
         sessions.revoke(owner.pairing)
         assertEquals("revoked", assertThrows(Rejected::class.java) { sessions.requireAuthorized(owner) }.code)
         assertSame(job, table.find(owner, "j"))
-        assertEquals("jobUnavailable", assertThrows(Rejected::class.java) { table.find(owner, "missing") }.code)
+        val missing = assertThrows(Rejected::class.java) { table.find(owner, "missing") }
+        assertEquals("jobUnavailable", missing.code)
+        assertEquals(
+            "Job is unavailable in this Worker; the Worker may have been replaced.",
+            missing.message,
+        )
     }
 
     @Test fun retentionNeverEvictsLiveJobsAndFailedStartupLeavesNoJob() {
