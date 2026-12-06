@@ -14,6 +14,7 @@ internal object WorkTaskContractSamples {
             borrowedResult(),
             protectionResult(),
             departureResult(),
+            initialReturnStatusResult(),
             pendingStatusResult(),
             pendingOpenResult(),
             terminalStatusResult(),
@@ -23,6 +24,17 @@ internal object WorkTaskContractSamples {
             sessionProtectionResult(listenerFailure = null),
             sessionProtectionResult(SecurityException("Fixture listener registration refused")),
         )
+
+    private fun initialReturnStatusResult(): JSONObject {
+        val fixture = ControllerNotificationTest.InitialReturnFixture()
+        try {
+            fixture.stop()
+            return sample("task-return-initial-status", "status", json(), outcome("status", data = fixture.statusData()))
+        } finally {
+            fixture.finishInitialAttempt()
+            fixture.close()
+        }
+    }
 
     private fun sessionProtectionResult(listenerFailure: Exception?): JSONObject =
         sample(

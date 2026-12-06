@@ -5,8 +5,10 @@ and complete responses from the Kotlin producers described below.
 
 `reason-codes.json` registers each reason code with a next-action category.
 Categories are `done`, `adjust`, `observe`, `alternative`,
-`retry`, `prepare`, `user`, `verify`, `report` and `internal`; `internal` also covers
-management-only and diagnostic uses. The registration test compares literal and
+`retry`, `prepare`, `openApp`, `user`, `verify`, `report` and `internal`.
+`openApp` prompts the caller to open an app only when no task has left the
+work display. `internal` also covers management-only and diagnostic uses.
+The registration test compares literal and
 explicitly handled dynamic source producers with the table in both directions. It checks registration, rather than
 runtime coverage or whether two next steps mean the same thing. Review must
 decide that semantic question: reuse an existing code when the next command is
@@ -53,6 +55,43 @@ steps with their known and unknown outcomes. These samples do not simulate platf
 dispatch or platform sampling. Wait responses use the production `UiWait` result
 owner with real `UiDelivery` published-baseline admission and supplied trees.
 The scroll failure uses `UiRun.failure` after the real route and budget checks.
+
+Task lifecycle samples in `actionResults` exercise `WorkTaskController` with a
+fixture platform. They cover borrowing, observed and call-returned completion,
+a return that remains hidden, main-screen protection, and departure from the work
+display. Python preserves each task's `origin`, `handledAs`, destination and
+confirmation evidence in the default output. `callReturned` is a completed return
+based on a successful unhide call followed by an observation on main; the output
+states that the system does not provide independent hidden-state confirmation.
+Failed returns keep their `returnError` and omit successful confirmation evidence.
+
+The same producers cover the retained task-return schedule, the dedicated
+`taskReturnPending` session refusal, final task outcomes after releasing the work
+display, and a successful new session carrying an unresolved visibility warning.
+Python renders approximate retry and final-handling times using the sampled
+device elapsed/epoch clock pair, and preserves the producer's visibility warning.
+Retained work-display status includes `initialAttemptCompleted`. It remains false
+while the initial return operation is queued or running, and becomes true after
+the controller publishes that operation's result. A caller timing out while
+waiting does not complete the operation. The App and Python show the current
+return work without retry or final-handling promises until this fact is true;
+unfinished tasks then use the existing retry schedule. Both phases have producer
+samples in the shared fixture.
+Active work-display rows omit `state`; rows whose authorization ended carry
+`authorizationEnded: true` and `state`. The `finalHandlings` array is always present:
+it is empty before final handling records are created and contains those records afterward.
+Final-handling task rows preserve `handledAsBeforeFinalHandling` beside
+`displayIdBeforeFinalHandling` to describe the role selected for that action.
+Current `handledAs` still reflects user protection after a task reaches main;
+visibility on main does not establish that an Agent page was closed.
+Task rows include `appName` when available. When task listener registration fails
+and task origin cannot be established, the sample reports an `unknown` origin
+handled as a user task and returned to main. Work-display session-open samples
+report the completed listener registration through `mainProtection`: successful
+registration uses `eventDriven`, while `commandOnly` carries the command-duration
+protection limit in `message`. Python preserves this object and prints the limit.
+A separate package-start sample covers the new-task action. JVM launch tests
+verify `FLAG_ACTIVITY_MULTIPLE_TASK` directly when the narrow launch conditions apply.
 
 The fixture also records `OutputStore` metadata and bounded chunks for both shell
 streams, consumed by Python's `JobClient.output`, plus `fileFailures` results

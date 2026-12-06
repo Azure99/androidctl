@@ -181,6 +181,7 @@ WORK_TASK_ACTIONS = {
     "click-task-left-work-display",
 }
 TASK_RETURN_STATUS_ACTIONS = {
+    "task-return-initial-status",
     "task-return-pending-status",
     "task-return-terminal-status",
 }
@@ -1599,7 +1600,15 @@ def test_task_return_status_wire_preserves_schedule_terminal_and_visibility_fact
         assert parse_result_line(text, include_details=True)[field] == data[field]
     assert isinstance(data["sampledAtElapsedMs"], int)
     assert isinstance(data["sampledAtEpochMs"], int)
-    if name == "task-return-pending-status":
+    if name == "task-return-initial-status":
+        assert data["finalHandlings"] == []
+        display = data["workDisplays"][0]
+        assert display["initialAttemptCompleted"] is False
+        assert display["taskResults"][0]["returnConfirmed"] is False
+        assert "task return is in progress" in text
+        assert "next return attempt at about" not in text
+        assert "final handling at about" not in text
+    elif name == "task-return-pending-status":
         assert data["finalHandlings"] == []
         display = data["workDisplays"][0]
         assert display["initialAttemptCompleted"] is True

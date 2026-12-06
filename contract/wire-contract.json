@@ -5635,6 +5635,53 @@
           "workDisplays": [{
             "taskResults": [{
               "returnConfirmed": false,
+              "package": "fixture.notes",
+              "appName": "Notes",
+              "origin": "created",
+              "destination": "onWorkDisplay",
+              "lastDisplayId": 7,
+              "handledAs": "agent",
+              "userId": 0,
+              "taskId": 30
+            }],
+            "nextRetryAtElapsedMs": 10000,
+            "initialAttemptCompleted": false,
+            "mainProtection": {
+              "mode": "eventDriven",
+              "listenerError": null,
+              "returned": []
+            },
+            "state": "partial",
+            "displayId": 7,
+            "authorizationEnded": true,
+            "finalHandlingAtElapsedMs": 300000
+          }],
+          "mainProtection": {
+            "mode": "eventDriven",
+            "listenerError": null,
+            "returned": []
+          },
+          "sampledAtElapsedMs": 0,
+          "sampledAtEpochMs": 0
+        },
+        "command": "status"
+      },
+      "name": "task-return-initial-status"
+    },
+    {
+      "request": {
+        "args": {},
+        "command": "status"
+      },
+      "response": {
+        "result": "done",
+        "reason": null,
+        "data": {
+          "finalHandlings": [],
+          "taskVisibilityWarning": null,
+          "workDisplays": [{
+            "taskResults": [{
+              "returnConfirmed": false,
               "returnError": {
                 "code": "workerFailure",
                 "message": "Fixture refused task return"
