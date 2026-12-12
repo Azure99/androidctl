@@ -876,10 +876,7 @@ def test_depth_and_interactive_report_omissions_without_inventing_refs():
         item.attributes for item, _ in ui_view.walk(viewed) if item.role == "omission"
     ]
     assert sum(value["nodes"] for value in omissions) == 3
-    assert all(
-        "ref" not in value and value["read"] == "snapshot --cached"
-        for value in omissions
-    )
+    assert omissions == [{"nodes": 3}]
     viewed = ui_view.reading_view(projected, depth=0)
     assert [item.key for item, _ in ui_view.walk(viewed) if item.key] == [
         "root",
@@ -1209,17 +1206,7 @@ def test_narrow_unread_edge_windows_are_summarized_but_full_inventory_is_availab
     )
     sample = observation(raw)
     compact = ui_view.screen(sample, [])
-    edge = next(
-        record.attributes for record in compact if record.role == "edge-windows"
-    )
-    assert edge == {
-        "count": 2,
-        "content": "notRead",
-        "windows": [
-            {"id": 13},
-            {"id": 14},
-        ],
-    }
+    assert all(record.role != "edge-windows" for record in compact)
     assert [item.attributes["id"] for item in compact if item.role == "window"] == [
         12,
         15,

@@ -513,7 +513,6 @@ def screen(
         attrs["unreadable"] = True
     records = [ProjectionNode(None, "screen", attrs)]
     scopes = {value["window"]: value for value in (tree or {}).get("scope", [])}
-    edge_windows = []
     windows = (directory or {}).get("windows", [])
     for value in windows:
         if len(windows) == 1 and not full_windows:
@@ -523,7 +522,6 @@ def screen(
             and value["id"] not in scopes
             and narrow_edge_window(value, tree)
         ):
-            edge_windows.append({"id": value["id"]})
             continue
         facts = {
             key: value[key]
@@ -560,18 +558,6 @@ def screen(
             )
             facts.pop("box", None)
         records.append(ProjectionNode(None, "window", facts))
-    if edge_windows:
-        records.append(
-            ProjectionNode(
-                None,
-                "edge-windows",
-                {
-                    "count": len(edge_windows),
-                    "content": "notRead",
-                    "windows": edge_windows,
-                },
-            )
-        )
     listed = {value["id"] for value in (directory or {}).get("windows", [])}
     records.extend(
         ProjectionNode(None, "scope", scope)
@@ -834,6 +820,25 @@ def reading_view(
     result = merge_omissions(
         [node for element in elements for node in projected[element.key]]
     )
+    if interactive:
+        omitted = sum(
+            node.attributes["nodes"]
+            for node, _ in walk(result)
+            if node.role == "omission" and node.attributes["reason"] == "interactive"
+        )
+
+        def remove_interactive_omissions(nodes: list[ProjectionNode]) -> None:
+            nodes[:] = [
+                node
+                for node in nodes
+                if node.role != "omission" or node.attributes["reason"] != "interactive"
+            ]
+            for node in nodes:
+                remove_interactive_omissions(node.children)
+
+        remove_interactive_omissions(result)
+        if omitted:
+            result.append(ProjectionNode(None, "omission", {"nodes": omitted}))
     if max_chars is None:
         return result
     # The budget covers complete node lines. Metadata and omission records remain
