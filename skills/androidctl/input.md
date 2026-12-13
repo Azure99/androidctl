@@ -1,72 +1,105 @@
-# Text Input
+# Edit text and send keys
 
-Use `fill REF TEXT` for whole-field Unicode replacement. For insertion at a
-position/selection, use `type [REF] TEXT`.
-Fill's focus/submit and value rules are in [actions](actions.md#fill-and-checked-values).
+## Choose an editing method
 
-If `type` cannot map the text, use `fill` for whole-field replacement. Use the
-clipboard combination only for insertion into existing text. Continue only when
-this read's admission confirms an empty clipboard, or the complete contents are
-one plain-text item. Otherwise, explain that overwriting may lose content that
-cannot be restored to its original form, and ask the user before writing.
-For plain-text clipboard insertion, read and keep the original clipboard, use
-`clipboard set` to write the text, then `action REF --action-name paste` on the
-focused field advertising paste. Read the actual field value, then use
-`clipboard set` to write the original text back or `clipboard clear` if it was
-empty. These are separate commands; the caller performs the restoration.
+Use `fill REF TEXT` for whole-field Unicode replacement. For a partial edit,
+prefer reading the complete current value, making the change locally and
+writing the whole result back with `fill`. Do this only when the readback is
+trustworthy. A password mask, label, hint, truncated preview or stale value
+cannot safely supply the original text.
 
-## IME Action
-
-`ime REF` requests the already-focused original field's exposed IME action.
-It does not focus another field. Read the receipt and verify the App effect;
-an editor action can insert a newline rather than submit.
-
-## AX Selection
+For insertion into a focused field, use `type` if the text maps to keys.
+If insertion requires paste, follow [the clipboard procedure](clipboard.md#borrow-the-clipboard).
+A control that accepts input only through a keyboard app cannot be filled with
+`fill` on the work display. Explain this and ask the user before switching
+to a main-screen session.
 
 ```sh
-androidctl select e15 0 5
+androidctl fill e21 "Central Station"
+androidctl fill e23 "Time of departure" --submit
+androidctl type e25 "Unit 4"
 ```
 
-Select uses nonnegative Int32 UTF-16 offsets in the original accessible text.
-Reversed endpoints normalize; anchor direction is not promised. Labels and
-newline decoration can be part of that text; an emoji may occupy two UTF-16 units.
-It can focus the original node, then checks original identity and input focus.
-An already-focused matching interval sends no SET_SELECTION. Otherwise one
-advertised action is followed by observation and original-node readback, even
-with settle 0 when request time remains.
+## Check a fill
 
-A matching interval is done; an unchanged old interval is UNKNOWN. Another known
-interval is failed unless dispatch was unknown. Missing identity/focus/endpoints
-leaves UNKNOWN after dispatch. Read before/afterSelection and any focus prefix;
-these do not prove future selection or business state. Password text stays unknown.
+Read `sent:` step by step, including the reason attached to the affected step.
+Focus, fill and optional submission are separate. If only focus was sent, inspect
+the new observation and identify the field again. A later refusal does not undo
+earlier input. Use the [receipt rules](SKILL.md#decide-from-the-receipt).
 
-## Explicit Keys
+- A readable ordinary value that already matches needs no write, even on a
+  disabled field. Masked text cannot establish equality. An accepted password
+  write can complete with unobservable verification.
+- After a normal write, matching readback on the original object confirms the
+  value. Different or missing readback leaves it uncertain. Check `actualValue`.
+  Comparison normalizes only a `↵` immediately followed by a newline. Formatting
+  and whitespace matter. After an accepted clear, text equal to a known hint
+  counts as empty. Before writing, that equality alone proves nothing.
+- Local verification can succeed even when the final observation fails.
+  Readback and the final sample share the settle window. Even `--settle 0`
+  allows a first check within the request budget. A larger cap may help with
+  delayed updates.
+
+## Submit deliberately
+
+Add `--submit` only if submission is intended. After matching the value or
+accepting a password write, AndroidCtl checks identity and focus again.
+It prefers the field's advertised editor action. One Enter is possible only
+for a known single-line field with complete action information and no editor
+action. An editor action may insert a newline. Enter can submit more than once
+or have no effect.
+
+If the original field disappears after an accepted write, AndroidCtl can
+verify a relocated value and submit through the new field's editor action.
+Look for `verificationTarget` and `submitTarget`. The fill step still identifies
+the original field. The new field must be the unique visible editable input
+focus in the same package and window, enabled, non-password, with a usable
+ref and the exact nonempty value. The starting sample must show a different
+value there or establish its absence in that complete window. This comparison
+cannot establish the field's state immediately before the write. This route
+never sends Enter.
+
+`ime REF` requests the already-focused field's exposed editor action.
+A `next:` suggestion to use it means that submit step was not sent. Check the
+current field and value. A ref recorded in a receipt may be historical.
+
+## Select a range
 
 ```sh
-androidctl key ctrl+a e15
-androidctl key shift+left e15
-androidctl type e15 "Mapped text"
+androidctl select e21 0 5
 ```
 
-Keys are enter/tab/del/escape, left/right/up/down, move-home/move-end, forward-del,
-or a/c/v/x/y/z, with distinct ctrl/alt/shift modifiers. Names/modifiers ignore
-case: ENTER and CTRL+A work. A bare uppercase letter rejects; use `key a` or
-`key shift+a`. Type preserves TEXT case. One chord is one command; move-home is
-an editor key distinct from device home.
+Use nonnegative 32-bit UTF-16 offsets in the actual accessible text. An emoji
+may occupy two units. Labels and newline decoration may count. Reversed
+endpoints normalize. Selection can focus the field first. A matching interval
+then needs no selection action. Otherwise AndroidCtl sends the advertised
+action once and reads the original field back.
 
-Type maps the whole TEXT with Android's virtual keyboard before sending events.
-An unmappable string is wholly not sent, including any mappable prefix.
-Mapping does not prove the App will produce that text; no alternate channel is
-selected. For an unmappable whole-field replacement, use `fill`; for insertion
-into existing text, use the clipboard combination above.
-Key/type with REF requires that original field already focused;
-without REF it uses the current readable input-focus window and accepts no scope.
-REF keys and fill's Enter fallback retain the original package's expected UID.
-Global key/type and back check the readable external focus window but cannot
-atomically isolate it from a later focus change.
+Read the focus step, `beforeSelection` and `afterSelection`. A match completes
+the request. An unchanged old interval, lost identity or missing focus or
+offsets after dispatch can leave `UNKNOWN`. Another known interval fails unless
+dispatch was uncertain. Password text stays unreadable.
 
-`data.keys` retains actual progress, possible-down keys and separate UP cleanup.
-Unconfirmed input can arrive after UNKNOWN. Cleanup uses the same display/UID
-condition and cannot undo the prefix. No new normal event starts after response;
-UI ownership lasts through real cleanup. Key completion does not verify business
-state. Image gestures/node touch use the separate [task check](images.md#input-recipient-and-prefix).
+## Send keys
+
+```sh
+androidctl key ctrl+a e21
+androidctl key shift+left e21
+androidctl key enter
+```
+
+Use one key or chord. Key names include enter, tab, del, escape, left, right,
+up, down, move-home, move-end, forward-del and the letters a, c, v, x, y, z.
+Use distinct ctrl, alt and shift modifiers. Names and chords ignore case,
+but a bare uppercase letter rejects. Use `key shift+a` for a capital A.
+
+`type` preserves case and maps the whole string on Android's virtual keyboard
+before dispatch. One unmappable character prevents sending any of it. A valid
+mapping alone does not establish the resulting text.
+
+With a ref, `key` and `type` require that original field already focused.
+Ref keys and fill's Enter fallback check the intended package UID. Without a
+ref, keys and typing use the current readable input-focus window and accept no
+scope. Focus can still change. Check `data.keys` for progress, possibly held
+keys and UP cleanup. An unconfirmed event can arrive later and cleanup cannot
+undo earlier events.

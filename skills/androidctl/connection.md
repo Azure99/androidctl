@@ -1,78 +1,48 @@
-# Connection And Sessions
+# Connect to a device
 
-## Selection And Defaults
+## Pair and connect
 
-Device selection is --device, ANDROIDCTL_DEVICE, workspace config, user-wide
-selection, then the sole paired device. Session selection is -s/--session,
-ANDROIDCTL_SESSION, workspace config, then default. Fields resolve independently;
-invalid configured devices do not fall back. Keep the returned UUID throughout
-a task. One command keeps its selected UUID/session across later RPCs.
+Use Python 3.12 or newer on Windows, macOS or Linux. The phone or emulator needs
+Android 14 or newer, arm64-v8a or x86_64, user 0 and Shizuku running as the shell
+user via ADB or wireless debugging.
 
-The existing root chosen by --workspace-root, ANDROIDCTL_WORKSPACE_ROOT or cwd
-contains .androidctl/config.json; no parent search occurs.
+**Do not install or uninstall the AndroidCtl APK yourself.** If setup or
+`protocolMismatch` calls for the matching APK, including a message that suggests
+`androidctl apk --out NEW_PATH`, tell the user which release is needed.
+The phone's management app calls the device process the **Executor**.
+CLI messages that say **Worker** refer to this same process.
 
-```sh
-androidctl --device DEVICE_UUID -s task use
-androidctl use
-androidctl use --clear
-androidctl devices
-```
+For long-running background work, the user must set AndroidCtl's battery
+usage to **Unrestricted**. Reliability under the default policy is not
+guaranteed. Keep Shizuku and Gateway running and the phone reachable.
 
-Use saves only explicit device/session arguments; environment values are not
-saved. Bare use reads config offline; clear also removes malformed config.
-A forgotten device can leave a stale workspace default; clear or replace it.
-Shared-workspace defaults do not isolate agents; use explicit device/session
-when others share the directory. JSON data.context records actual selection
-sources and confirmed device identity; requested session differs from status's
-actual holder.
-
-Device management requires its own positional full UUID or unique alias:
-
-```sh
-androidctl device select DEVICE
-androidctl device address DEVICE HOST:PORT
-androidctl device trust DEVICE certificate.pem
-androidctl device forget DEVICE
-```
-
-Global --device does not supply that positional target. Devices lists broken
-records and selection errors; forget also accepts a broken record's reported path.
-Forget removes local records/job facts offline, refuses local active work, and
-does not revoke device credentials or stop remote work. Preserve pairing/recovery
-materials during uncertainty. Address changes routing, not trust. IPv6 endpoints
-use [ADDRESS]:PORT; link-local zones use the host's outgoing interface.
-
-## Device Setup And Pairing
-
-Supported hosts are Python 3.12+ on Windows/macOS/Linux. Device support is Android
-14+ (API34+), arm64-v8a/x86_64, shell-UID Shizuku and user0; root Shizuku,
-32-bit userspace and work profiles/other users are unsupported.
-
-Export the matching APK with `androidctl apk --out NEW_PATH`, install it, start
-Shizuku as shell UID2000 through ADB/wireless debugging, authorize AndroidCtl and
-enable Gateway. Check Listening and Executor attached, then Show new pairing code.
-Displayed addresses are candidates, not connectivity tests.
+Ask the user to start Shizuku, authorize AndroidCtl and enable **Gateway**.
+Once **Listening** and **Executor attached** appear, the user can tap
+**Show new pairing code**. Use the actual address and code, preserving leading
+zeros. Address listings are candidates. First contact trusts the presented
+certificate, so verify the route and use a trusted network. Later connections
+pin the certificate. Pair only a trusted computer. On supported phones it can
+[operate apps while the phone is locked](displays.md#power-and-locks).
 
 ```sh
 androidctl pair 192.168.1.20:18843 000042 --name phone
+androidctl devices
 ```
 
-Codes retain leading zeros, expire after 600s/five wrong attempts or one
-registration, and need a user-opened window. Close/Back/Escape cancels that window.
-First contact uses TOFU; verify the route against active intermediaries.
-Later connections pin the certificate. There is no automatic NAT traversal.
-A lost registration reply stays UNKNOWN; another explicit pair checks the saved
-candidate credential before registration. Preserve that record rather than
-assuming failure. A failed replacement preserves the old active pairing.
+A pairing window ends on registration, after 600 seconds or five incorrect
+attempts, or when closed. If registration's reply is lost, keep the uncertain
+record. Another explicit `pair` checks the saved candidate credential first.
+A failed replacement keeps the existing active pairing.
 
-For Chromium page access, use AndroidCtl's Browser support → Accessibility
-settings, enable AndroidCtl browser support, then return. For sideload restrictions,
-allow restricted settings in App info first. Enabled does not prove complete
-page collection. Other Apps work without this service; Gateway does not control it.
+For Chromium page content, ask the user to enable **AndroidCtl browser support**
+under **Browser support** → **Accessibility settings**. Sideloaded apps may need
+**Allow restricted settings** in App info first. Enablement alone cannot establish
+that all page content was collected.
 
-### Device Setup And ADB Route
+### ADB route
 
-For an explicit route, choose an identified device and unused host port:
+Where ADB is authorized, identify the device and choose an unused local port.
+For an existing pairing, update its address instead of pairing again.
 
 ```sh
 adb devices -l
@@ -81,57 +51,91 @@ adb -s SERIAL forward --no-rebind tcp:18879 tcp:18843
 androidctl pair 127.0.0.1:18879 000042 --name phone
 ```
 
-For an existing pairing use device address instead. Restore that serial/route
-after disconnect; AndroidCtl does not maintain mappings or fall back to LAN.
-Remove only your mapping with `adb -s SERIAL forward --remove tcp:18879`.
-After reboot the user restarts Shizuku and enables Gateway.
+Restore the same route after disconnect. Remove only your mapping with
+`adb -s SERIAL forward --remove tcp:18879`. AndroidCtl does not maintain these
+routes or switch automatically to the LAN.
 
-## Sessions, Status And Recovery
+## Select the right device
 
-One device has one owner. Open explicitly before business; use unique names.
-Open without --display follows an existing lease or starts main for a new one.
-Same-kind open reuses the lease, while close/replace/takeover follow the
-[display lifecycle and task safeguards](displays.md). Busy/connectionBusy requires
-respecting the current holder. Same-session calls may wait within their budget.
-`connectionBusy` can report the holder and original request's remaining RPC budget;
-that estimate does not guarantee when the connection will be released.
-For busy with subject=automation, another tool holds UiAutomation registration:
-wait for that tool to exit or ask the user to stop it; takeover has no effect.
+Device and session resolve independently. An invalid configured device blocks
+selection, even if another device is available.
 
-Status distinguishes actual owner, callerSession (JSON callerState)
-active/released/expired/none,
-target/idle, resources, helpers, capabilities and nonempty diagnostics. JSON keeps
-internal details omitted from normal text. No lease or zero UI count does not
-prove business completion or old helper exit. A new worker loses refs/images/device
-jobs; host transfer facts can survive only while the daemon remains.
-Connection errors retain local.* versus device.* stage and completed checks;
-protocolMismatch requires a matching Host/App.
-For certificateClock/certificateExpired, check host/device clocks and validity.
-For tlsIdentity, verify the address and expected device/certificate, including
-a Welcome naming another device; accept a changed pin only through explicit trust.
+| Setting | First available source wins |
+| --- | --- |
+| Device | `--device`, `ANDROIDCTL_DEVICE`, workspace config, user-wide selection, sole paired device |
+| Session | `-s` or `--session`, `ANDROIDCTL_SESSION`, workspace config, `default` |
+| Workspace | `--workspace-root`, `ANDROIDCTL_WORKSPACE_ROOT`, CLI working directory |
 
-After an unexpected exit, a worker can reconnect automatically; while binding,
-retry in a few seconds. If recovery fails, ask the user to use Refresh status.
-Worker restart loses old sessions, work displays, tasks and refs; explicitly open
-a new session. The invalidation notice is sent once across the device, so another
-session can consume it first; a successful open or takeover also clears it.
-No action is replayed. Gateway OFF
-stops new admission but can leave worker, lease and admitted work alive.
-Stop idle executor refuses live work; refresh after it ends to attach a new worker.
-Force executor exit is a separate local confirmation of the captured worker ID;
-its death does not prove helper descendants/temp files are gone. There is no
-remote force command. Refresh never recovers old refs/jobs or replays actions.
+The workspace must exist. Its config is `.androidctl/config.json`. There is no
+parent search. Bare `use` reads it offline. Setting defaults saves only explicit
+arguments. Clear a stale or malformed file with `use --clear`. Check
+`data.context` in JSON for actual selection sources and confirmed device identity.
 
-With Gateway enabled, Renew certificate keeps its key/pairings but invalidates
-old pins. Export via a trusted channel, then device trust on each host.
-If cleanup blocks renewal, finish it, Refresh status and explicitly renew again.
-Revocation rejects new work but does not prove all previously admitted work ended.
+```sh
+androidctl use
+androidctl --device DEVICE -s trip use
+androidctl use --clear
+```
 
-Finish active work and run daemon stop before replacing the host package,
-including same-version reinstall. A new App version's first attachment replaces
-the worker; before same-version reinstall use Stop idle executor.
-daemonVersion rejects a differently versioned running daemon, even for stop.
-Use a matching old CLI to stop it after work ends, or wait for its idle exit
-(about five continuous minutes without local work/connections). A daemon stop
-reply alone need not confirm shutdown; follow its result. It never ends the
-device lease. Unused connections can close independently of that lease.
+Device management takes a positional full UUID or unique alias, independently
+of global selection. Choose the appropriate operation.
+
+```sh
+androidctl device select DEVICE
+androidctl device address DEVICE 127.0.0.1:18879
+androidctl device trust DEVICE certificate.pem
+androidctl device forget DEVICE
+```
+
+- `device select` sets the user-wide choice. `device address` changes routing
+  without changing trust. Enclose IPv6 addresses in brackets before the port.
+  Use the outgoing interface for a link-local zone.
+- For `certificateClock` or `certificateExpired`, check clocks and certificate
+  validity. For `tlsIdentity`, verify the intended device, address and
+  certificate before changing a pin. **Renew certificate** preserves the key
+  and pairings. Ask the user to **Export certificate** and deliver it through
+  a trusted channel before using `device trust` on each host.
+- `device forget` removes local records and job facts offline. It can also take
+  a broken record path from `devices`. It refuses local active work. It neither
+  revokes credentials on the device nor ends a remote session. Keep recovery
+  material until uncertain work has been resolved.
+
+## Recover a session
+
+Read `status` with your original device and session name. Check
+[`callerSession`](SKILL.md#if-the-session-ends) before reopening. Check the
+actual holder, target, resources, helpers, capabilities and diagnostics.
+Preserve the reported connection stage and completed checks.
+
+- Even with **Unrestricted** battery use, the first request to start a new
+  session after a long idle period can fail or get no reply. Ask the user to
+  wake the phone and check Gateway if needed. Check `status` and establish
+  what happened before repeating any action.
+- On `busy` or `connectionBusy`, check the holder. A remaining request budget
+  is only an estimate. With `subject=automation`, wait for the other automation
+  tool to exit or ask the user to stop it. Taking over a session cannot fix this.
+- After a phone reboot, ask the user to unlock it once, start Shizuku and enable
+  Gateway. Avoid a loop of connection attempts.
+- After an app update the first connection may fail. AndroidCtl automatically
+  retries the connection, which can take about 40 seconds. It does not replay
+  that command. Check `status` and the current screen. Establish that the
+  command had no effect before considering another attempt under the
+  [receipt rules](SKILL.md#decide-from-the-receipt).
+- If the executor exits, tell the user which work was interrupted and what
+  remains unknown before resuming. Automatic reconnection can take a few
+  seconds. Ask the user to tap **Refresh status** if needed. A replacement
+  loses the old session, display control, refs and images. For pending jobs,
+  see [job recovery](jobs-files.md#track-the-original-job). Another caller may
+  have received the invalidation notice. Check for remaining tasks and reassess
+  the user's instructions before starting a new session.
+- Turning Gateway off blocks new connections. Already admitted work can
+  continue. A released lease or zero active UI count alone cannot establish
+  the outcome of a request.
+
+## Host daemon
+
+`daemon status` checks the local process. `daemon stop` can end local resources
+and discard transfer state, leaving the device lease intact. Wait for local
+work to finish and check the stop result. A `daemonVersion` mismatch also
+blocks stop. Ask the user to stop it with the matching CLI or wait for idle
+exit after about five continuous minutes without local work or connections.

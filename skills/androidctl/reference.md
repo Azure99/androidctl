@@ -1,125 +1,193 @@
-# AndroidCtl Reference
+# AndroidCtl command and result reference
 
-Start with [SKILL](SKILL.md). `androidctl help` lists installed topics;
-`help TOPIC` reads the exact exported Markdown offline, even with --json.
-Use filename stems, including SKILL. `COMMAND --help` lists accepted parameters.
+Follow [the task workflow](SKILL.md) when choosing commands. Read an offline
+topic by its filename stem, including `SKILL`. Use `androidctl --help` for
+global options and `androidctl open --help` for a command's parameters.
 
-## Commands And Topics
+## Command index
 
 | Topic | Commands |
 | --- | --- |
-| [connection](connection.md) | pair, devices, device select/address/trust/forget, use, status, daemon status/stop |
-| [displays](displays.md) | session open/close/takeover |
-| [observations](observations.md) | snapshot, find, locate, wait |
-| [actions](actions.md) | click, long-click, focus, check, uncheck, fill, expand, collapse, dismiss, action, range, reveal, scroll, scroll-until, apps, open, back, home, recents, wake |
-| [input](input.md) | ime, key, type, select |
-| [images](images.md) | screenshot, tap, swipe, drag, pinch, timeline |
-| [notifications](notifications.md) | notifications, notifications list/get |
-| [clipboard](clipboard.md) | clipboard get/set/clear |
-| [jobs-files](jobs-files.md) | shell, job get/cancel/output, push, pull |
-| reference | help, skill, apk |
+| [Connection](connection.md) | `pair`, `devices`, `device select`, `device address`, `device trust`, `device forget`, `use`, `status`, `daemon status`, `daemon stop` |
+| [Displays](displays.md) | `session open`, `session close`, `session takeover` |
+| [Observations](observations.md) | `snapshot`, `find`, `wait` |
+| [Actions](actions.md) | `locate`, `click`, `long-click`, `focus`, `check`, `uncheck`, `expand`, `collapse`, `dismiss`, `action`, `range`, `reveal`, `scroll`, `scroll-until`, `apps`, `open`, `back`, `home`, `recents`, `wake` |
+| [Input](input.md) | `fill`, `ime`, `key`, `type`, `select` |
+| [Images](images.md) | `screenshot`, `tap`, `swipe`, `drag`, `pinch`, `timeline` |
+| [Notifications](notifications.md) | `notifications`, `notifications list`, `notifications get` |
+| [Clipboard](clipboard.md) | `clipboard get`, `clipboard set`, `clipboard clear` |
+| [Jobs and files](jobs-files.md) | `shell`, `job get`, `job cancel`, `job output`, `push`, `pull` |
+| [Local files](#local-files) | `help`, `skill`, `apk` |
 
-## Global Options
+## Global options
 
---device, -s/--session, --workspace-root and --json work before/after commands,
-including nested groups. The last explicit value wins. Workspace defaults fill
-only fields absent from arguments/environment. Device-management positional
-DEVICE remains separate from the default device.
-Root `androidctl --help` explains these options; leaf help links back to it.
+Use `--device`, `-s` or `--session`, `--workspace-root` and `--json` before
+or after commands, including nested groups. The last explicit value wins.
+See [selection order](connection.md#select-the-right-device) for defaults.
+`androidctl --version` reports the installed release.
 
-Each command's -- makes its following payload literal: `fill e15 -- --json`
-types --json. `--session=--json` selects that literal name. A root -- stops only
-root parsing; the selected command still parses its own options.
+Use `--` at the command that takes a literal argument. For example,
+`androidctl fill e15 -- --json` enters the literal text `--json`. A separator
+at the root ends only root option parsing. A subcommand still parses its own
+options.
 
-## Local Package Files
+## Local files
 
-`apk --out NEW_PATH` exports the bundled matching APK with path/hash/version;
-a source install may report apkUnavailable. `skill --out NEW_DIRECTORY` exports
-all top-level Markdown files, reporting path/version and files with per-file
-hashes. Both need an existing parent, refuse existing targets and run offline.
-A failure after creation can leave partial output; inspect it before removal or
-choosing another path. Skill export is not an atomic directory transaction.
+`help TOPIC` returns the installed Markdown, even with JSON output selected.
+`skill --out NEW_DIRECTORY` exports the top-level Markdown files with per-file
+hashes. `apk --out NEW_PATH` exports the bundled Android app and reports the
+path, hash and version. A source installation may report `apkUnavailable`.
+Both exports run offline and require a new target in an existing parent.
+Inspect any partial output after failure. Follow the
+[installation boundary](connection.md#pair-and-connect).
 
-## Results And Budgets
+## Read a receipt
 
-Result describes the main operation; process exit summarizes the whole command.
-Known action/step facts remain even when delivery, interruption or cleanup fails.
+The first line states the command and main result. On failure, look for the
+reason and code. An explicit `exit=N` identifies a process exit different from
+the default for that result. Empty slots show `-`. The body can also include
+the command's own content, such as a tree, app list, job output or help text.
+
+| Slot | Fact | What it tells you |
+| --- | --- | --- |
+| `sent:` | Dispatch state | UI inputs and shell or transfer starts report `true`, `false` or `unknown`. Reads, session management and job queries or cancellation show `-`. |
+| `sent:` | Input arguments | Input target, point, gesture, keys, cancellation, reveal or text length. |
+| `sent:` | Dispatch route | `dispatchStarted`, mapped scroll route, touch channel or missing step results. |
+| `sent:` | Fill steps | `focus`, `fill` and any `submit`, with each step's own outcome, reason and evidence. |
+| `sent:` | Action callback | `callbackError` describes a platform callback problem. |
+| `target:` | UI targets | `ref` identifies the selected or resolved control. `requestedRef` identifies a requested control when only the request is known. `submitTarget` identifies a different control used for submission. `display` identifies where an open landed. |
+| `target:` | Display target | `target` identifies the display the command acts on. |
+| `target:` | Implicit device and session | `device` and `session` identify where the command ran, with the selection source. |
+| `target:` | Selected device | `device` names the device chosen by the selection command. |
+| `target:` | Previous session | `previousSession` names the session the command closed, replaced or reused. |
+| `target:` | Tasks at session close | `taskResults` identifies the tasks handled by `session close` and reports each outcome. |
+| `target:` | Job ID | `job` identifies the started, queried or cancelled job. |
+| `screen:` | Page change | `change` and notes on comparison, loading and settling. |
+| `screen:` | No change observed | An indented line limits this finding to the observation window. |
+| `screen:` | Observation and timing | `cached`, `fresh` and `timing` describe a printed or saved sample. Also check match counts, notices, loading and offscreen indications. |
+| `screen:` | Value verification | Verification result, source, values and errors for the control. |
+| `screen:` | Condition match | `match` summarizes the sampled predicate. |
+| `screen:` | Sampling gaps | `observationWarning` identifies missing or incomplete records. |
+| `files:` | Observation path | `snapshotPath` locates the saved observation. |
+| `files:` | Image path | `imagePath` locates the saved image. |
+| `files:` | Other written paths | Paths written by jobs, transfers and local exports. |
+| `next:` | Focused editor | A possible `ime REF` action for the focused input. |
+| `next:` | Adjust scope | Correct the requested window or package. |
+| `next:` | Empty work display | Open an app first if no departure was reported. |
+| `next:` | Missing observation | The CLI may suggest `snapshot` when no observation is available. See [when another read is allowed](SKILL.md#handle-a-failed-screen-read). |
+| `next:` | Uncertain result | A suggested check on a read, job or action. Apply the [failed read](SKILL.md#handle-a-failed-screen-read) or [uncertain action](SKILL.md#uncertain-actions) rules first. |
+| `next:` | Output queries | Commands for retrieving job output. |
+| `next:` | Accepted syntax | Help for correcting command arguments. |
+| `next:` | Task instructions | Stop after a departure or protection event, or inspect a return error. |
+| `next:` | Check local connection | Inspect daemon status after a local cleanup problem. |
+| `next:` | User intervention | A failure requiring user action can say `Stop and tell the user.` Codes inside successful result data do not trigger this message. [User release](SKILL.md#if-the-session-ends) has its own instructions, even on a successful `status` or after a completed action. |
+| Body | Focused text | Where the requested text was seen. |
+| Body | Clipboard | Content, read or write result and readback. |
+| Body | Notifications | Counts, omissions and delivered items. |
+| Body | Text selection | Selection attempt, focus and before or after ranges. |
+| Body | Launch | Intent, handlers, launch and landing evidence. |
+| Body | Search progress | Steps, stop reason, cutoff and final check. |
+| Body | Image properties | Dimensions, format, mapping, crop and marks. |
+| Body | Delivery problems | Observation, window, image or cleanup errors. |
+| Body | Error details | Additional messages, affected argument, subject or stage. |
+| Body | Result details | Success notes and further lines of a failure reason. |
+| Body | Device selection problem | Why device selection failed. |
+| Body | Empty list | No paired devices or matching apps. |
+| Body | Session cleanup | Confirmation of UI cleanup. |
+| Body | Local cleanup failure | `localCloseError` describes unconfirmed connection cleanup. |
+| Body | Device source only | `deviceSource` when the source is known without a device ID. |
+| Body | Current session display | `target` in status describes the current session. |
+| Body | taskAction | How an open started, reused or borrowed a task. |
+| Body | taskMovement | Which tasks left the work display. |
+| Body | taskResults outside session close | Current reported task outcomes. |
+| Body | workDisplays | Work display states and outstanding returns. |
+| Body | finalHandlings | Final attempts and their results. |
+| Body | taskVisibilityWarning | Earlier tasks whose visibility remains unconfirmed. |
+| Body | mainProtection | Protection mode and return attempts. |
+| Body | exposedTaskId | The task revealed by a departure. |
+| Body | uiRefsInvalidated | Whether old UI references were invalidated. |
+| Body | Task details | Return timing, evidence, warnings and protection limits. |
+| Body | Task instructions after a stop | When user intervention takes priority, task instructions accompany the details here. |
+
+### What was printed
+
+For UI observations, `end:` counts the printed observation text or summary in
+UTF-8, including line endings and any window text for screenshots. It excludes
+extra receipt details and image bytes. Other commands, including clipboard
+operations and structured notification reads, count the command body.
+
+Use `fullObservationPrinted` to tell whether the entire observation printed.
+`printedBytes` and `fullBytes` indicate sizes only. Even a fully printed
+observation can accompany a failed read, marked `readSucceeded=false`.
+
+Bodies above 64 KiB normally print a summary with the saved file path.
+After input is sent, an earlier tree can be saved without being printed.
+Text abbreviates inline `data:` payloads. Check the saved full body when
+needed. Use `--no-print` to suppress the body. Where available, `--print`
+requests the full view and conflicts with `--json`. Raw views default to
+file delivery. See [files and delivery](images.md#files-and-delivery).
+
+### Exit codes
 
 | Exit | Default result | Meaning |
 | ---: | --- | --- |
-| 0 | done | The command's stated condition completed; business success still needs verification. |
-| 1 | failed | Known failure/unmet condition/cancellation, or required delivery failure. |
-| 2 | not sent | Requested input was not dispatched; composite earlier effects may remain. Transfer rules are stricter. |
-| 3 | UNKNOWN | Dispatch, required receipt/verification or cleanup/persistence is uncertain. A known main result can remain done. |
-| 4 | still running | Query/cancel the original shell/transfer ID, or recheck daemon stop. |
+| 0 | `done` | The requested command condition completed. |
+| 1 | `failed` | A known failure, unmet condition, cancellation or required delivery failure. |
+| 2 | `not sent` | The requested input was not dispatched. Check [transfer rules](jobs-files.md#check-publication-and-cleanup-separately) for files. |
+| 3 | `UNKNOWN` | Dispatch, receipt, verification, persistence or cleanup is uncertain. |
+| 4 | `still running` | A job or daemon stop is still in progress. |
 
-An explicit Result exit overrides defaults. Delivery errors change a computed
-zero to nonzero while preserving an existing nonzero/cleanup exit. Ordinary
-action-observation gaps alone do not change the main action result. A successfully
-printed plain body can replace only its automatic file; [other artifacts](images.md#files-and-delivery-failures)
-retain their requirements. Queued cleanup alone is not confirmed failure/release.
+The exit describes the entire command. A delivery error can turn zero into
+a nonzero exit while preserving the main result and any existing nonzero
+exit. An observation gap alone need not change the action result. A failed
+stdout write can leave no result line. With a nonzero exit, preserve any
+known steps and treat missing results as [uncertain](SKILL.md#uncertain-actions).
+Late callbacks do not revise a terminal result.
 
-Do not repeat a known done action to repair delivery/cleanup. With no result line
-and a nonzero exit, preserve earlier results and treat the missing portion as
-UNKNOWN. Stdout failure may prevent any result line; retain the actual process
-exit. Late callbacks do not revise a terminal UNKNOWN.
+## Check UI release
 
-## UNKNOWN And Resource Release
+To establish UI resource release after `UNKNOWN`, compare the original capture
+with a successful fresh `snapshot` on the same device and session. Use no
+ref or cache option. Confirm the same Worker UUID before the colon in both
+capture IDs. JSON can show `snapshotCached=false`. A partial tree can establish
+release without proving that the action had no effect. Without the original
+capture or with a different Worker this check is inconclusive. Time alone
+does not establish release. [Jobs](jobs-files.md#track-the-original-job) use
+their original IDs instead.
 
-Follow the [homepage UNKNOWN rules](SKILL.md#unknown). For snapshot-based UI
-resource release, the original UNKNOWN capture and a new successful fresh
-snapshot on the same device/session must share the worker UUID before the colon
-in data.capture/source capture. The new snapshot must not use REF/--cached and
-must be uncached (snapshotCached=false, omitted in this version's normal text).
-A partial snapshot can establish resource release but not business absence.
-Without the original capture, with a changed worker or a failed fresh snapshot,
-this check is inconclusive. Elapsed time supplies no missing evidence.
-Reliable business success permits continuing without this capture check.
-Read-only wait can be queried again. Jobs use their own original-ID checks.
+## Read JSON
 
-### JSON Field Guide
+`--json` prints a structured result and paths. Read saved files for the tree
+and image. The top level holds `command`, `result` and any reason, error and
+explicit exit. Look under `data` for operation-specific fields. Missing facts
+remain unknown.
 
-Fields vary by operation; missing does not mean false. Observation-body strings
-use JSON quoting. Normal text abbreviates known successful dispatch/progress; JSON
-keeps complete available facts. Problems retain code/message/stage and optional
-argument/subject. `arguments` identifies syntax or parameter errors independent
-of current device state. `stale` and `changed` use subject to identify the affected ref,
-image, selection or container.
+- `requested`, `resolved`, `selected`, `dispatchStarted` and `platform` describe
+  the route and evidence for dispatch. Error details can include the affected
+  argument or subject, stage, code and message.
+- `capture`, `snapshotCached` and `snapshotBeforeAction` describe the sample.
+  Use `snapshotPath` and `imagePath` for delivered files.
+- Long values can become a summary with a preview, original length and omitted
+  count. For example, `containsSummary` can replace a long search echo without
+  losing the step and matching-ref facts. Do not use a preview as a full value.
 
-| Field group | Read it for |
-| --- | --- |
-| command/result/reason/error/exit | Fixed command path, primary outcome and explicit exit. |
-| requested/resolved/selected/dispatchStarted/platform | Resolution, actual selected route and dispatch/receipt facts. |
-| snapshotPath/imagePath and delivery errors | Successful files and missing artifacts; [images](images.md#files-and-delivery-failures). |
-| capture/snapshotCached/snapshotBeforeAction | Sample identity and timing; [observations](observations.md). |
-| context | Actual device/session selection sources; [connection](connection.md). |
+## Time budgets
 
-Values are under data unless top-level in Result. Oversized readable values can
-be replaced with a named Summary containing preview, original UTF-16 length and
-omitted count; internal verification still uses the full value. A summary is
-not a complete string. Scroll-until can summarize a long contains echo as
-`data.containsSummary` while preserving all matching refs and step facts.
-Read available body facts for full content.
+Use nonnegative integers with `ms`, `s`, `m` or `h`. Only zero may omit the unit.
 
-## Budgets
+| Budget | Default | Range |
+| --- | --- | --- |
+| Ordinary UI `--timeout` | 5s | 1ms to 60s |
+| Standalone screenshot `--timeout` | 15s | 1ms to 60s |
+| Action `--settle` | 1500ms | 0 to 60s |
+| Shell `--run`, `--wait` | 10s, 10s | Run 1ms to 10m, wait 0 to 60s |
+| Background shell | 10m, 0 | Same limits |
+| Transfer | 10m, 10s | Same limits |
+| Job get `--wait` | 0 | 0 to 60s |
 
-Durations use nonnegative integers with ms/s/m/h; only 0 may omit the unit.
-
-| Budget | Default / accepted range |
-| --- | --- |
-| Ordinary UI --timeout | 5s / 1ms–60s. |
-| Standalone screenshot --timeout | 15s / 1ms–60s. |
-| Action --settle | Cap 1500ms / 0–60s; check/uncheck verification uses the request budget. |
-| Shell execution / initial wait | 10s / 10s. |
-| Background shell execution / initial wait | 10m / 0. |
-| Transfer execution / initial wait | 10m / 10s. |
-| Shell/transfer --run | 1ms–10m. |
-| Shell/transfer/job get --wait | 0–60s; job get defaults to 0. Expiry does not cancel. |
-
-Connection, queueing, dispatch, callback, verification, observation and attachments
-share remaining request time. An action image gets no extra 15s; settle does not
-extend timeout. Budgets do not hard-interrupt synchronous Binder/I/O; resources
-can remain busy after a response. Saving already-received data has its own
-reported deadline behavior; do not infer completion from time alone.
-Measured localConnectMs/deviceConnectMs/uiConnectMs/preWaitMs/settleMs/deliveryMs
-can overlap and exclude model/reading work; do not add them as total task time.
+Connection, queueing, dispatch, verification and attachments share the request
+budget. Settle caps observation without extending the request. Checked-value
+verification uses the request budget. An attached image receives no extra
+screenshot time. A wait limit does not cancel a job. Synchronous device or
+file operations can keep resources busy beyond a response. Reported timings
+can overlap, so their sum is unreliable.
