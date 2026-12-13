@@ -142,10 +142,10 @@ Tasks already on main keep their position. Tasks that become user tasks during
 the wait for removal are returned within the same deadline. Review each
 `taskResults` entry using [return evidence](#read-return-evidence).
 
-Returning a task does not restore its original page. Name the user's pages you
-used and what you changed. Closing removes pages the agent opened. If the user
-is playing media in the same app on the main screen, this can stop playback.
-Mention it to the user when it may apply.
+Returning a task does not restore its original page. Follow the
+[reporting steps](SKILL.md#finish). Closing removes pages the agent opened.
+If the user is playing media in the same app on the main screen, this can
+stop playback. Mention it to the user when it may apply.
 
 If a task return is incomplete, ordinary close preserves the session and work
 display. Keep the known effects and retry `session close` for outstanding work.

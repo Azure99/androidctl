@@ -78,7 +78,7 @@ the command's own content, such as a tree, app list, job output or help text.
 | `next:` | Uncertain result | A suggested check on a read, job or action. Apply the [failed read](SKILL.md#handle-a-failed-screen-read) or [uncertain action](SKILL.md#uncertain-actions) rules first. |
 | `next:` | Output queries | Commands for retrieving job output. |
 | `next:` | Accepted syntax | Help for correcting command arguments. |
-| `next:` | Task instructions | Stop after a departure or protection event, or inspect a return error. |
+| `next:` | Task instructions | Guidance on [departures](SKILL.md#check-for-task-movement-first), [main-screen protection](displays.md#when-an-action-reaches-the-users-app) or [return errors](displays.md#read-return-evidence). |
 | `next:` | Check local connection | Inspect daemon status after a local cleanup problem. |
 | `next:` | User intervention | A failure requiring user action can say `Stop and tell the user.` Codes inside successful result data do not trigger this message. [User release](SKILL.md#if-the-session-ends) has its own instructions, even on a successful `status` or after a completed action. |
 | Body | Focused text | Where the requested text was seen. |
@@ -99,7 +99,7 @@ the command's own content, such as a tree, app list, job output or help text.
 | Body | Current session display | `target` in status describes the current session. |
 | Body | taskAction | How an open started, reused or borrowed a task. |
 | Body | taskMovement | Which tasks left the work display. |
-| Body | taskResults outside session close | Current reported task outcomes. |
+| Body | taskResults outside session close | Task outcomes when recorded. An `open` receipt can show the task's location before the move. Check `taskAction`, [landing evidence](actions.md#open-an-app) and a fresh observation. |
 | Body | workDisplays | Work display states and outstanding returns. |
 | Body | finalHandlings | Final attempts and their results. |
 | Body | taskVisibilityWarning | Earlier tasks whose visibility remains unconfirmed. |

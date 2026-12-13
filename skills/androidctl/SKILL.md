@@ -108,19 +108,42 @@ and [jobs and files](jobs-files.md).
 
 ## Check for task movement first
 
-- If a task left the work display (`taskMovement.leftTaskIds`), stop working on
-  it, discard old refs and tell the user. Another task may now be visible.
-  Never apply the previous plan to that page. The original request does not
-  authorize bringing the app back, even if you planned to use it again.
-- Only after the user asks you to continue, explicitly `open` the app again and
-  read its current page before acting. This also applies if the task came back
-  by itself. If refused, do not keep trying.
-- If `taskAction` reports `"reborrowed": true` before the user gave permission,
-  read the screen first, then tell the user. That read grants no permission to
-  proceed.
-- If `mainProtection.returned` has entries or you see `mainProtectionLimit`, follow
-  [the protection report](displays.md#when-an-action-reaches-the-users-app)
-  before doing anything else.
+If `mainProtection.returned` has entries or you see `mainProtectionLimit`, follow
+[the protection report](displays.md#when-an-action-reaches-the-users-app)
+before doing anything else.
+
+When `taskMovement.leftTaskIds` lists a task, stop operating on it and discard
+old refs. If `taskAction` reports `"reborrowed": true` without the user's
+permission, read the screen first, then report the departure and reborrowing
+to the user in one update. That read grants no permission to proceed in the
+app. Otherwise, tell the user which task left the work display.
+The `reborrowed` flag alone cannot confirm that `open` succeeded. Apply the
+[receipt rules](#decide-from-the-receipt).
+
+Before continuing after a departure, verify the app, page and target from a
+fresh observation. Check the conditions for the next step. If data changed,
+use the original request to decide whether the earlier or current value applies.
+
+- If the step does not require the app that left, continue without asking
+  when the user clearly authorized the step, you have the information you
+  need and there is no conflict. This includes requested edits and submissions
+  on a page the departure just revealed.
+- If the step requires that app, wait for the user to tell you to continue
+  after you report the departure. Use an explicit `open` to bring it back or
+  resume a task that returned on its own. If refused, do not keep trying.
+  If a successful `open` in this session already brought the task back and
+  it has stayed on the work display, do not repeat that command. In either
+  case, read the current page before acting.
+
+## When to ask the user
+
+A progress update needs no reply. Ask only when you need permission or cannot
+resolve a blocker yourself. Before asking, finish any independent work you
+can within your authorization.
+
+While waiting for the user's decision, limit yourself to necessary read-only
+checks, analysis and resource cleanup. Do not make changes in the app in
+advance. Decide whether to keep or close the session based on the work left.
 
 ## Handle a failed screen read
 
@@ -178,3 +201,8 @@ androidctl --device DEVICE -s trip session close
 
 Check the [close receipt](displays.md#close-and-report). Report the outcome,
 any remaining uncertainty and absolute paths to saved deliverables.
+If you used any of the user's existing pages, briefly report which ones,
+how you used them, what you changed and the last page you saw in each app.
+If you back all the way out of a borrowed app, tell the user that you ended
+their task.
+Do not reopen a returned app just to check.
