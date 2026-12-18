@@ -91,6 +91,7 @@ def test_device_wake_contract_preserves_state_and_dispatch_prefix(sample):
         assert result.exit_code() == 0
         assert not result.data["dispatchStarted"]
         assert result.data["display"]["interactive"]
+        assert result.data["display"]["displayInteractive"] is True
         assert result.data["display"]["displayState"] == 2
         assert result.data["display"]["keyguardShowing"]
         assert "user unlock required" in result.reason
@@ -100,6 +101,7 @@ def test_device_wake_contract_preserves_state_and_dispatch_prefix(sample):
         assert result.exit_code() == 3
         assert not result.data["dispatchStarted"]
         assert result.data["display"]["interactive"]
+        assert result.data["display"]["displayInteractive"] is True
         assert result.data["display"]["displayState"] == 1
         assert "keys" not in result.data
     else:
@@ -107,6 +109,7 @@ def test_device_wake_contract_preserves_state_and_dispatch_prefix(sample):
         assert result.exit_code() == 3
         assert result.data["dispatchStarted"]
         assert not result.data["display"]["interactive"]
+        assert result.data["display"]["displayInteractive"] is False
         assert result.data["keys"]["successfulPrefix"] == [0, 1]
         assert result.data["keys"]["possibleDown"] == []
 

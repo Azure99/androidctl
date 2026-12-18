@@ -164,5 +164,6 @@ A higher window covering the center gives `covered`. Bounds cannot guarantee
 a hit. See [input recipients](images.md#who-receives-input).
 
 `back` and `home` request system navigation. `recents` toggles the overview.
-`wake` requires no session. It checks that main is interactive and on without
-unlocking it, keeping it awake or changing your target.
+`wake` wakes the main screen, even during a work display session. It requires
+no session and leaves your target unchanged. Success confirms the main screen
+is on and interactive. It does not unlock the phone or keep the screen on.

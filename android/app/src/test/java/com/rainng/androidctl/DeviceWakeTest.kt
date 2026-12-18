@@ -1,5 +1,6 @@
 package com.rainng.androidctl
 
+import android.view.Display
 import android.view.KeyEvent
 import org.json.JSONArray
 import org.json.JSONObject
@@ -19,7 +20,15 @@ internal class DeviceWakeFixture {
     val events = mutableListOf<KeyFrame>()
     var preparations = 0
     var pauses = 0
-    var facts: () -> JSONObject = { json("userId" to 0, "interactive" to false, "displayId" to 0, "keyguardShowing" to true) }
+    var facts: () -> JSONObject = {
+        json(
+            "userId" to 0,
+            "displayId" to Display.DEFAULT_DISPLAY,
+            "interactive" to false,
+            "displayInteractive" to false,
+            "keyguardShowing" to true,
+        )
+    }
     var beforePrepare: () -> Unit = { }
     var receipt: (KeyFrame) -> InputReceipt = { InputReceipt(attempted = true, returned = true) }
     var check: () -> Unit = { run.checkActive() }
@@ -43,9 +52,47 @@ internal class DeviceWakeFixture {
 }
 
 class DeviceWakeTest {
+    @Test fun wakeTargetsSleepingMainWhileAWorkDisplayKeepsTheDeviceInteractive() {
+        val fixture = DeviceWakeFixture()
+        fixture.facts = {
+            json(
+                "userId" to 0,
+                "interactive" to true,
+                "displayInteractive" to fixture.events.isNotEmpty(),
+                "displayState" to if (fixture.events.isEmpty()) Display.STATE_OFF else Display.STATE_ON,
+            )
+        }
+
+        val result = fixture.execute()
+
+        assertEquals(Outcome.DONE, result.getString("result"))
+        assertEquals(listOf(KeyEvent.ACTION_DOWN, KeyEvent.ACTION_UP), fixture.events.map { it.stroke.action })
+        assertTrue(fixture.events.all { it.stroke.code == KeyEvent.KEYCODE_WAKEUP })
+        assertTrue(result.getJSONObject("data").getJSONObject("display").getBoolean("displayInteractive"))
+    }
+
+    @Test fun mainDisplayOnWithoutInteractivityDoesNotConfirmWake() {
+        val fixture = DeviceWakeFixture()
+        fixture.facts = {
+            json(
+                "userId" to 0,
+                "interactive" to true,
+                "displayInteractive" to false,
+                "displayState" to Display.STATE_ON,
+            )
+        }
+
+        val result = fixture.execute()
+
+        assertEquals(Outcome.UNKNOWN, result.getString("result"))
+        assertEquals(listOf(KeyEvent.ACTION_DOWN, KeyEvent.ACTION_UP), fixture.events.map { it.stroke.action })
+    }
+
     @Test fun alreadyInteractiveNeedsNoInputOrLeaseAndKeepsTheUnlockFact() {
         val fixture = DeviceWakeFixture()
-        fixture.facts = { json("userId" to 0, "interactive" to true, "displayState" to 2, "keyguardShowing" to true) }
+        fixture.facts = {
+            json("userId" to 0, "displayInteractive" to true, "displayState" to Display.STATE_ON, "keyguardShowing" to true)
+        }
         val result = fixture.execute()
         assertEquals(Outcome.DONE, result.getString("result"))
         assertEquals("Main display is interactive and ON; user unlock required", result.getString("reason"))
@@ -57,7 +104,14 @@ class DeviceWakeTest {
 
     @Test fun wakeSendsOneDownUpAndRetainsTheKeyReceiptWhenDeviceFactsConfirm() {
         val fixture = DeviceWakeFixture()
-        fixture.facts = { json("userId" to 0, "interactive" to (fixture.events.size == 2), "displayState" to 2, "keyguardShowing" to true) }
+        fixture.facts = {
+            json(
+                "userId" to 0,
+                "displayInteractive" to (fixture.events.size == 2),
+                "displayState" to Display.STATE_ON,
+                "keyguardShowing" to true,
+            )
+        }
         val result = fixture.execute()
         assertEquals(Outcome.DONE, result.getString("result"))
         assertEquals(1, fixture.preparations)
@@ -67,17 +121,20 @@ class DeviceWakeTest {
         assertEquals(fixture.events.first().downTime, fixture.events.last().downTime)
         val data = result.getJSONObject("data")
         assertEquals("[0,1]", data.getJSONObject("keys").getJSONArray("successfulPrefix").toString())
-        assertTrue(data.getJSONObject("display").getBoolean("interactive"))
+        assertTrue(data.getJSONObject("display").getBoolean("displayInteractive"))
         assertEquals("Main display is interactive and ON; user unlock required", result.getString("reason"))
         assertEquals(0, fixture.pauses)
     }
 
     @Test fun alreadyInteractiveWaitsForOnWithoutSendingWakeInput() {
         val fixture = DeviceWakeFixture()
-        fixture.facts = { json("userId" to 0, "interactive" to true, "displayState" to if (fixture.pauses == 0) 1 else 2) }
+        fixture.facts = {
+            val state = if (fixture.pauses == 0) Display.STATE_OFF else Display.STATE_ON
+            json("userId" to 0, "displayInteractive" to true, "displayState" to state)
+        }
         val result = fixture.execute()
         assertEquals(Outcome.DONE, result.getString("result"))
-        assertEquals(2, result.getJSONObject("data").getJSONObject("display").getInt("displayState"))
+        assertEquals(Display.STATE_ON, result.getJSONObject("data").getJSONObject("display").getInt("displayState"))
         assertEquals(1, fixture.pauses)
         assertEquals(0, fixture.preparations)
         assertTrue(fixture.events.isEmpty())
@@ -86,7 +143,7 @@ class DeviceWakeTest {
 
     @Test fun interactiveOffAtTheDeadlineRemainsUnknownWithoutInput() {
         val fixture = DeviceWakeFixture()
-        fixture.facts = { json("userId" to 0, "interactive" to true, "displayState" to 1) }
+        fixture.facts = { json("userId" to 0, "displayInteractive" to true, "displayState" to Display.STATE_OFF) }
         val result = fixture.execute()
         assertEquals(Outcome.UNKNOWN, result.getString("result"))
         assertEquals("Main display ON state was not confirmed", result.getString("reason"))
@@ -98,7 +155,8 @@ class DeviceWakeTest {
     @Test fun returnedWakeKeysWaitForOnWithoutRepeatingTheKeys() {
         val fixture = DeviceWakeFixture()
         fixture.facts = {
-            json("userId" to 0, "interactive" to (fixture.events.size == 2), "displayState" to if (fixture.pauses == 0) 1 else 2)
+            val state = if (fixture.pauses == 0) Display.STATE_OFF else Display.STATE_ON
+            json("userId" to 0, "displayInteractive" to (fixture.events.size == 2), "displayState" to state)
         }
         val result = fixture.execute()
         assertEquals(Outcome.DONE, result.getString("result"))
@@ -132,7 +190,7 @@ class DeviceWakeTest {
             var factsReads = 0
             fixture.facts = {
                 factsReads++
-                json("userId" to 0, "interactive" to true, "displayState" to 2)
+                json("userId" to 0, "displayInteractive" to true, "displayState" to Display.STATE_ON)
             }
             fixture.check = {
                 sessions.requireAuthorized(owner)
@@ -171,7 +229,14 @@ class DeviceWakeTest {
 
     @Test fun unconfirmedFactsUseOnlyTheBoundedPauseAndKeepTheSentPrefix() {
         val fixture = DeviceWakeFixture()
-        fixture.facts = { json("userId" to 0, "interactive" to if (fixture.events.size == 2) null else false) }
+        fixture.facts = {
+            json(
+                "userId" to 0,
+                "interactive" to true,
+                "displayInteractive" to if (fixture.events.size == 2) null else false,
+                "displayState" to Display.STATE_ON,
+            )
+        }
         val result = fixture.execute()
         fixture.run.remember(result)
         assertEquals(Outcome.UNKNOWN, result.getString("result"))
@@ -179,7 +244,7 @@ class DeviceWakeTest {
         assertTrue(fixture.pauses in 1..4)
         assertEquals(0L, fixture.run.budget.remaining())
         assertEquals(2, result.getJSONObject("data").getJSONObject("keys").getInt("returned"))
-        assertTrue(result.getJSONObject("data").getJSONObject("display").isNull("interactive"))
+        assertTrue(result.getJSONObject("data").getJSONObject("display").isNull("displayInteractive"))
         val response = fixture.run.response(expired = true)
         assertEquals(Outcome.UNKNOWN, response.getString("result"))
         assertTrue(response.getJSONObject("data").getBoolean("dispatchStarted"))
@@ -209,8 +274,9 @@ class DeviceWakeTest {
 
     @Test fun missingStateAndNonzeroUserRejectBeforePreparingInput() {
         for ((state, code) in listOf(
-            json("userId" to 0, "interactive" to null) to "stateUnknown",
-            json("userId" to 10, "interactive" to false) to "userScope",
+            json("userId" to 0, "interactive" to true, "displayInteractive" to null) to "stateUnknown",
+            json("userId" to 0, "interactive" to false) to "stateUnknown",
+            json("userId" to 10, "displayInteractive" to false) to "userScope",
         )) {
             val fixture = DeviceWakeFixture()
             fixture.facts = { state }
@@ -219,7 +285,7 @@ class DeviceWakeTest {
             assertTrue(fixture.events.isEmpty())
         }
         val changed = DeviceWakeFixture()
-        changed.beforePrepare = { changed.facts = { json("userId" to 10, "interactive" to false) } }
+        changed.beforePrepare = { changed.facts = { json("userId" to 10, "displayInteractive" to false) } }
         val result = changed.execute()
         assertEquals(Outcome.NOT_SENT, result.getString("result"))
         assertEquals("userScope", result.getJSONObject("data").getJSONObject("keys").getString("stop"))
@@ -253,13 +319,22 @@ internal fun wakeContractSamples(): JSONArray {
     val samples =
         listOf("already-interactive", "wake-unconfirmed", "interactive-off").map { name ->
             val fixture = DeviceWakeFixture()
-            if (name ==
-                "already-interactive"
-            ) {
-                fixture.facts =
-                    { json("userId" to 0, "interactive" to true, "displayState" to 2, "keyguardShowing" to true) }
+            if (name == "already-interactive") {
+                fixture.facts = {
+                    json(
+                        "userId" to 0,
+                        "interactive" to true,
+                        "displayInteractive" to true,
+                        "displayState" to Display.STATE_ON,
+                        "keyguardShowing" to true,
+                    )
+                }
             }
-            if (name == "interactive-off") fixture.facts = { json("userId" to 0, "interactive" to true, "displayState" to 1) }
+            if (name == "interactive-off") {
+                fixture.facts = {
+                    json("userId" to 0, "interactive" to true, "displayInteractive" to true, "displayState" to Display.STATE_OFF)
+                }
+            }
             fixture.run.select("wake")
             fixture.run.remember(fixture.execute())
             val response = fixture.run.response()

@@ -83,6 +83,9 @@ internal fun inputReady(state: JSONObject) {
     }
 }
 
+internal fun isDisplayAwake(state: JSONObject): Boolean =
+    state.opt("displayInteractive") == true && state.optInt("displayState", Display.STATE_UNKNOWN) == Display.STATE_ON
+
 internal fun requireMainSessionReady(
     state: JSONObject,
     knownPowerGroupShared: Boolean?,
@@ -97,10 +100,7 @@ internal fun requireMainSessionReady(
             }
         throw Rejected("inputUnavailable", "Main display is locked or its lock state is unavailable; $guidance")
     }
-    if (state.optInt("displayId", Display.INVALID_DISPLAY) != Display.DEFAULT_DISPLAY ||
-        state.optInt("displayState", Display.STATE_UNKNOWN) != Display.STATE_ON ||
-        state.opt("displayInteractive") != true
-    ) {
+    if (state.optInt("displayId", Display.INVALID_DISPLAY) != Display.DEFAULT_DISPLAY || !isDisplayAwake(state)) {
         throw Rejected("inputUnavailable", "Main display must be ON and interactive before opening a main-display session")
     }
 }
@@ -131,7 +131,7 @@ internal fun requireWorkDisplayReady(
     } else if (target.opt("alwaysUnlocked") != true) {
         throw Rejected("displayUnsupported", "The independent work display did not retain ALWAYS_UNLOCKED")
     }
-    if (target.optInt("displayState", Display.STATE_UNKNOWN) != Display.STATE_ON || target.opt("displayInteractive") != true) {
+    if (!isDisplayAwake(target)) {
         throw Rejected("inputUnavailable", "Work display must be ON and interactive before target input")
     }
 }

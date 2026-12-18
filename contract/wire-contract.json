@@ -741,7 +741,8 @@
             "displayState": 2,
             "interactive": true,
             "keyguardShowing": true,
-            "userId": 0
+            "userId": 0,
+            "displayInteractive": true
           },
           "selected": {
             "action": "wake",
@@ -799,7 +800,8 @@
             "interactive": false,
             "keyguardShowing": true,
             "displayId": 0,
-            "userId": 0
+            "userId": 0,
+            "displayInteractive": false
           },
           "selected": {
             "action": "wake",
@@ -823,7 +825,8 @@
           "display": {
             "displayState": 1,
             "interactive": true,
-            "userId": 0
+            "userId": 0,
+            "displayInteractive": true
           },
           "selected": {
             "action": "wake",

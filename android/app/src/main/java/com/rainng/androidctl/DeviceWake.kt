@@ -1,6 +1,5 @@
 package com.rainng.androidctl
 
-import android.view.Display
 import android.view.KeyEvent
 import org.json.JSONObject
 
@@ -15,11 +14,13 @@ internal class DeviceWake(
         check()
         val state = deviceFacts()
         requireUser(state)
-        if (state.isNull("interactive")) throw Rejected("stateUnknown", "Display state is unavailable")
-        if (isAwake(state)) return awake(state)
-        val interactive = state.getBoolean("interactive")
+        // An independent work display can keep the device interactive while main sleeps.
+        val mainInteractive =
+            state.opt("displayInteractive") as? Boolean
+                ?: throw Rejected("stateUnknown", "Main display interactivity is unavailable")
+        if (isDisplayAwake(state)) return awake(state)
         val sent =
-            if (interactive) {
+            if (mainInteractive) {
                 outcome("wake", data = json("display" to state))
             } else {
                 val prepare = prepareInput()
@@ -41,22 +42,23 @@ internal class DeviceWake(
                 .put("result", Outcome.UNKNOWN)
                 .put(
                     "reason",
-                    if (interactive) "Main display ON state was not confirmed" else "Wake input returned; display state was not confirmed",
+                    if (mainInteractive) {
+                        "Main display ON state was not confirmed"
+                    } else {
+                        "Wake input returned; display state was not confirmed"
+                    },
                 )
         run.remember(pending)
         while (run.budget.remaining() > 0) {
             check()
             val current = deviceFacts()
-            if (isAwake(current)) return awake(current, sent)
+            if (isDisplayAwake(current)) return awake(current, sent)
             pending.getJSONObject("data").put("display", current)
             run.remember(pending)
             pause()
         }
         return pending
     }
-
-    private fun isAwake(state: JSONObject): Boolean =
-        state.optBoolean("interactive") && state.optInt("displayState", -1) == Display.STATE_ON
 
     private fun requireUser(state: JSONObject) {
         if (state.optInt("userId", -1) != 0) throw Rejected("userScope", "The current user must be user 0")
